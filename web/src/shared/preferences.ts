@@ -1006,6 +1006,10 @@ const en = {
   "正在处理…": "Processing…",
   "授权后可随时在 CycleDock 设置 → AI 客户端中撤销访问权限。":
     "You can revoke access anytime in CycleDock Settings → AI Clients.",
+  已派生卡片: "Derived cards",
+  "展开全部 ({{count}})": "Show all ({{count}})",
+  展开全部: "Show all",
+  收起: "Collapse",
 } as const;
 
 void i18n.use(initReactI18next).init({
