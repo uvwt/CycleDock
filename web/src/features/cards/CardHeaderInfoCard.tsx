@@ -16,6 +16,7 @@ import { OngoingHealthBadge } from "../../shared/ui/OngoingHealthBadge";
 import { CardStatusSwitch } from "./CardStatusSwitch";
 import { CardToolWhitelistsSection } from "./CardToolWhitelistsSection";
 import { CardWatchersSection } from "./CardWatchersSection";
+import { getDerivedCardsView, selectDerivedCards } from "./derived-cards";
 import { RichText } from "../timeline/RichText";
 import { MessageAttachmentGrid } from "../timeline/AttachmentGallery";
 
@@ -57,6 +58,96 @@ function CardDescriptionCollapsible({ description }: { description: string }) {
           <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-canvas/90 to-transparent" />
         )}
       </div>
+    </div>
+  );
+}
+
+function DerivedCardsSection({
+  cards,
+  onSelect,
+}: {
+  cards: Card[];
+  onSelect: (card: Card) => void;
+}) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const { totalCount, hasOverflow, isExpanded, visibleCards } =
+    getDerivedCardsView(cards, expanded);
+
+  return (
+    <div className="space-y-2 rounded-lg border border-line/60 bg-surface/40 p-2.5">
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <span className="flex items-center gap-1.5 font-medium text-foreground">
+          <Link2 className="size-3.5 shrink-0 text-primary" />
+          <span>{t("已派生卡片")}</span>
+        </span>
+        <span className="text-[11px] text-muted-foreground font-mono tabular-nums">
+          {totalCount}
+        </span>
+      </div>
+      <div
+        className={`space-y-1.5 ${
+          isExpanded
+            ? "max-h-60 overflow-y-auto overscroll-contain pr-1 scrollbar-thin"
+            : ""
+        }`}
+      >
+        {visibleCards.map((dCard) => (
+          <button
+            key={dCard.id}
+            type="button"
+            onClick={() => onSelect(dCard)}
+            className="flex w-full cursor-pointer items-center justify-between rounded border border-line/40 bg-surface/80 px-2 py-1.5 text-left text-xs transition hover:border-line hover:bg-muted/60"
+          >
+            <div className="flex items-center gap-1.5 min-w-0 pr-2">
+              <span
+                className={`inline-block size-1.5 shrink-0 rounded-full ${
+                  dCard.kind === "ongoing"
+                    ? dCard.ongoing_state === "active"
+                      ? "bg-emerald-500"
+                      : "bg-slate-400"
+                    : dCard.todo_state === "working"
+                      ? "bg-sky-500"
+                      : dCard.todo_state === "review"
+                        ? "bg-amber-500"
+                        : dCard.todo_state === "done"
+                          ? "bg-emerald-500"
+                          : "bg-slate-400"
+                }`}
+              />
+              <span className="truncate text-secondary-foreground">
+                {dCard.title}
+              </span>
+            </div>
+            <Badge variant="outline" className="shrink-0 text-[10px] px-1 py-0 h-4">
+              {dCard.kind === "ongoing"
+                ? t("定时")
+                : dCard.kind === "discussion"
+                  ? t("讨论")
+                  : t("任务")}
+            </Badge>
+          </button>
+        ))}
+      </div>
+      {hasOverflow && (
+        <button
+          type="button"
+          aria-expanded={isExpanded}
+          onClick={() => setExpanded((prev) => !prev)}
+          className="flex w-full cursor-pointer items-center justify-center gap-1 rounded-md border border-dashed border-line/60 bg-canvas/40 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:border-line hover:bg-muted/60 hover:text-foreground"
+        >
+          <span>
+            {isExpanded
+              ? t("收起")
+              : t("展开全部 ({{count}})", { count: totalCount })}
+          </span>
+          {isExpanded ? (
+            <ChevronUp className="size-3 shrink-0" />
+          ) : (
+            <ChevronDown className="size-3 shrink-0" />
+          )}
+        </button>
+      )}
     </div>
   );
 }
@@ -123,10 +214,10 @@ export function CardHeaderInfoCard({
     return projectCards.find((item) => item.id === card.source_discussion_id);
   }, [card.source_discussion_id, projectCards]);
 
-  const derivedCards = useMemo(() => {
-    if (card.kind !== "discussion") return [];
-    return projectCards.filter((item) => item.source_discussion_id === card.id);
-  }, [card.id, card.kind, projectCards]);
+  const derivedCards = useMemo(
+    () => selectDerivedCards(card, projectCards),
+    [card, projectCards],
+  );
 
   const kindLabel = useMemo(() => {
     if (card.kind === "discussion") return t("讨论");
@@ -292,58 +383,18 @@ export function CardHeaderInfoCard({
         </button>
       )}
 
-      {/* 讨论派生出的卡片列表 */}
+      {/* 讨论派生出的卡片列表；按 card.id 绑定 key 以在切换讨论卡时自动重置折叠状态 */}
       {derivedCards.length > 0 && (
-        <div className="space-y-2 rounded-lg border border-line/60 bg-surface/40 p-2.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="flex items-center gap-1.5 font-medium text-foreground">
-              <Link2 className="size-3.5 text-primary" />
-              {t("已派生卡片")}
-            </span>
-            <span className="text-[11px] text-muted-foreground font-mono">
-              {derivedCards.length}
-            </span>
-          </div>
-          <div className="space-y-1.5">
-            {derivedCards.map((dCard) => (
-              <button
-                key={dCard.id}
-                type="button"
-                onClick={() =>
-                  navigate(
-                    (dCard.kind === "discussion" ? "/chat/" : "/cards/") +
-                      `${dCard.project_id}/${dCard.id}`,
-                  )
-                }
-                className="flex w-full items-center justify-between rounded border border-line/40 bg-surface/80 px-2 py-1.5 text-left text-xs transition hover:border-line hover:bg-muted/60"
-              >
-                <div className="flex items-center gap-1.5 min-w-0 pr-2">
-                  <span
-                    className={`inline-block size-1.5 shrink-0 rounded-full ${
-                      dCard.kind === "ongoing"
-                        ? dCard.ongoing_state === "active"
-                          ? "bg-emerald-500"
-                          : "bg-slate-400"
-                        : dCard.todo_state === "working"
-                          ? "bg-sky-500"
-                          : dCard.todo_state === "review"
-                            ? "bg-amber-500"
-                            : dCard.todo_state === "done"
-                              ? "bg-emerald-500"
-                              : "bg-slate-400"
-                    }`}
-                  />
-                  <span className="truncate text-secondary-foreground">
-                    {dCard.title}
-                  </span>
-                </div>
-                <Badge variant="outline" className="shrink-0 text-[10px] px-1 py-0 h-4">
-                  {dCard.kind === "ongoing" ? t("定时") : t("任务")}
-                </Badge>
-              </button>
-            ))}
-          </div>
-        </div>
+        <DerivedCardsSection
+          key={card.id}
+          cards={derivedCards}
+          onSelect={(dCard) =>
+            navigate(
+              (dCard.kind === "discussion" ? "/chat/" : "/cards/") +
+                `${dCard.project_id}/${dCard.id}`,
+            )
+          }
+        />
       )}
 
       {/* 任务进度 & Subtasks / 步骤列表 */}
