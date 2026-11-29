@@ -81,6 +81,14 @@ import {
   QUICK_SWITCHER_TAB_ORDER,
   type SwitcherTab,
 } from "../lib/quick-switcher-tabs";
+import {
+  canSwitchQuickSwitcherTabByArrow,
+  collectVisibleSwitcherCards,
+  isDesktopQuickSwitcherViewport,
+  isImeComposingEvent,
+  stepCircularIndex,
+  stepSwitcherTab,
+} from "../lib/quick-switcher-keyboard";
 
 export interface QuickCardSwitcherTriggerProps {
   projectID: string;
@@ -259,6 +267,17 @@ export function QuickCardSwitcherModal({
     () => new Set(),
   );
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const listContainerRef = useRef<HTMLDivElement>(null);
+  const cardRowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const tabButtonRefs = useRef<Map<SwitcherTab, HTMLButtonElement>>(new Map());
+  const keyboardNavigatingRef = useRef(false);
+  const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
+  const navigationSourceRef = useRef<"keyboard" | "pointer" | "reset">("reset");
+  const [highlightState, setHighlightState] = useState<{
+    listKey: string;
+    index: number;
+  } | null>(null);
+  const [keyboardNavSeq, setKeyboardNavSeq] = useState(0);
 
   const defaultTab = useMemo((): SwitcherTab => {
     // 只要存在需要关注的焦点卡片（待确认 / 巡检异常 / 正在运行 / 未读回复 / 待验收 / 进行中 / 已置顶），
@@ -301,6 +320,10 @@ export function QuickCardSwitcherModal({
 
   const handleOpenChange = useCallback(
     (nextOpen: boolean) => {
+      keyboardNavigatingRef.current = false;
+      lastPointerPosRef.current = null;
+      navigationSourceRef.current = "reset";
+      setHighlightState(null);
       if (!nextOpen) {
         setSelectedTab(null);
         setSearchQuery("");
@@ -313,38 +336,15 @@ export function QuickCardSwitcherModal({
 
   useEffect(() => {
     if (!open) return;
-    if (
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(min-width: 768px)").matches
-    ) {
+    if (isDesktopQuickSwitcherViewport()) {
       const raf = requestAnimationFrame(() => {
-        searchInputRef.current?.focus();
+        if (document.activeElement !== searchInputRef.current) {
+          searchInputRef.current?.focus();
+        }
       });
       return () => cancelAnimationFrame(raf);
     }
   }, [open]);
-
-  const handleSelectCard = (targetCard: Card) => {
-    activeCardAutoReadSuppression.clearSuppressed(targetCard.id);
-    if (targetCard.id === activeCardID && targetCard.marked_unread) {
-      readStateMutation.mutate({
-        id: targetCard.id,
-        unread: false,
-        projectID: targetCard.project_id,
-        isActive: true,
-      });
-    }
-    setSelectedTab(null);
-    setSearchQuery("");
-    onOpenChange(false);
-    if (targetCard.kind === "discussion") {
-      navigate(`/chat/${targetCard.project_id}/${targetCard.id}`);
-    } else if (targetCard.kind === "ongoing") {
-      navigate(`/plans/${targetCard.project_id}/${targetCard.id}`);
-    } else {
-      navigate(`/cards/${targetCard.project_id}/${targetCard.id}`);
-    }
-  };
 
   const queryClient = useQueryClient();
   const [deleteTarget, setDeleteTarget] = useState<Card | null>(null);
@@ -385,6 +385,32 @@ export function QuickCardSwitcherModal({
   const batchMarkRead = useBatchMarkCardsRead(projectID);
   const completeReviewMutation = useCompleteReviewCard();
   const batchComplete = useBatchCompleteReviewCards(projectID);
+
+  const handleSelectCard = useCallback(
+    (targetCard: Card) => {
+      activeCardAutoReadSuppression.clearSuppressed(targetCard.id);
+      if (targetCard.id === activeCardID && targetCard.marked_unread) {
+        readStateMutation.mutate({
+          id: targetCard.id,
+          unread: false,
+          projectID: targetCard.project_id,
+          isActive: true,
+        });
+      }
+      setSelectedTab(null);
+      setSearchQuery("");
+      setHighlightState(null);
+      onOpenChange(false);
+      if (targetCard.kind === "discussion") {
+        navigate(`/chat/${targetCard.project_id}/${targetCard.id}`);
+      } else if (targetCard.kind === "ongoing") {
+        navigate(`/plans/${targetCard.project_id}/${targetCard.id}`);
+      } else {
+        navigate(`/cards/${targetCard.project_id}/${targetCard.id}`);
+      }
+    },
+    [activeCardID, navigate, onOpenChange, readStateMutation],
+  );
   const sheetTarget = useMemo(
     () => cards.find((item) => item.id === sheetTargetID) || null,
     [cards, sheetTargetID],
@@ -519,83 +545,87 @@ export function QuickCardSwitcherModal({
     ongoingCards,
   ]);
 
-  const tabs: {
-    id: SwitcherTab;
-    label: string;
-    icon: typeof PlayCircle;
-    count: number;
-    badgeStatus: CardVisualStatus;
-    colorClasses: string;
-  }[] = [
-    {
-      id: "focus",
-      label: t("焦点"),
-      icon: Sparkles,
-      count: tabFocusMeta.focus.count,
-      badgeStatus: tabFocusMeta.focus.status,
-      colorClasses:
-        "data-[state=active]:text-primary dark:data-[state=active]:text-primary",
-    },
-    {
-      id: "discussion",
-      label: t("讨论"),
-      icon: MessageSquare,
-      count: tabFocusMeta.discussion.count,
-      badgeStatus: tabFocusMeta.discussion.status,
-      colorClasses:
-        "data-[state=active]:text-indigo-600 dark:data-[state=active]:text-indigo-400",
-    },
-    {
-      id: "ongoing",
-      label: t("定时任务"),
-      icon: CalendarClock,
-      count: tabFocusMeta.ongoing.count,
-      badgeStatus: tabFocusMeta.ongoing.status,
-      colorClasses:
-        "data-[state=active]:text-violet-600 dark:data-[state=active]:text-violet-400",
-    },
-    {
-      id: "todo",
-      label: t("待办"),
-      icon: ListTodo,
-      count: tabFocusMeta.todo.count,
-      badgeStatus: tabFocusMeta.todo.status,
-      colorClasses:
-        "data-[state=active]:text-slate-700 dark:data-[state=active]:text-slate-300",
-    },
-    {
-      id: "working",
-      label: t("进行中"),
-      icon: PlayCircle,
-      count: tabFocusMeta.working.count,
-      badgeStatus: tabFocusMeta.working.status,
-      colorClasses:
-        "data-[state=active]:text-sky-600 dark:data-[state=active]:text-sky-400",
-    },
-    {
-      id: "review",
-      label: t("待验收"),
-      icon: ShieldCheck,
-      count: tabFocusMeta.review.count,
-      badgeStatus: tabFocusMeta.review.status,
-      colorClasses:
-        "data-[state=active]:text-amber-600 dark:data-[state=active]:text-amber-400",
-    },
-    {
-      id: "done",
-      label: t("已完成"),
-      icon: CheckCircle2,
-      count: tabFocusMeta.done.count,
-      badgeStatus: tabFocusMeta.done.status,
-      colorClasses:
-        "data-[state=active]:text-emerald-600 dark:data-[state=active]:text-emerald-400",
-    },
-  ];
-  tabs.sort(
-    (a, b) =>
-      QUICK_SWITCHER_TAB_ORDER.indexOf(a.id) -
-      QUICK_SWITCHER_TAB_ORDER.indexOf(b.id),
-  );
+  const tabs = useMemo(() => {
+    const list: {
+      id: SwitcherTab;
+      label: string;
+      icon: typeof PlayCircle;
+      count: number;
+      badgeStatus: CardVisualStatus;
+      colorClasses: string;
+    }[] = [
+      {
+        id: "focus",
+        label: t("焦点"),
+        icon: Sparkles,
+        count: tabFocusMeta.focus.count,
+        badgeStatus: tabFocusMeta.focus.status,
+        colorClasses:
+          "data-[state=active]:text-primary dark:data-[state=active]:text-primary",
+      },
+      {
+        id: "discussion",
+        label: t("讨论"),
+        icon: MessageSquare,
+        count: tabFocusMeta.discussion.count,
+        badgeStatus: tabFocusMeta.discussion.status,
+        colorClasses:
+          "data-[state=active]:text-indigo-600 dark:data-[state=active]:text-indigo-400",
+      },
+      {
+        id: "ongoing",
+        label: t("定时任务"),
+        icon: CalendarClock,
+        count: tabFocusMeta.ongoing.count,
+        badgeStatus: tabFocusMeta.ongoing.status,
+        colorClasses:
+          "data-[state=active]:text-violet-600 dark:data-[state=active]:text-violet-400",
+      },
+      {
+        id: "todo",
+        label: t("待办"),
+        icon: ListTodo,
+        count: tabFocusMeta.todo.count,
+        badgeStatus: tabFocusMeta.todo.status,
+        colorClasses:
+          "data-[state=active]:text-slate-700 dark:data-[state=active]:text-slate-300",
+      },
+      {
+        id: "working",
+        label: t("进行中"),
+        icon: PlayCircle,
+        count: tabFocusMeta.working.count,
+        badgeStatus: tabFocusMeta.working.status,
+        colorClasses:
+          "data-[state=active]:text-sky-600 dark:data-[state=active]:text-sky-400",
+      },
+      {
+        id: "review",
+        label: t("待验收"),
+        icon: ShieldCheck,
+        count: tabFocusMeta.review.count,
+        badgeStatus: tabFocusMeta.review.status,
+        colorClasses:
+          "data-[state=active]:text-amber-600 dark:data-[state=active]:text-amber-400",
+      },
+      {
+        id: "done",
+        label: t("已完成"),
+        icon: CheckCircle2,
+        count: tabFocusMeta.done.count,
+        badgeStatus: tabFocusMeta.done.status,
+        colorClasses:
+          "data-[state=active]:text-emerald-600 dark:data-[state=active]:text-emerald-400",
+      },
+    ];
+    list.sort(
+      (a, b) =>
+        QUICK_SWITCHER_TAB_ORDER.indexOf(a.id) -
+        QUICK_SWITCHER_TAB_ORDER.indexOf(b.id),
+    );
+    return list;
+  }, [t, tabFocusMeta]);
+  const renderedTabIDs = useMemo(() => tabs.map((tab) => tab.id), [tabs]);
 
   // 仅在「焦点」Tab 且未输入搜索词时按语义轻分组（需要关注 / 置顶常驻 / 进行中）；
   // 只有同时存在至少 2 个分组时才显示分隔标题，避免单一分组时出现多余小标题。
@@ -680,6 +710,159 @@ export function QuickCardSwitcherModal({
       ? manualOngoingExpanded.expandedGroups
       : defaultOngoingExpanded;
 
+  const visibleCards = useMemo(
+    () =>
+      collectVisibleSwitcherCards({
+        activeTab,
+        hasSearch,
+        currentList,
+        showFocusSectionHeaders,
+        focusSections,
+        discussionSections,
+        discussionMutedExpanded,
+        ongoingGroups,
+        ongoingExpandedGroups,
+      }),
+    [
+      activeTab,
+      hasSearch,
+      currentList,
+      showFocusSectionHeaders,
+      focusSections,
+      discussionSections,
+      discussionMutedExpanded,
+      ongoingGroups,
+      ongoingExpandedGroups,
+    ],
+  );
+
+  const visibleCardIndexMap = useMemo(() => {
+    const map = new Map<string, number>();
+    visibleCards.forEach((card, index) => {
+      map.set(card.id, index);
+    });
+    return map;
+  }, [visibleCards]);
+
+  // 当列表项、分类 Tab 或搜索词变化时，listKey 随之变化，高亮自动回到第 1 项（空列表则为 -1）
+  const visibleListKey = useMemo(
+    () =>
+      `${open ? "open" : "closed"}:${projectID}:${activeTab}:${searchQuery}:${visibleCards.map((card) => card.id).join(",")}`,
+    [open, projectID, activeTab, searchQuery, visibleCards],
+  );
+
+  const highlightedIndex =
+    visibleCards.length === 0
+      ? -1
+      : highlightState?.listKey === visibleListKey &&
+          highlightState.index >= 0 &&
+          highlightState.index < visibleCards.length
+        ? highlightState.index
+        : 0;
+  const highlightedCard =
+    highlightedIndex >= 0 ? visibleCards[highlightedIndex] : undefined;
+  const highlightedCardID = highlightedCard?.id;
+  const hasSubDialogOpen = Boolean(deleteTarget || editTarget || sheetTarget);
+
+  // 仅在键盘上下移动高亮项时自动滚动到可视区，避免鼠标悬停造成列表抖动
+  useEffect(() => {
+    if (!open || !highlightedCardID) return;
+    if (navigationSourceRef.current !== "keyboard") return;
+    cardRowRefs.current.get(highlightedCardID)?.scrollIntoView({
+      block: "nearest",
+    });
+  }, [open, highlightedCardID, keyboardNavSeq]);
+
+  useEffect(() => {
+    if (!open) return;
+    listContainerRef.current?.scrollTo({ top: 0 });
+  }, [open, activeTab, searchQuery]);
+
+  useEffect(() => {
+    if (!open || hasSubDialogOpen) return;
+
+    const handlePanelKeyDown = (e: KeyboardEvent) => {
+      // 输入法组词态或组合快捷键下不拦截，避免误触发跳转或打断编辑快捷键
+      if (isImeComposingEvent(e)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      const isOtherInputTarget =
+        target !== null &&
+        target !== searchInputRef.current &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable);
+      if (isOtherInputTarget) return;
+
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        if (visibleCards.length === 0) return;
+        e.preventDefault();
+        const delta = e.key === "ArrowDown" ? 1 : -1;
+        const nextIndex = stepCircularIndex(
+          highlightedIndex,
+          visibleCards.length,
+          delta,
+        );
+        keyboardNavigatingRef.current = true;
+        navigationSourceRef.current = "keyboard";
+        setHighlightState({ listKey: visibleListKey, index: nextIndex });
+        setKeyboardNavSeq((seq) => seq + 1);
+        return;
+      }
+
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        if (!canSwitchQuickSwitcherTabByArrow(searchQuery)) return;
+        if (e.shiftKey) return;
+        e.preventDefault();
+        const delta = e.key === "ArrowRight" ? 1 : -1;
+        const nextTab = stepSwitcherTab(renderedTabIDs, activeTab, delta);
+        if (nextTab !== activeTab) {
+          navigationSourceRef.current = "reset";
+          setHighlightState(null);
+          handleTabChange(nextTab);
+          tabButtonRefs.current.get(nextTab)?.scrollIntoView({
+            block: "nearest",
+            inline: "nearest",
+          });
+        }
+        return;
+      }
+
+      if (e.key === "Enter") {
+        if (isBatchMode) return;
+        // 焦点位于「清空搜索 / 批量验收 / 全部已读 / 折叠分组」等按钮上时，保留其原生回车点击行为
+        if (
+          target?.closest("button") &&
+          !target.closest("[data-switcher-tab]")
+        ) {
+          return;
+        }
+        if (!highlightedCard) return;
+        e.preventDefault();
+        handleSelectCard(highlightedCard);
+      }
+    };
+
+    window.addEventListener("keydown", handlePanelKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handlePanelKeyDown);
+    };
+  }, [
+    open,
+    hasSubDialogOpen,
+    visibleCards.length,
+    highlightedIndex,
+    visibleListKey,
+    searchQuery,
+    renderedTabIDs,
+    activeTab,
+    handleTabChange,
+    isBatchMode,
+    highlightedCard,
+    handleSelectCard,
+  ]);
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       // 桌面端快捷键：Cmd+K (macOS) 或 Ctrl+K (Windows/Linux)
@@ -706,7 +889,12 @@ export function QuickCardSwitcherModal({
         side="bottom"
         showCloseButton={false}
         aria-describedby={undefined}
-        onOpenAutoFocus={(e) => e.preventDefault()}
+        onOpenAutoFocus={(e) => {
+          e.preventDefault();
+          if (isDesktopQuickSwitcherViewport()) {
+            searchInputRef.current?.focus();
+          }
+        }}
         className={cn(
           "fixed inset-x-0 bottom-0 z-50 flex max-h-[82vh] h-[70vh] flex-col rounded-t-2xl border-t border-line bg-surface p-0 shadow-2xl focus:outline-none sm:max-w-none",
           // 桌面端（>= 768px）形态转换为居中悬浮命令面板：
@@ -803,12 +991,6 @@ export function QuickCardSwitcherModal({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && currentList.length > 0 && !isBatchMode) {
-                    e.preventDefault();
-                    handleSelectCard(currentList[0]);
-                  }
-                }}
                 placeholder={t("搜索卡片标题或描述...")}
                 aria-label={t("搜索卡片标题或描述...")}
                 className="h-8 w-full rounded-lg border border-line/80 bg-canvas/80 pr-8 pl-8 text-xs text-foreground placeholder:text-muted-foreground/70 focus:border-primary/50 focus:bg-surface focus:ring-2 focus:ring-primary/15 focus:outline-none"
@@ -859,9 +1041,24 @@ export function QuickCardSwitcherModal({
               return (
                 <button
                   key={tab.id}
+                  ref={(el) => {
+                    if (el) {
+                      tabButtonRefs.current.set(tab.id, el);
+                    } else {
+                      tabButtonRefs.current.delete(tab.id);
+                    }
+                  }}
                   type="button"
+                  data-switcher-tab={tab.id}
                   data-state={isActive ? "active" : "inactive"}
-                  onClick={() => handleTabChange(tab.id)}
+                  onClick={() => {
+                    navigationSourceRef.current = "reset";
+                    setHighlightState(null);
+                    handleTabChange(tab.id);
+                    if (isDesktopQuickSwitcherViewport()) {
+                      searchInputRef.current?.focus();
+                    }
+                  }}
                   className={cn(
                     "flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition",
                     isActive
@@ -904,7 +1101,10 @@ export function QuickCardSwitcherModal({
         </SheetHeader>
 
         {/* 任务/讨论列表 */}
-        <div className="flex-1 overflow-y-auto px-3 py-2.5 min-h-0">
+        <div
+          ref={listContainerRef}
+          className="flex-1 overflow-y-auto px-3 py-2.5 min-h-0"
+        >
           {currentList.length === 0 ? (
             <div className="flex h-40 flex-col items-center justify-center text-center text-muted-foreground">
               <p className="text-xs">
@@ -984,6 +1184,9 @@ export function QuickCardSwitcherModal({
                 });
                 const isSelectedInBatch =
                   isBatchMode && effectiveSelectedIDs.has(card.id);
+                const cardIndex = visibleCardIndexMap.get(card.id);
+                const isHighlighted =
+                  cardIndex !== undefined && cardIndex === highlightedIndex;
 
                 return (
                   <SwipeableRow
@@ -997,9 +1200,64 @@ export function QuickCardSwitcherModal({
                     className="rounded-xl"
                   >
                     <div
+                      ref={(el) => {
+                        if (el) {
+                          cardRowRefs.current.set(card.id, el);
+                        } else {
+                          cardRowRefs.current.delete(card.id);
+                        }
+                      }}
                       role={isBatchMode ? "checkbox" : "button"}
                       aria-checked={isBatchMode ? isSelectedInBatch : undefined}
+                      data-switcher-card-row={card.id}
+                      data-highlighted={isHighlighted ? "true" : "false"}
                       tabIndex={0}
+                      onFocus={() => {
+                        if (
+                          cardIndex !== undefined &&
+                          cardIndex !== highlightedIndex
+                        ) {
+                          navigationSourceRef.current = "pointer";
+                          setHighlightState({
+                            listKey: visibleListKey,
+                            index: cardIndex,
+                          });
+                        }
+                      }}
+                      onPointerMove={(e) => {
+                        if (e.pointerType !== "mouse") return;
+                        const prev = lastPointerPosRef.current;
+                        const moved =
+                          !prev ||
+                          prev.x !== e.clientX ||
+                          prev.y !== e.clientY;
+                        if (keyboardNavigatingRef.current) {
+                          // 键盘滚动导致鼠标下方元素变化时会触发同坐标伪事件，需等待真实鼠标位移后再恢复悬停联动
+                          if (!prev) {
+                            lastPointerPosRef.current = {
+                              x: e.clientX,
+                              y: e.clientY,
+                            };
+                            return;
+                          }
+                          if (!moved) return;
+                          keyboardNavigatingRef.current = false;
+                        }
+                        lastPointerPosRef.current = {
+                          x: e.clientX,
+                          y: e.clientY,
+                        };
+                        if (
+                          cardIndex !== undefined &&
+                          cardIndex !== highlightedIndex
+                        ) {
+                          navigationSourceRef.current = "pointer";
+                          setHighlightState({
+                            listKey: visibleListKey,
+                            index: cardIndex,
+                          });
+                        }
+                      }}
                       onClick={() => {
                         if (isBatchMode) {
                           setSelectedReviewIDs((prev) =>
@@ -1010,7 +1268,8 @@ export function QuickCardSwitcherModal({
                         handleSelectCard(card);
                       }}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
+                        if (isImeComposingEvent(e)) return;
+                        if (e.key === " ") {
                           e.preventDefault();
                           if (isBatchMode) {
                             setSelectedReviewIDs((prev) =>
@@ -1019,15 +1278,32 @@ export function QuickCardSwitcherModal({
                           } else {
                             handleSelectCard(card);
                           }
+                        } else if (e.key === "Enter" && isBatchMode) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setSelectedReviewIDs((prev) =>
+                            toggleReviewSelection(prev, card.id),
+                          );
                         }
                       }}
                       className={cn(
                         "group relative flex w-full select-none items-center justify-between rounded-xl border px-3.5 py-2.5 text-left transition active:scale-[0.99] cursor-pointer",
                         isSelectedInBatch
-                          ? "border-emerald-500/50 bg-emerald-500/8 text-foreground ring-1 ring-emerald-500/25 shadow-xs"
-                          : isActive
-                            ? "border-primary/40 bg-primary/5 text-foreground ring-1 ring-primary/25 shadow-xs"
-                            : "border-line/60 bg-canvas/70 hover:border-line hover:bg-muted/70",
+                          ? cn(
+                              "border-emerald-500/50 bg-emerald-500/8 text-foreground ring-1 ring-emerald-500/25 shadow-xs",
+                              isHighlighted &&
+                                "md:ring-2 md:ring-primary/35 dark:md:ring-sky-400/40",
+                            )
+                          : isHighlighted
+                            ? cn(
+                                isActive
+                                  ? "border-primary/40 bg-primary/5 text-foreground ring-1 ring-primary/25 shadow-xs"
+                                  : "border-line/60 bg-canvas/70 hover:border-line hover:bg-muted/70",
+                                "md:border-primary/55 md:bg-primary/[0.08] md:text-foreground md:ring-1 md:ring-primary/35 md:shadow-xs md:hover:border-primary/55 md:hover:bg-primary/[0.08] dark:md:border-sky-400/55 dark:md:bg-sky-400/12 dark:md:ring-sky-400/35 dark:md:hover:border-sky-400/55 dark:md:hover:bg-sky-400/12",
+                              )
+                            : isActive
+                              ? "border-primary/40 bg-primary/5 text-foreground ring-1 ring-primary/25 shadow-xs md:ring-0 md:border-primary/30 md:bg-primary/[0.04] dark:md:border-sky-400/30 dark:md:bg-sky-400/[0.06]"
+                              : "border-line/60 bg-canvas/70 hover:border-line hover:bg-muted/70",
                       )}
                     >
                       <div className="flex min-w-0 flex-1 items-center gap-2.5">
@@ -1174,6 +1450,14 @@ export function QuickCardSwitcherModal({
                             <Sparkles className="size-2.5" />
                             {t("当前")}
                           </span>
+                        )}
+                        {isHighlighted && !isBatchMode && (
+                          <kbd
+                            aria-hidden="true"
+                            className="hidden md:inline-flex items-center rounded border border-primary/30 bg-surface/90 px-1 py-0.5 font-mono text-[10px] leading-none text-primary/80 dark:border-sky-400/35 dark:text-sky-300"
+                          >
+                            ↵
+                          </kbd>
                         )}
                       </div>
                     </div>
@@ -1451,6 +1735,40 @@ export function QuickCardSwitcherModal({
             );
           })()}
         </div>
+
+        {!isBatchMode && (
+          <div
+            data-switcher-keyboard-hints="true"
+            className="hidden md:flex shrink-0 items-center justify-between gap-3 rounded-b-2xl border-t border-divider bg-canvas/60 px-4 py-2 text-[11px] text-muted-foreground"
+          >
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="inline-flex items-center gap-1">
+                <kbd className="inline-flex items-center rounded border border-line bg-surface px-1 py-0.5 font-mono text-[10px] leading-none text-foreground/80">
+                  ↑↓
+                </kbd>
+                <span>{t("选择")}</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <kbd className="inline-flex items-center rounded border border-line bg-surface px-1 py-0.5 font-mono text-[10px] leading-none text-foreground/80">
+                  ←→
+                </kbd>
+                <span>{t("切换分组")}</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <kbd className="inline-flex items-center rounded border border-line bg-surface px-1 py-0.5 font-mono text-[10px] leading-none text-foreground/80">
+                  ↵
+                </kbd>
+                <span>{t("打开")}</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <kbd className="inline-flex items-center rounded border border-line bg-surface px-1 py-0.5 font-mono text-[10px] leading-none text-foreground/80">
+                  Esc
+                </kbd>
+                <span>{t("关闭")}</span>
+              </span>
+            </div>
+          </div>
+        )}
 
         {isBatchMode && (
           <div className="flex shrink-0 items-center justify-between gap-2 border-t border-divider bg-surface/95 px-4 py-2.5 pb-[calc(env(safe-area-inset-bottom,0px)+0.625rem)] backdrop-blur-xs">
