@@ -78,6 +78,10 @@ func newRetentionFixture(t *testing.T) *retentionFixture {
 	if err != nil {
 		t.Fatalf("create project: %v", err)
 	}
+	mainDiscussion, _, err := dataStore.EnsureMainDiscussion(ctx, workspace.ID, project.ID, human.ID)
+	if err != nil {
+		t.Fatalf("ensure main discussion: %v", err)
+	}
 	f := &retentionFixture{
 		t:               t,
 		pool:            retentionIntegrationPool,
@@ -88,7 +92,7 @@ func newRetentionFixture(t *testing.T) *retentionFixture {
 		projectID:       project.ID,
 		humanSourceID:   human.ID,
 		agentSourceID:   agentSource.ID,
-		mainCardID:      project.MainDiscussionID.UUID,
+		mainCardID:      mainDiscussion.ID,
 	}
 	return f
 }
@@ -319,12 +323,13 @@ func TestTieredRetentionCleanupAndContinuity(t *testing.T) {
 	f.insertArtifact(doneCard, "done-old-tool.json", "application/json", []byte(`{"done":true}`), now.Add(-15*24*time.Hour))
 	f.insertArtifact(doneCard, "done-old-image.png", "image/png", []byte("png-bytes"), now.Add(-15*24*time.Hour))
 
-	// 3. 刚完结不久的卡片（todo/done，3 天前更新，在 7 天保护期内）：不应清理。
-	recentDoneCard := f.insertCard(domain.CardKindTodo, "done", now.Add(-3*24*time.Hour))
+	// 3. 刚完结不久的卡片（todo/done，1 天前更新，在 3 天默认关闭保留保护期内）：不应清理。
+	recentDoneCard := f.insertCard(domain.CardKindTodo, "done", now.Add(-1*24*time.Hour))
 	f.insertRawEvent(recentDoneCard, "recent-done-1", "inv-rd1", "user", "recent done", now.Add(-10*24*time.Hour))
 	f.insertArtifact(recentDoneCard, "recent-done-tool.json", "application/json", []byte(`{"keep":true}`), now.Add(-10*24*time.Hour))
+	f.insertArtifact(recentDoneCard, "recent-done-image.png", "image/png", []byte("recent-png"), now.Add(-10*24*time.Hour))
 
-	// 4. 正在运行 Attempt 的活跃卡：本轮必须整体跳过，避免和实时写入竞争。
+	// 4. 正在运行 Attempt 的活跃卡：本轮必须整体跳过，避免和实时写入竞争（含超过保留期的 image/* 产物）。
 	runningCard := f.insertCard(domain.CardKindOngoing, "active", now.Add(-1*time.Hour))
 	if _, err := f.dataStore.CreateHumanTurn(
 		ctx, f.workspaceID, runningCard, f.humanSourceID,
@@ -340,10 +345,11 @@ func TestTieredRetentionCleanupAndContinuity(t *testing.T) {
 	f.insertRawEvent(runningCard, "run-old-1", "inv-r1", "user", "old running", now.Add(-20*24*time.Hour))
 	f.insertCompactionEvent(runningCard, "run-comp", now.Add(-20*24*time.Hour), now.Add(-10*24*time.Hour), now.Add(-10*24*time.Hour), "running summary")
 	f.insertArtifact(runningCard, "run-old-tool.json", "application/json", []byte(`{"skip":true}`), now.Add(-15*24*time.Hour))
+	f.insertArtifact(runningCard, "run-old-image.png", "image/png", []byte("skip-img"), now.Add(-15*24*time.Hour))
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	// 先执行 dry-run，验证只统计不删除。
+	// 先执行 dry-run，验证只统计不删除（包含已完结卡与活跃卡上的过期 image/* 产物）。
 	dryCleaner := NewCleaner(f.pool, Config{
 		Enabled:       true,
 		DryRun:        true,
@@ -357,8 +363,8 @@ func TestTieredRetentionCleanupAndContinuity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dry-run failed: %v", err)
 	}
-	if dryStats.ClosedArtifactsDeleted != 1 || dryStats.ClosedSessionEventsDeleted != 2 ||
-		dryStats.ActiveArtifactsDeleted != 1 || dryStats.ActiveSessionEventsDeleted != 3 {
+	if dryStats.ClosedArtifactsDeleted != 2 || dryStats.ClosedSessionEventsDeleted != 2 ||
+		dryStats.ActiveArtifactsDeleted != 2 || dryStats.ActiveSessionEventsDeleted != 3 {
 		t.Fatalf("unexpected dry-run stats: %+v", dryStats)
 	}
 	if got := len(f.sessionEventIDs(activeCard)); got != 7 {
@@ -379,8 +385,8 @@ func TestTieredRetentionCleanupAndContinuity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("real cleanup failed: %v", err)
 	}
-	if stats.ClosedArtifactsDeleted != 1 || stats.ClosedSessionEventsDeleted != 2 ||
-		stats.ActiveArtifactsDeleted != 1 || stats.ActiveSessionEventsDeleted != 3 {
+	if stats.ClosedArtifactsDeleted != 2 || stats.ClosedSessionEventsDeleted != 2 ||
+		stats.ActiveArtifactsDeleted != 2 || stats.ActiveSessionEventsDeleted != 3 {
 		t.Fatalf("unexpected real cleanup stats: %+v", stats)
 	}
 	if stats.BatchesExecuted < 4 {
@@ -396,24 +402,24 @@ func TestTieredRetentionCleanupAndContinuity(t *testing.T) {
 		t.Fatalf("expected idempotent 0 deletions on second run, got %+v", secondStats)
 	}
 
-	// 校验活跃卡保留结果：保留最近 covered、最新 compaction、以及尾部事件；旧产物已清、图片与近期产物保留。
+	// 校验活跃卡保留结果：保留最近 covered、最新 compaction、以及尾部事件；旧产物（含旧图片）已清，近期与尾部产物保留。
 	gotActiveEvents := f.sessionEventIDs(activeCard)
 	wantActiveEvents := []string{"act-recent-covered", "act-comp-latest", "act-tail-1", "act-tail-2"}
 	if fmt.Sprint(gotActiveEvents) != fmt.Sprint(wantActiveEvents) {
 		t.Fatalf("active events = %v, want %v", gotActiveEvents, wantActiveEvents)
 	}
 	gotActiveArtifacts := f.artifactFileNames(activeCard)
-	wantActiveArtifacts := []string{"active-old-image.jpg", "active-recent-tool.json", "active-tail-tool.json"}
+	wantActiveArtifacts := []string{"active-recent-tool.json", "active-tail-tool.json"}
 	if fmt.Sprint(gotActiveArtifacts) != fmt.Sprint(wantActiveArtifacts) {
 		t.Fatalf("active artifacts = %v, want %v", gotActiveArtifacts, wantActiveArtifacts)
 	}
 
-	// 校验已完结卡：仅留最新 compaction 摘要 + 图片产物；业务表（events / agent_model_calls / card_turns / turn_attempts）完好无损。
+	// 校验已完结卡：仅留最新 compaction 摘要，所有 agent_artifacts（含 image/*）清空；业务表（events / agent_model_calls / card_turns / turn_attempts）完好无损。
 	if got := f.sessionEventIDs(doneCard); fmt.Sprint(got) != "[done-comp-latest]" {
 		t.Fatalf("done card events = %v, want [done-comp-latest]", got)
 	}
-	if got := f.artifactFileNames(doneCard); fmt.Sprint(got) != "[done-old-image.png]" {
-		t.Fatalf("done card artifacts = %v, want [done-old-image.png]", got)
+	if got := f.artifactFileNames(doneCard); len(got) != 0 {
+		t.Fatalf("done card artifacts = %v, want []", got)
 	}
 	var eventsCount, modelCallsCount int
 	if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM events WHERE card_id = $1`, doneCard).Scan(&eventsCount); err != nil {
@@ -430,22 +436,24 @@ func TestTieredRetentionCleanupAndContinuity(t *testing.T) {
 	if got := len(f.sessionEventIDs(recentDoneCard)); got != 1 {
 		t.Fatalf("recent done card events = %d, want 1", got)
 	}
-	if got := len(f.artifactFileNames(recentDoneCard)); got != 1 {
-		t.Fatalf("recent done card artifacts = %d, want 1", got)
+	if got := len(f.artifactFileNames(recentDoneCard)); got != 2 {
+		t.Fatalf("recent done card artifacts = %d, want 2", got)
 	}
 	if got := len(f.sessionEventIDs(runningCard)); got != 2 {
 		t.Fatalf("running card events = %d, want 2", got)
 	}
-	if got := len(f.artifactFileNames(runningCard)); got != 1 {
-		t.Fatalf("running card artifacts = %d, want 1", got)
+	if got := len(f.artifactFileNames(runningCard)); got != 2 {
+		t.Fatalf("running card artifacts = %d, want 2", got)
 	}
 
-	// 校验已清理 artifact 读取返回 ErrNotFound（可被 cycledock_read_artifact 映射为明确过期提示）。
+	// 校验已清理的普通产物与图片产物读取均返回 ErrNotFound（可被 cycledock_read_artifact 映射为明确过期提示）。
 	appName, userID, sessionID := agentsession.Identity(f.workspaceID, activeCard)
-	if _, err := f.artifactService.Load(ctx, &artifact.LoadRequest{
-		AppName: appName, UserID: userID, SessionID: sessionID, FileName: "active-old-tool.json",
-	}); !errors.Is(err, agentartifact.ErrNotFound) {
-		t.Fatalf("load pruned artifact err = %v, want errors.Is(_, agentartifact.ErrNotFound)", err)
+	for _, prunedName := range []string{"active-old-tool.json", "active-old-image.jpg"} {
+		if _, err := f.artifactService.Load(ctx, &artifact.LoadRequest{
+			AppName: appName, UserID: userID, SessionID: sessionID, FileName: prunedName,
+		}); !errors.Is(err, agentartifact.ErrNotFound) {
+			t.Fatalf("load pruned artifact %s err = %v, want errors.Is(_, agentartifact.ErrNotFound)", prunedName, err)
+		}
 	}
 
 	// 校验 SearchHistory 和 InspectFullSession 在历史清理后优雅运行不报错。
@@ -701,5 +709,145 @@ func TestEditSessionCommentAfterPruningDoesNotFail(t *testing.T) {
 		Content:        "edited prompt after pruning",
 	}); err != nil {
 		t.Fatalf("EditSessionCommentAndRerun after pruning failed: %v", err)
+	}
+}
+
+func TestClosedCardShortRetentionAndActiveUncompactedImageArtifactFallback(t *testing.T) {
+	f := newRetentionFixture(t)
+	ctx := context.Background()
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+
+	// 1. 已完结 Todo（4 天前完结）：
+	//    超过 ClosedRetentionDays=3，但在 RetentionDays=7 内；应清理其全部产物（含 image/*）与过期过程事件，
+	//    同时仍保留最新 1 条 compaction 摘要。
+	done4DaysAgo := f.insertCard(domain.CardKindTodo, "done", now.Add(-4*24*time.Hour))
+	f.insertRawEvent(done4DaysAgo, "done4-ev-1", "inv-d4-1", "user", "done 4d ago", now.Add(-5*24*time.Hour))
+	f.insertCompactionEvent(done4DaysAgo, "done4-comp-latest", now.Add(-5*24*time.Hour), now.Add(-4*24*time.Hour), now.Add(-4*24*time.Hour), "done 4d summary")
+	f.insertArtifact(done4DaysAgo, "done4-log.json", "application/json", []byte(`{"ok":true}`), now.Add(-4*24*time.Hour))
+	f.insertArtifact(done4DaysAgo, "done4-shot.png", "image/png", []byte("png-4d"), now.Add(-4*24*time.Hour))
+
+	// 2. 刚完结 Todo（2 天前完结）：仍在 ClosedRetentionDays=3 保护期内，必须完整保留。
+	done2DaysAgo := f.insertCard(domain.CardKindTodo, "done", now.Add(-2*24*time.Hour))
+	f.insertRawEvent(done2DaysAgo, "done2-ev-1", "inv-d2-1", "user", "done 2d ago", now.Add(-10*24*time.Hour))
+	f.insertArtifact(done2DaysAgo, "done2-shot.png", "image/png", []byte("png-2d"), now.Add(-10*24*time.Hour))
+
+	// 3. 活跃卡（无 compaction）：
+	//    - 超过 ImageArtifactRetentionDays=5 的旧图片产物（含大写 MIME `IMAGE/WEBP`）应被兜底清理；
+	//    - 5 天内的新图片产物保留；
+	//    - 未压缩的旧 JSON 产物继续保留（避免破坏尚未 compaction 的文本检索）；
+	//    - 主聊天卡同样保护未压缩文本产物与事件，同时清理超过 5 天的旧工具回放图。
+	activeUncompacted := f.insertCard(domain.CardKindDiscussion, "active", now.Add(-1*time.Hour))
+	f.insertRawEvent(activeUncompacted, "act-uncomp-ev", "inv-u1", "user", "uncompacted chat", now.Add(-12*24*time.Hour))
+	f.insertArtifact(activeUncompacted, "tool-image-old-1.png", "image/png", []byte("old-png"), now.Add(-8*24*time.Hour))
+	f.insertArtifact(activeUncompacted, "tool-image-old-2.webp", "IMAGE/WEBP", []byte("old-webp"), now.Add(-6*24*time.Hour))
+	f.insertArtifact(activeUncompacted, "tool-image-fresh.png", "image/png", []byte("fresh-png"), now.Add(-3*24*time.Hour))
+	f.insertArtifact(activeUncompacted, "uncompacted-old-tool.json", "application/json", []byte(`{"keep":true}`), now.Add(-12*24*time.Hour))
+
+	// 4. 项目主聊天卡（哪怕 discussion_state 被异常写为 archived，也必须按活跃卡保护）：
+	if _, err := f.pool.Exec(ctx, `UPDATE cards SET discussion_state = 'archived', updated_at = $1 WHERE id = $2`, now.Add(-30*24*time.Hour), f.mainCardID); err != nil {
+		t.Fatalf("update main card: %v", err)
+	}
+	mainAppName, mainUserID, mainSessionID := agentsession.Identity(f.workspaceID, f.mainCardID)
+	if _, err := f.sessionService.Create(ctx, &session.CreateRequest{
+		AppName: mainAppName, UserID: mainUserID, SessionID: mainSessionID,
+	}); err != nil {
+		t.Fatalf("create main session: %v", err)
+	}
+	f.insertRawEvent(f.mainCardID, "main-ev", "inv-m1", "user", "main chat", now.Add(-20*24*time.Hour))
+	f.insertArtifact(f.mainCardID, "main-old-tool.json", "application/json", []byte(`{"main":true}`), now.Add(-20*24*time.Hour))
+	f.insertArtifact(f.mainCardID, "tool-image-main-old.png", "image/png", []byte("main-old-img"), now.Add(-8*24*time.Hour))
+	f.insertArtifact(f.mainCardID, "tool-image-main-fresh.png", "image/png", []byte("main-fresh-img"), now.Add(-2*24*time.Hour))
+
+	// 5. 活跃卡存在 running Attempt：即使有超过 ImageArtifactRetentionDays 的旧图片产物，本轮也必须整体跳过。
+	runningActive := f.insertCard(domain.CardKindTodo, "working", now.Add(-1*time.Hour))
+	if _, err := f.dataStore.CreateHumanTurn(
+		ctx, f.workspaceID, runningActive, f.humanSourceID,
+		"working turn", "running-img-turn", domain.DispatchModeEnqueue,
+	); err != nil {
+		t.Fatalf("create running turn: %v", err)
+	}
+	if _, err := f.dataStore.ClaimNextTurnAttempt(
+		ctx, f.workspaceID, f.agentSourceID, now.Add(-1*time.Minute), time.Minute,
+	); err != nil {
+		t.Fatalf("claim running attempt: %v", err)
+	}
+	f.insertArtifact(runningActive, "tool-image-running-old.png", "image/png", []byte("running-img"), now.Add(-15*24*time.Hour))
+
+	cfg := Config{
+		Enabled:                    true,
+		RetentionDays:              7,
+		ClosedRetentionDays:        3,
+		ImageArtifactRetentionDays: 5,
+		BatchSize:                  2,
+		MaxBatches:                 50,
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	dryCfg := cfg
+	dryCfg.DryRun = true
+	dryCleaner := NewCleaner(f.pool, dryCfg, logger)
+	dryCleaner.now = func() time.Time { return now }
+
+	dryStats, err := dryCleaner.RunOnce(ctx)
+	if err != nil {
+		t.Fatalf("dry-run failed: %v", err)
+	}
+	if dryStats.ClosedArtifactsDeleted != 2 || dryStats.ClosedSessionEventsDeleted != 1 ||
+		dryStats.ActiveArtifactsDeleted != 3 || dryStats.ActiveSessionEventsDeleted != 0 {
+		t.Fatalf("unexpected dry-run stats: %+v", dryStats)
+	}
+
+	realCleaner := NewCleaner(f.pool, cfg, logger)
+	realCleaner.now = func() time.Time { return now }
+
+	stats, err := realCleaner.RunOnce(ctx)
+	if err != nil {
+		t.Fatalf("real cleanup failed: %v", err)
+	}
+	if stats.ClosedArtifactsDeleted != 2 || stats.ClosedSessionEventsDeleted != 1 ||
+		stats.ActiveArtifactsDeleted != 3 || stats.ActiveSessionEventsDeleted != 0 {
+		t.Fatalf("unexpected real cleanup stats: %+v (activeUncompacted=%v main=%v running=%v)",
+			stats,
+			f.artifactFileNames(activeUncompacted),
+			f.artifactFileNames(f.mainCardID),
+			f.artifactFileNames(runningActive),
+		)
+	}
+
+	// 验证各卡片最终状态。
+	if got := f.sessionEventIDs(done4DaysAgo); fmt.Sprint(got) != "[done4-comp-latest]" {
+		t.Fatalf("done4DaysAgo events = %v, want [done4-comp-latest]", got)
+	}
+	if got := f.artifactFileNames(done4DaysAgo); len(got) != 0 {
+		t.Fatalf("done4DaysAgo artifacts = %v, want []", got)
+	}
+	if got := f.sessionEventIDs(done2DaysAgo); fmt.Sprint(got) != "[done2-ev-1]" {
+		t.Fatalf("done2DaysAgo events = %v, want [done2-ev-1]", got)
+	}
+	if got := f.artifactFileNames(done2DaysAgo); fmt.Sprint(got) != "[done2-shot.png]" {
+		t.Fatalf("done2DaysAgo artifacts = %v, want [done2-shot.png]", got)
+	}
+	if got := f.sessionEventIDs(activeUncompacted); fmt.Sprint(got) != "[act-uncomp-ev]" {
+		t.Fatalf("activeUncompacted events = %v, want [act-uncomp-ev]", got)
+	}
+	if got := f.artifactFileNames(activeUncompacted); fmt.Sprint(got) != "[tool-image-fresh.png uncompacted-old-tool.json]" {
+		t.Fatalf("activeUncompacted artifacts = %v, want [tool-image-fresh.png uncompacted-old-tool.json]", got)
+	}
+	if got := f.sessionEventIDs(f.mainCardID); fmt.Sprint(got) != "[main-ev]" {
+		t.Fatalf("mainCard events = %v, want [main-ev]", got)
+	}
+	if got := f.artifactFileNames(f.mainCardID); fmt.Sprint(got) != "[main-old-tool.json tool-image-main-fresh.png]" {
+		t.Fatalf("mainCard artifacts = %v, want [main-old-tool.json tool-image-main-fresh.png]", got)
+	}
+	if got := f.artifactFileNames(runningActive); fmt.Sprint(got) != "[tool-image-running-old.png]" {
+		t.Fatalf("runningActive artifacts = %v, want [tool-image-running-old.png]", got)
+	}
+
+	// 验证已清理的旧图片产物读取时返回 agentartifact.ErrNotFound。
+	appName, userID, sessionID := agentsession.Identity(f.workspaceID, activeUncompacted)
+	if _, err := f.artifactService.Load(ctx, &artifact.LoadRequest{
+		AppName: appName, UserID: userID, SessionID: sessionID, FileName: "tool-image-old-1.png",
+	}); !errors.Is(err, agentartifact.ErrNotFound) {
+		t.Fatalf("load pruned image artifact err = %v, want errors.Is(_, agentartifact.ErrNotFound)", err)
 	}
 }
