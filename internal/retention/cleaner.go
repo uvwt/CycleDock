@@ -12,8 +12,15 @@ import (
 )
 
 const (
-	// DefaultRetentionDays 是历史过程事件与非图片工具产物的默认保留天数。
+	// DefaultRetentionDays 是活跃卡片历史过程事件与被 compaction 覆盖的工具产物的默认保留天数。
 	DefaultRetentionDays = 7
+	// DefaultClosedRetentionDays 是已完结/已归档卡片过程事件与工具产物的默认保留天数。
+	// 未显式配置 ClosedRetentionDays 时，Normalized 会回退到 min(DefaultClosedRetentionDays, RetentionDays)，
+	// 既让大量已完结 Todo 更早释放过程数据，也避免用户全局缩短 RetentionDays 时已完结卡片反而保留更久。
+	DefaultClosedRetentionDays = 3
+	// DefaultImageArtifactRetentionDays 是活跃卡片中尚未被 compaction 覆盖的 image/* 工具产物的
+	// 默认兜底保留天数。未显式配置 ImageArtifactRetentionDays 时，Normalized 默认跟随 RetentionDays。
+	DefaultImageArtifactRetentionDays = DefaultRetentionDays
 	// DefaultInterval 是后台定时清理任务的默认执行周期。
 	DefaultInterval = 6 * time.Hour
 	// DefaultBatchSize 是每个短事务内最多删除的记录数，避免长事务与锁表影响线上对话。
@@ -27,20 +34,33 @@ const (
 
 // Config 描述 ADK 过程表（agent_session_events / agent_artifacts）的后台分级保留配置。
 type Config struct {
-	Enabled        bool
-	DryRun         bool
-	RetentionDays  int
-	Interval       time.Duration
-	BatchSize      int
-	MaxBatches     int
-	StartupDelay   time.Duration
+	Enabled                    bool
+	DryRun                     bool
+	RetentionDays              int
+	ClosedRetentionDays        int
+	ImageArtifactRetentionDays int
+	Interval                   time.Duration
+	BatchSize                  int
+	MaxBatches                 int
+	StartupDelay               time.Duration
 }
 
 // Normalized 返回补全默认值的配置副本，不修改调用方原始结构体。
+//
+// 衔接规则：
+//   - RetentionDays 未配置（<= 0）时回退 DefaultRetentionDays（7 天）；
+//   - ClosedRetentionDays 未配置（<= 0）时回退 min(DefaultClosedRetentionDays, RetentionDays)（默认 3 天）；
+//   - ImageArtifactRetentionDays 未配置（<= 0）时跟随 RetentionDays（默认 7 天）。
 func (c Config) Normalized() Config {
 	out := c
 	if out.RetentionDays <= 0 {
 		out.RetentionDays = DefaultRetentionDays
+	}
+	if out.ClosedRetentionDays <= 0 {
+		out.ClosedRetentionDays = min(DefaultClosedRetentionDays, out.RetentionDays)
+	}
+	if out.ImageArtifactRetentionDays <= 0 {
+		out.ImageArtifactRetentionDays = out.RetentionDays
 	}
 	if out.Interval <= 0 {
 		out.Interval = DefaultInterval
@@ -59,16 +79,18 @@ func (c Config) Normalized() Config {
 
 // RunStats 汇总单次清理执行（或 dry-run 演练）的命中与删除统计。
 type RunStats struct {
-	DryRun                      bool
-	Cutoff                      time.Time
-	SkippedByLock               bool
-	ClosedSessionEventsDeleted  int64
-	ClosedArtifactsDeleted      int64
-	ActiveSessionEventsDeleted  int64
-	ActiveArtifactsDeleted      int64
-	BatchesExecuted             int
-	ReachedBatchLimit           bool
-	Duration                    time.Duration
+	DryRun                     bool
+	Cutoff                     time.Time
+	ClosedCutoff               time.Time
+	ImageArtifactCutoff        time.Time
+	SkippedByLock              bool
+	ClosedSessionEventsDeleted int64
+	ClosedArtifactsDeleted     int64
+	ActiveSessionEventsDeleted int64
+	ActiveArtifactsDeleted     int64
+	BatchesExecuted            int
+	ReachedBatchLimit          bool
+	Duration                   time.Duration
 }
 
 // TotalDeleted 返回本轮删除（或 dry-run 预估待删除）的总记录数。
@@ -113,6 +135,8 @@ func (c *Cleaner) Run(ctx context.Context) {
 	c.logger.Info("db retention cleaner started",
 		"dry_run", c.config.DryRun,
 		"retention_days", c.config.RetentionDays,
+		"closed_retention_days", c.config.ClosedRetentionDays,
+		"image_artifact_retention_days", c.config.ImageArtifactRetentionDays,
 		"interval", c.config.Interval.String(),
 		"batch_size", c.config.BatchSize,
 		"max_batches", c.config.MaxBatches,
@@ -158,6 +182,8 @@ func (c *Cleaner) runLogged(ctx context.Context) {
 	c.logger.Info("db retention cleanup completed",
 		"dry_run", stats.DryRun,
 		"cutoff", stats.Cutoff.UTC().Format(time.RFC3339),
+		"closed_cutoff", stats.ClosedCutoff.UTC().Format(time.RFC3339),
+		"image_artifact_cutoff", stats.ImageArtifactCutoff.UTC().Format(time.RFC3339),
 		"closed_session_events", stats.ClosedSessionEventsDeleted,
 		"closed_artifacts", stats.ClosedArtifactsDeleted,
 		"active_session_events", stats.ActiveSessionEventsDeleted,
@@ -174,9 +200,13 @@ func (c *Cleaner) runLogged(ctx context.Context) {
 func (c *Cleaner) RunOnce(ctx context.Context) (RunStats, error) {
 	started := c.now().UTC()
 	cutoff := started.Add(-time.Duration(c.config.RetentionDays) * 24 * time.Hour)
+	closedCutoff := started.Add(-time.Duration(c.config.ClosedRetentionDays) * 24 * time.Hour)
+	imageArtifactCutoff := started.Add(-time.Duration(c.config.ImageArtifactRetentionDays) * 24 * time.Hour)
 	stats := RunStats{
-		DryRun: c.config.DryRun,
-		Cutoff: cutoff,
+		DryRun:              c.config.DryRun,
+		Cutoff:              cutoff,
+		ClosedCutoff:        closedCutoff,
+		ImageArtifactCutoff: imageArtifactCutoff,
 	}
 
 	unlock, locked, err := c.db.TrySessionLock(ctx, advisoryLockKey)
@@ -191,7 +221,7 @@ func (c *Cleaner) RunOnce(ctx context.Context) (RunStats, error) {
 	defer unlock()
 
 	if c.config.DryRun {
-		if err := c.countDryRun(ctx, cutoff, &stats); err != nil {
+		if err := c.countDryRun(ctx, cutoff, closedCutoff, imageArtifactCutoff, &stats); err != nil {
 			return stats, err
 		}
 		stats.Duration = c.now().UTC().Sub(started)
@@ -199,12 +229,12 @@ func (c *Cleaner) RunOnce(ctx context.Context) (RunStats, error) {
 	}
 
 	remainingBatches := c.config.MaxBatches
-	runLoop := func(step func(context.Context, time.Time, int) (int64, error), counter *int64) error {
+	runLoop := func(step func(context.Context, int) (int64, error), counter *int64) error {
 		for remainingBatches > 0 {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			deleted, err := step(ctx, cutoff, c.config.BatchSize)
+			deleted, err := step(ctx, c.config.BatchSize)
 			if err != nil {
 				return err
 			}
@@ -222,17 +252,25 @@ func (c *Cleaner) RunOnce(ctx context.Context) (RunStats, error) {
 		return nil
 	}
 
-	// 先清理已完结/已归档卡片的产物与事件，再清理活跃卡片中被 compaction 覆盖的过期明细。
-	if err := runLoop(c.deleteClosedArtifactsBatch, &stats.ClosedArtifactsDeleted); err != nil {
+	// 先清理已完结/已归档卡片的全部产物与过期事件，再清理活跃卡片中被 compaction 覆盖的过期明细及超期图片产物。
+	if err := runLoop(func(ctx context.Context, batchSize int) (int64, error) {
+		return c.deleteClosedArtifactsBatch(ctx, closedCutoff, batchSize)
+	}, &stats.ClosedArtifactsDeleted); err != nil {
 		return stats, err
 	}
-	if err := runLoop(c.deleteClosedSessionEventsBatch, &stats.ClosedSessionEventsDeleted); err != nil {
+	if err := runLoop(func(ctx context.Context, batchSize int) (int64, error) {
+		return c.deleteClosedSessionEventsBatch(ctx, closedCutoff, batchSize)
+	}, &stats.ClosedSessionEventsDeleted); err != nil {
 		return stats, err
 	}
-	if err := runLoop(c.deleteActiveArtifactsBatch, &stats.ActiveArtifactsDeleted); err != nil {
+	if err := runLoop(func(ctx context.Context, batchSize int) (int64, error) {
+		return c.deleteActiveArtifactsBatch(ctx, cutoff, imageArtifactCutoff, batchSize)
+	}, &stats.ActiveArtifactsDeleted); err != nil {
 		return stats, err
 	}
-	if err := runLoop(c.deleteActiveSessionEventsBatch, &stats.ActiveSessionEventsDeleted); err != nil {
+	if err := runLoop(func(ctx context.Context, batchSize int) (int64, error) {
+		return c.deleteActiveSessionEventsBatch(ctx, cutoff, batchSize)
+	}, &stats.ActiveSessionEventsDeleted); err != nil {
 		return stats, err
 	}
 
@@ -241,16 +279,21 @@ func (c *Cleaner) RunOnce(ctx context.Context) (RunStats, error) {
 }
 
 // 下面四条 SQL 共用同一套卡片分级判定语义：
-// 1. 已完结/已归档卡片：todo/done、ongoing/archived、discussion/archived，且 cards.updated_at < $cutoff，
+// 1. 已完结/已归档卡片：todo/done、ongoing/archived、discussion/archived，且 cards.updated_at < $closedCutoff，
 //    同时保护项目主聊天（projects.main_discussion_id）永不误判为归档卡，并跳过当前存在 running Attempt 的卡片。
+//    超过关闭保留窗口后，所有 agent_artifacts（含 image/* 工具回放图）一并清理；agent_session_events 保留最新 1 条 compaction 摘要。
 // 2. 活跃卡片：除上述完结/归档态之外的所有卡片（含主聊天、discussion/active、ongoing/active、ongoing/paused、
 //    todo/todo、todo/working、todo/review），同样跳过存在 running Attempt 的卡片，且严格以该卡片“最新 1 条
 //    compaction 摘要事件”为锚点：
 //    - 必留最新 1 条 compaction 摘要事件本身；
 //    - 必留所有 occurred_at > latest_compaction_end 的尾部事件；
 //    - 仅清理同时满足 occurred_at <= latest_compaction_end 且 occurred_at < $cutoff 的旧原始事件，
-//      以及早于最新一条的旧 compaction 摘要事件（同样要求其 end_timestamp/occurred_at < $cutoff）；
-//    - 产物仅清理同时满足 mime_type NOT LIKE 'image/%'、created_at <= latest_compaction_end 且 created_at < $cutoff。
+//      以及早于最新一条的旧 compaction 摘要事件（同样要求其 occurred_at < $cutoff）；
+//    - 产物清理包含两类：
+//      a) 已被最新 compaction 覆盖（created_at <= latest_compaction_end）且 created_at < $cutoff 的全部产物（含 image/*）；
+//      b) 兜底清理：即使卡片尚未触发 compaction（或位于最新 compaction 之后），只要是 image/* 且 created_at < $imageArtifactCutoff，
+//         也直接清理（因 agent_artifacts 仅用于 ADK 内部工具回放，与用户气泡 events 及上传附件 workspace_attachments 解耦，
+//         且 adk_model 水合与 cycledock_read_artifact 均已具备过期降级保护）。
 //
 // 关于已完结/已归档卡片对 agent_session_events 的保留：
 // 若卡片存在 compaction 摘要，保留最新 1 条 compaction 摘要事件（仅占极少空间，却保证若用户未来重开该卡片或归档后恢复时，
@@ -369,19 +412,46 @@ func (c *Cleaner) timeLTE(lhs, rhs string) string {
 	return fmt.Sprintf("julianday(%s) <= julianday(%s)", lhs, rhs)
 }
 
-func (c *Cleaner) countDryRun(ctx context.Context, cutoff time.Time, stats *RunStats) error {
+func maxTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+// activeArtifactWhere 统一描述活跃卡片可清理的工具产物条件：
+//   - $2 为 upperCutoff = max(cutoff, imageArtifactCutoff)，用于前置命中 created_at 索引剪枝；
+//   - 分支一：已被最新 compaction 覆盖（created_at <= latest_compaction_end）且早于 $3（cutoff）的全部产物（含 image/*）；
+//   - 分支二：兜底清理未触发 compaction 或位于 compaction 之后、但早于 $4（imageArtifactCutoff）的 image/* 工具产物。
+func (c *Cleaner) activeArtifactWhere() string {
+	return `a.created_at < $2
+		  AND (
+		      (
+		          lc.latest_compaction_end IS NOT NULL
+		          AND ` + c.timeLTE("a.created_at", "lc.latest_compaction_end") + `
+		          AND a.created_at < $3
+		      )
+		      OR (
+		          LOWER(a.mime_type) LIKE 'image/%'
+		          AND a.created_at < $4
+		      )
+		  )
+		  AND ` + activeCardPredicate
+}
+
+func (c *Cleaner) countDryRun(ctx context.Context, cutoff, closedCutoff, imageArtifactCutoff time.Time, stats *RunStats) error {
 	appName := agentsession.AppName
 	cte := c.latestCompactionCTE()
 	compExpr := c.compactionExpr("e")
+	activeArtifactUpperCutoff := maxTime(cutoff, imageArtifactCutoff)
 
 	if err := c.db.QueryRow(ctx, `
 		SELECT count(*)
 		FROM agent_artifacts a
 		JOIN cards c
 		  ON `+c.cardJoinOn("a")+`
-		WHERE a.mime_type NOT LIKE 'image/%'
-		  AND `+closedCardPredicate,
-		appName, cutoff,
+		WHERE `+closedCardPredicate,
+		appName, closedCutoff,
 	).Scan(&stats.ClosedArtifactsDeleted); err != nil {
 		return fmt.Errorf("dry-run count closed artifacts: %w", err)
 	}
@@ -399,7 +469,7 @@ func (c *Cleaner) countDryRun(ctx context.Context, cutoff time.Time, stats *RunS
 		WHERE `+closedCardPredicate+`
 		  AND e.occurred_at < $2
 		  AND (lc.latest_compaction_seq IS NULL OR e.sequence <> lc.latest_compaction_seq)
-	`, appName, cutoff).Scan(&stats.ClosedSessionEventsDeleted); err != nil {
+	`, appName, closedCutoff).Scan(&stats.ClosedSessionEventsDeleted); err != nil {
 		return fmt.Errorf("dry-run count closed session events: %w", err)
 	}
 
@@ -409,15 +479,12 @@ func (c *Cleaner) countDryRun(ctx context.Context, cutoff time.Time, stats *RunS
 		FROM agent_artifacts a
 		JOIN cards c
 		  ON `+c.cardJoinOn("a")+`
-		JOIN latest_compaction lc
+		LEFT JOIN latest_compaction lc
 		  ON lc.app_name = a.app_name
 		 AND lc.user_id = a.user_id
 		 AND lc.session_id = a.session_id
-		WHERE a.mime_type NOT LIKE 'image/%'
-		  AND `+c.timeLTE("a.created_at", "lc.latest_compaction_end")+`
-		  AND a.created_at < $2
-		  AND `+activeCardPredicate,
-		appName, cutoff,
+		WHERE `+c.activeArtifactWhere(),
+		appName, activeArtifactUpperCutoff, cutoff, imageArtifactCutoff,
 	).Scan(&stats.ActiveArtifactsDeleted); err != nil {
 		return fmt.Errorf("dry-run count active artifacts: %w", err)
 	}
@@ -452,7 +519,7 @@ func (c *Cleaner) countDryRun(ctx context.Context, cutoff time.Time, stats *RunS
 	return nil
 }
 
-func (c *Cleaner) deleteClosedArtifactsBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+func (c *Cleaner) deleteClosedArtifactsBatch(ctx context.Context, closedCutoff time.Time, batchSize int) (int64, error) {
 	if c.db.IsPostgres() {
 		return c.execBatchDelete(ctx, `
 			WITH target AS (
@@ -460,15 +527,14 @@ func (c *Cleaner) deleteClosedArtifactsBatch(ctx context.Context, cutoff time.Ti
 				FROM agent_artifacts a
 				JOIN cards c
 				  ON `+c.cardJoinOn("a")+`
-				WHERE a.mime_type NOT LIKE 'image/%'
-				  AND `+closedCardPredicate+`
+				WHERE `+closedCardPredicate+`
 				ORDER BY a.created_at ASC
 				LIMIT $3
 			)
 			DELETE FROM agent_artifacts a
 			USING target
 			WHERE a.ctid = target.ctid
-		`, agentsession.AppName, cutoff, batchSize)
+		`, agentsession.AppName, closedCutoff, batchSize)
 	}
 	return c.execBatchDelete(ctx, `
 		DELETE FROM agent_artifacts
@@ -477,15 +543,14 @@ func (c *Cleaner) deleteClosedArtifactsBatch(ctx context.Context, cutoff time.Ti
 			FROM agent_artifacts a
 			JOIN cards c
 			  ON `+c.cardJoinOn("a")+`
-			WHERE a.mime_type NOT LIKE 'image/%'
-			  AND `+closedCardPredicate+`
+			WHERE `+closedCardPredicate+`
 			ORDER BY a.created_at ASC
 			LIMIT $3
 		)
-	`, agentsession.AppName, cutoff, batchSize)
+	`, agentsession.AppName, closedCutoff, batchSize)
 }
 
-func (c *Cleaner) deleteClosedSessionEventsBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+func (c *Cleaner) deleteClosedSessionEventsBatch(ctx context.Context, closedCutoff time.Time, batchSize int) (int64, error) {
 	cte := c.latestCompactionCTE()
 	if c.db.IsPostgres() {
 		return c.execBatchDelete(ctx, `
@@ -508,7 +573,7 @@ func (c *Cleaner) deleteClosedSessionEventsBatch(ctx context.Context, cutoff tim
 			DELETE FROM agent_session_events e
 			USING target
 			WHERE e.sequence = target.sequence
-		`, agentsession.AppName, cutoff, batchSize)
+		`, agentsession.AppName, closedCutoff, batchSize)
 	}
 	return c.execBatchDelete(ctx, `
 		WITH `+cte+`
@@ -528,11 +593,12 @@ func (c *Cleaner) deleteClosedSessionEventsBatch(ctx context.Context, cutoff tim
 			ORDER BY e.sequence ASC
 			LIMIT $3
 		)
-	`, agentsession.AppName, cutoff, batchSize)
+	`, agentsession.AppName, closedCutoff, batchSize)
 }
 
-func (c *Cleaner) deleteActiveArtifactsBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+func (c *Cleaner) deleteActiveArtifactsBatch(ctx context.Context, cutoff, imageArtifactCutoff time.Time, batchSize int) (int64, error) {
 	cte := c.latestCompactionCTE()
+	upperCutoff := maxTime(cutoff, imageArtifactCutoff)
 	if c.db.IsPostgres() {
 		return c.execBatchDelete(ctx, `
 			WITH `+cte+`,
@@ -541,21 +607,18 @@ func (c *Cleaner) deleteActiveArtifactsBatch(ctx context.Context, cutoff time.Ti
 				FROM agent_artifacts a
 				JOIN cards c
 				  ON `+c.cardJoinOn("a")+`
-				JOIN latest_compaction lc
+				LEFT JOIN latest_compaction lc
 				  ON lc.app_name = a.app_name
 				 AND lc.user_id = a.user_id
 				 AND lc.session_id = a.session_id
-				WHERE a.mime_type NOT LIKE 'image/%'
-				  AND `+c.timeLTE("a.created_at", "lc.latest_compaction_end")+`
-				  AND a.created_at < $2
-				  AND `+activeCardPredicate+`
+				WHERE `+c.activeArtifactWhere()+`
 				ORDER BY a.created_at ASC
-				LIMIT $3
+				LIMIT $5
 			)
 			DELETE FROM agent_artifacts a
 			USING target
 			WHERE a.ctid = target.ctid
-		`, agentsession.AppName, cutoff, batchSize)
+		`, agentsession.AppName, upperCutoff, cutoff, imageArtifactCutoff, batchSize)
 	}
 	return c.execBatchDelete(ctx, `
 		WITH `+cte+`
@@ -565,18 +628,15 @@ func (c *Cleaner) deleteActiveArtifactsBatch(ctx context.Context, cutoff time.Ti
 			FROM agent_artifacts a
 			JOIN cards c
 			  ON `+c.cardJoinOn("a")+`
-			JOIN latest_compaction lc
+			LEFT JOIN latest_compaction lc
 			  ON lc.app_name = a.app_name
 			 AND lc.user_id = a.user_id
 			 AND lc.session_id = a.session_id
-			WHERE a.mime_type NOT LIKE 'image/%'
-			  AND `+c.timeLTE("a.created_at", "lc.latest_compaction_end")+`
-			  AND a.created_at < $2
-			  AND `+activeCardPredicate+`
+			WHERE `+c.activeArtifactWhere()+`
 			ORDER BY a.created_at ASC
-			LIMIT $3
+			LIMIT $5
 		)
-	`, agentsession.AppName, cutoff, batchSize)
+	`, agentsession.AppName, upperCutoff, cutoff, imageArtifactCutoff, batchSize)
 }
 
 func (c *Cleaner) deleteActiveSessionEventsBatch(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {

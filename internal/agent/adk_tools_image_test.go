@@ -161,6 +161,117 @@ func TestPrepareMCPStructuredResultAndReadArtifactForImages(t *testing.T) {
 	}
 }
 
+func TestReadExpiredImageArtifactAndHydrationGracefulDegradation(t *testing.T) {
+	ctx := context.Background()
+	artifactSvc := artifact.InMemoryService()
+	workspaceID := uuid.New()
+	cardID := uuid.New()
+	attemptID := uuid.New()
+	appName, userID, sessionID := agentsession.Identity(workspaceID, cardID)
+
+	imgName := "tool-image-expired-shot-1.png"
+	saved, err := artifactSvc.Save(ctx, &artifact.SaveRequest{
+		AppName:   appName,
+		UserID:    userID,
+		SessionID: sessionID,
+		FileName:  imgName,
+		Part:      genai.NewPartFromBytes([]byte("\x89PNG\r\n\x1a\nfake"), "image/png"),
+	})
+	if err != nil {
+		t.Fatalf("save image artifact: %v", err)
+	}
+	if err := artifactSvc.Delete(ctx, &artifact.DeleteRequest{
+		AppName:   appName,
+		UserID:    userID,
+		SessionID: sessionID,
+		FileName:  imgName,
+	}); err != nil {
+		t.Fatalf("delete image artifact: %v", err)
+	}
+
+	rt := attemptToolRuntime{
+		context: store.AgentCardContext{
+			WorkspaceID: workspaceID,
+			CardID:      cardID,
+			AttemptID:   attemptID,
+			CardKind:    domain.CardKindTodo,
+		},
+		artifactService: artifactSvc,
+	}
+	readHandler, err := rt.internalHandler("cycledock_read_artifact")
+	if err != nil {
+		t.Fatalf("internalHandler failed: %v", err)
+	}
+
+	// 1. cycledock_read_artifact 命中已清理图片产物时返回结构化过期提示且不抛工具错误。
+	readOut, err := readHandler(dummyToolContext{ctx: ctx}, map[string]any{
+		"file_name": imgName,
+		"version":   saved.Version,
+	})
+	if err != nil {
+		t.Fatalf("cycledock_read_artifact on expired image returned error: %v", err)
+	}
+	if expired, _ := readOut["expired"].(bool); !expired {
+		t.Fatalf("expected expired=true, got %+v", readOut)
+	}
+	if isImg, _ := readOut["is_image"].(bool); !isImg {
+		t.Fatalf("expected is_image=true, got %+v", readOut)
+	}
+	if _, hasRefs := readOut[imageArtifactsFieldKey]; hasRefs {
+		t.Fatalf("expired image artifact must not emit image_artifacts refs: %+v", readOut)
+	}
+	errMsg, _ := readOut["error"].(string)
+	if !strings.Contains(errMsg, "图片产物") || !strings.Contains(errMsg, "自动清理") {
+		t.Fatalf("unexpected expired image error message: %q", errMsg)
+	}
+
+	// 2. 历史 FunctionResponse 引用了已清理图片产物时，模型请求组装（水合）必须优雅跳过而不报错。
+	req := &model.LLMRequest{
+		Contents: []*genai.Content{
+			{
+				Role: genai.RoleModel,
+				Parts: []*genai.Part{
+					func() *genai.Part {
+						p := genai.NewPartFromFunctionCall("view_image", map[string]any{"path": "shot.png"})
+						p.FunctionCall.ID = "call-img-expired"
+						return p
+					}(),
+				},
+			},
+			{
+				Role: genai.RoleUser,
+				Parts: []*genai.Part{{
+					FunctionResponse: &genai.FunctionResponse{
+						ID:   "call-img-expired",
+						Name: "view_image",
+						Response: map[string]any{
+							"status": "ok",
+							imageArtifactsFieldKey: []map[string]any{{
+								imageArtifactRefKey:     imgName,
+								imageArtifactVersionKey: saved.Version,
+								imageArtifactMIMEKey:    "image/png",
+								imageArtifactBytesKey:   12,
+							}},
+						},
+					},
+				}},
+			},
+		},
+	}
+	messages, _, err := adkRequestToModelClientWithArtifacts(ctx, req, artifactSvc, workspaceID, cardID)
+	if err != nil {
+		t.Fatalf("adkRequestToModelClientWithArtifacts with expired image failed: %v", err)
+	}
+	if len(messages) != 2 || messages[1].Role != "tool" {
+		t.Fatalf("expected 2 messages (assistant call + tool response) without broken image message, got %+v", messages)
+	}
+	for _, msg := range messages {
+		if msg.HasImageParts() {
+			t.Fatalf("expired image must not produce image parts: %+v", msg)
+		}
+	}
+}
+
 // dummyToolContext 仅用于单元测试直接调用内部工具 handler。
 type dummyToolContext struct {
 	adkagent.Context

@@ -331,6 +331,18 @@ func envPositiveInt(key string, fallback int) (int, error) {
 	return parsed, nil
 }
 
+func envOptionalPositiveInt(key string) (int, error) {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return 0, nil
+	}
+	parsed, err := strconv.Atoi(value)
+	if err != nil || parsed <= 0 {
+		return 0, fmt.Errorf("%s must be a positive integer", key)
+	}
+	return parsed, nil
+}
+
 func envPositiveDuration(key string, fallback time.Duration) (time.Duration, error) {
 	value := strings.TrimSpace(os.Getenv(key))
 	if value == "" {
@@ -362,6 +374,17 @@ func loadRetentionConfigFromEnv() (retention.Config, error) {
 	if err != nil {
 		return retention.Config{}, err
 	}
+	// 可选：未配置时传 0，由 retention.Config.Normalized 衔接：
+	// - ClosedRetentionDays 默认回退 min(DefaultClosedRetentionDays=3, RetentionDays)；
+	// - ImageArtifactRetentionDays 默认跟随 RetentionDays（默认 7 天）。
+	closedRetentionDays, err := envOptionalPositiveInt("CYCLEDOCK_DB_RETENTION_CLOSED_DAYS")
+	if err != nil {
+		return retention.Config{}, err
+	}
+	imageArtifactRetentionDays, err := envOptionalPositiveInt("CYCLEDOCK_DB_RETENTION_IMAGE_ARTIFACT_DAYS")
+	if err != nil {
+		return retention.Config{}, err
+	}
 	interval, err := envPositiveDuration("CYCLEDOCK_DB_RETENTION_INTERVAL", retention.DefaultInterval)
 	if err != nil {
 		return retention.Config{}, err
@@ -375,13 +398,15 @@ func loadRetentionConfigFromEnv() (retention.Config, error) {
 		return retention.Config{}, err
 	}
 
-	return retention.Config{
-		Enabled:       enabled,
-		DryRun:        dryRun,
-		RetentionDays: retentionDays,
-		Interval:      interval,
-		BatchSize:     batchSize,
-		MaxBatches:    maxBatches,
-		StartupDelay:  2 * time.Minute,
-	}, nil
+	return (retention.Config{
+		Enabled:                    enabled,
+		DryRun:                     dryRun,
+		RetentionDays:              retentionDays,
+		ClosedRetentionDays:        closedRetentionDays,
+		ImageArtifactRetentionDays: imageArtifactRetentionDays,
+		Interval:                   interval,
+		BatchSize:                  batchSize,
+		MaxBatches:                 maxBatches,
+		StartupDelay:               2 * time.Minute,
+	}).Normalized(), nil
 }

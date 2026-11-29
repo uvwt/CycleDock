@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -518,7 +520,7 @@ func (r attemptToolRuntime) internalHandler(
 				FileName: fileName, Version: version,
 			})
 			if err != nil {
-				if errors.Is(err, agentartifact.ErrNotFound) {
+				if isArtifactNotFoundError(err) {
 					return expiredArtifactResponse(fileName), nil
 				}
 				return nil, err
@@ -529,7 +531,7 @@ func (r attemptToolRuntime) internalHandler(
 				FileName: fileName, Version: resolvedVersion,
 			})
 			if err != nil {
-				if errors.Is(err, agentartifact.ErrNotFound) {
+				if isArtifactNotFoundError(err) {
 					return expiredArtifactResponse(fileName), nil
 				}
 				return nil, err
@@ -809,7 +811,32 @@ func attachmentToolDefinition() modelclient.ToolDefinition {
 	}
 }
 
+func isArtifactNotFoundError(err error) bool {
+	return errors.Is(err, agentartifact.ErrNotFound) || errors.Is(err, fs.ErrNotExist)
+}
+
+func isImageArtifactFileName(fileName string) bool {
+	lower := strings.ToLower(strings.TrimSpace(fileName))
+	if strings.HasPrefix(lower, "tool-image-") {
+		return true
+	}
+	switch filepath.Ext(lower) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif":
+		return true
+	default:
+		return false
+	}
+}
+
 func expiredArtifactResponse(fileName string) map[string]any {
+	if isImageArtifactFileName(fileName) {
+		return map[string]any{
+			"file_name": fileName,
+			"is_image":  true,
+			"expired":   true,
+			"error":     fmt.Sprintf("历史图片产物 %q 不存在或已超过保留期被自动清理；如需查看最新画面请重新截图或重新调用对应只读工具。", fileName),
+		}
+	}
 	return map[string]any{
 		"file_name": fileName,
 		"expired":   true,
