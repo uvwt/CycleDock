@@ -2217,6 +2217,199 @@ class CycleDockSmoke(unittest.TestCase):
         finally:
             normal_ctx.close()
 
+    def test_quick_switcher_desktop_keyboard_navigation_and_mobile_layout(self):
+        mock_cards = [
+            {
+                "id": "discussion-1",
+                "project_id": "demo-project",
+                "kind": "discussion",
+                "title": "讨论服务器巡检计划",
+                "description": "决定每天的检查范围和告警方式。",
+                "discussion_state": "active",
+                "pinned_at": "2026-11-29T08:00:00Z",
+                "created_at": "2026-11-29T08:00:00Z",
+                "updated_at": "2026-11-29T10:00:00Z",
+            },
+            {
+                "id": "todo-1",
+                "project_id": "demo-project",
+                "kind": "todo",
+                "source_discussion_id": "discussion-1",
+                "title": "检查 RN 服务器异常日志",
+                "description": "重点检查最近24小时的 Docker 和系统错误日志",
+                "todo_state": "working",
+                "current_attempt_status": "running",
+                "pending_tool_approval_count": 1,
+                "created_at": "2026-11-29T08:00:00Z",
+                "updated_at": "2026-11-29T09:50:00Z",
+            },
+            {
+                "id": "ongoing-1",
+                "project_id": "demo-project",
+                "kind": "ongoing",
+                "source_discussion_id": "discussion-1",
+                "title": "每天检查服务器健康",
+                "description": "CPU、内存、容器运行状态",
+                "ongoing_state": "active",
+                "health": "warning",
+                "created_at": "2026-11-29T08:00:00Z",
+                "updated_at": "2026-11-29T09:40:00Z",
+            },
+        ]
+        # 补充多张正在进行中的卡片，验证长列表键盘导航时自动滚动
+        for idx in range(2, 12):
+            mock_cards.append(
+                {
+                    "id": f"todo-extra-{idx}",
+                    "project_id": "demo-project",
+                    "kind": "todo",
+                    "title": f"待处理任务 #{idx}",
+                    "description": f"用于验证键盘导航与滚动定位的第 {idx} 张卡片",
+                    "todo_state": "working",
+                    "created_at": "2026-11-29T07:00:00Z",
+                    "updated_at": f"2026-11-29T09:{30 - idx:02d}:00Z",
+                }
+            )
+
+        self.page.route(
+            "**/api/v1/projects/demo-project/cards",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(mock_cards),
+            ),
+        )
+        self.page.goto(BASE + "/chat")
+        self.page.get_by_role("heading", name="今天想推进什么？").wait_for()
+
+        # 1. 桌面端 Ctrl+K 打开：搜索框自动聚焦、底部快捷键提示可见、首项默认高亮
+        self.page.keyboard.press("Control+k")
+        switcher = self.page.get_by_role("dialog")
+        switcher.wait_for()
+
+        search_input = switcher.get_by_label("搜索卡片标题或描述...")
+        expect(search_input).to_be_focused()
+        hints = switcher.locator('[data-switcher-keyboard-hints="true"]')
+        expect(hints).to_be_visible()
+        expect(hints).to_contain_text("选择")
+        expect(hints).to_contain_text("切换分组")
+        expect(hints).to_contain_text("打开")
+        expect(hints).to_contain_text("关闭")
+
+        rows = switcher.locator("[data-switcher-card-row]")
+        first_id = rows.nth(0).get_attribute("data-switcher-card-row")
+        second_id = rows.nth(1).get_attribute("data-switcher-card-row")
+        last_id = rows.last.get_attribute("data-switcher-card-row")
+        self.assertEqual(rows.nth(0).get_attribute("data-highlighted"), "true")
+
+        # 2. ↑ / ↓ 循环移动高亮并自动滚动到可视区
+        self.page.keyboard.press("ArrowDown")
+        self.assertEqual(
+            switcher.locator('[data-highlighted="true"]').get_attribute(
+                "data-switcher-card-row"
+            ),
+            second_id,
+        )
+        self.page.keyboard.press("ArrowUp")
+        self.assertEqual(
+            switcher.locator('[data-highlighted="true"]').get_attribute(
+                "data-switcher-card-row"
+            ),
+            first_id,
+        )
+        # 首项按 ↑ 循环回到末项，并触发滚动容器向下滚动
+        self.page.keyboard.press("ArrowUp")
+        self.assertEqual(
+            switcher.locator('[data-highlighted="true"]').get_attribute(
+                "data-switcher-card-row"
+            ),
+            last_id,
+        )
+        scroll_top = switcher.locator(".overflow-y-auto").first.evaluate(
+            "el => el.scrollTop"
+        )
+        self.assertGreater(scroll_top, 0)
+
+        # 3. 搜索框为空时 ← / → 循环切换顶部 Tab，并重置高亮到新 Tab 首项
+        self.page.keyboard.press("ArrowRight")
+        expect(switcher.locator('[data-switcher-tab="discussion"]')).to_have_attribute(
+            "data-state", "active"
+        )
+        expect(
+            switcher.locator('[data-switcher-card-row="discussion-1"]')
+        ).to_have_attribute("data-highlighted", "true")
+
+        self.page.keyboard.press("ArrowRight")
+        expect(switcher.locator('[data-switcher-tab="ongoing"]')).to_have_attribute(
+            "data-state", "active"
+        )
+        expect(
+            switcher.locator('[data-switcher-card-row="ongoing-1"]')
+        ).to_have_attribute("data-highlighted", "true")
+
+        self.page.keyboard.press("ArrowLeft")
+        self.page.keyboard.press("ArrowLeft")
+        expect(switcher.locator('[data-switcher-tab="focus"]')).to_have_attribute(
+            "data-state", "active"
+        )
+
+        # 4. 输入关键词时 ← / → 不切换 Tab，且输入法组词态 Enter 不误跳转
+        search_input.fill("检查 RN")
+        self.page.keyboard.press("ArrowRight")
+        expect(switcher.locator('[data-switcher-tab="focus"]')).to_have_attribute(
+            "data-state", "active"
+        )
+        search_input.evaluate(
+            """el => el.dispatchEvent(new KeyboardEvent('keydown', {
+                key: 'Enter',
+                isComposing: true,
+                bubbles: true,
+                cancelable: true
+            }))"""
+        )
+        expect(switcher).to_be_visible()
+
+        # 5. 非组词态 Enter 直接跳转到当前高亮卡片并关闭面板
+        self.page.keyboard.press("Enter")
+        self.page.wait_for_url("**/cards/demo-project/todo-1")
+        switcher.wait_for(state="hidden")
+
+        # 6. 移动端视图：不自动聚焦搜索框、隐藏底部快捷键提示且无横向溢出
+        mobile_ctx = self.browser.new_context(
+            viewport={"width": 390, "height": 844},
+        )
+        try:
+            mpage = mobile_ctx.new_page()
+            merrors = []
+            mpage.on("pageerror", lambda error: merrors.append(str(error)))
+            mpage.route(
+                "**/api/v1/projects/demo-project/cards",
+                lambda route: route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(mock_cards),
+                ),
+            )
+            mpage.goto(BASE + "/chat")
+            mpage.get_by_role("heading", name="今天想推进什么？").wait_for()
+            mpage.locator('button[aria-label="快速切换卡片 (⌘K)"]:visible').first.click()
+            mswitcher = mpage.get_by_role("dialog")
+            mswitcher.wait_for()
+            mpage.wait_for_timeout(120)
+
+            msearch = mswitcher.get_by_label("搜索卡片标题或描述...")
+            expect(msearch).not_to_be_focused()
+            expect(
+                mswitcher.locator('[data-switcher-keyboard-hints="true"]')
+            ).not_to_be_visible()
+            overflow = mswitcher.evaluate(
+                "el => el.scrollWidth > el.clientWidth + 1"
+            )
+            self.assertFalse(overflow)
+            self.assertEqual(merrors, [], "Browser JS errors on mobile quick switcher")
+        finally:
+            mobile_ctx.close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
