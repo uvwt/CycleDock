@@ -2,8 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"strconv"
 
 	"github.com/google/uuid"
@@ -20,6 +18,31 @@ func shouldSuppressCardNotification(update cardUpdate) bool {
 		return false
 	}
 	return update.NotificationsMuted || update.NotificationSuppressed
+}
+
+type discussionNotificationInfo struct {
+	active bool
+	muted  bool
+}
+
+type cardSuppressionRow struct {
+	updateIdx                 int
+	cardID                    uuid.UUID
+	kind                      string
+	todoState                 string
+	confirmationRound         int64
+	sourceDiscussionID        uuid.NullUUID
+	mainDiscussionID          uuid.NullUUID
+	eventType                 string
+	messageType               string
+	messageSeq                int64
+	messageAttemptID          uuid.NullUUID
+	pendingApprovalCount      int
+	messageAttemptStatus      string
+	messageTurnSource         string
+	messageTurnIdempotencyKey string
+	messageTurnContent        string
+	fromRemoteChannel         bool
 }
 
 type cardNotificationFacts struct {
@@ -45,209 +68,225 @@ type cardNotificationFacts struct {
 	HasFailureCallback        bool
 }
 
-// applySupervisorNotificationSuppression 结合监督回调链路与卡片状态，
-// 批量标记本次卡片最新消息是否应静默收口（Web Push 与站内浏览器桌面通知保持同一口径）。
-func (api *API) applySupervisorNotificationSuppression(
+// applySupervisorNotificationSuppressionBatch 基于主快照已读取的卡片与事件事实，
+// 先在内存中直接判定绝大多数卡片，仅对少量处于 review 或 failed/expired 终态且有未静音活跃监督讨论的子任务做批量查询，
+// 消除原先每张卡 1~2 次的 N+1 数据库往返。
+func (api *API) applySupervisorNotificationSuppressionBatch(
 	ctx context.Context,
 	workspaceID uuid.UUID,
 	updates []cardUpdate,
+	discussions map[uuid.UUID]discussionNotificationInfo,
+	rows []cardSuppressionRow,
 ) error {
-	if len(updates) == 0 {
+	if len(rows) == 0 {
 		return nil
 	}
 
-	indexByCard := make(map[uuid.UUID]int, len(updates))
-	cardIDs := make([]uuid.UUID, 0, len(updates))
-	eventSeqs := make([]int64, 0, len(updates))
-	for i, update := range updates {
-		if update.MessagePreview == "" || update.EventSequence == "" || update.EventSequence == "0" {
-			continue
-		}
-		cardID, err := uuid.Parse(update.ID)
-		if err != nil {
-			continue
-		}
-		seq, err := strconv.ParseInt(update.EventSequence, 10, 64)
-		if err != nil || seq <= 0 {
-			continue
-		}
-		indexByCard[cardID] = i
-		cardIDs = append(cardIDs, cardID)
-		eventSeqs = append(eventSeqs, seq)
+	type supervisorCandidate struct {
+		row          cardSuppressionRow
+		supervisorID uuid.UUID
+		needsReview  bool
+		needsFailure bool
+		reviewKey    string
+		failureKey   string
 	}
-	if len(cardIDs) == 0 {
+
+	var (
+		candidates      []supervisorCandidate
+		reviewCardIDs   []uuid.UUID
+		supervisorIDSet = make(map[uuid.UUID]struct{})
+		callbackKeySet  = make(map[string]struct{})
+	)
+
+	for _, row := range rows {
+		if row.pendingApprovalCount > 0 || row.eventType == "tool_approval" {
+			continue
+		}
+		if row.fromRemoteChannel {
+			updates[row.updateIdx].NotificationSuppressed = true
+			continue
+		}
+		if row.messageType == "choice" {
+			continue
+		}
+
+		switch row.kind {
+		case string(domain.CardKindDiscussion):
+			updates[row.updateIdx].NotificationSuppressed = store.IsNonCircuitSupervisorFailureCallback(
+				row.messageTurnSource,
+				row.messageTurnIdempotencyKey,
+				row.messageTurnContent,
+			)
+
+		case string(domain.CardKindTodo), string(domain.CardKindOngoing):
+			supID, ok := resolveActiveSupervisorDiscussion(row.sourceDiscussionID, row.mainDiscussionID, discussions)
+			if !ok || supID == row.cardID || discussions[supID].muted {
+				continue
+			}
+			needsReview := row.kind == string(domain.CardKindTodo) && row.todoState == string(domain.TodoStateReview)
+			needsFailure := row.messageAttemptStatus == string(domain.AttemptStatusFailed) ||
+				row.messageAttemptStatus == string(domain.AttemptStatusExpired)
+			if !needsReview && !needsFailure {
+				continue
+			}
+
+			cand := supervisorCandidate{
+				row:          row,
+				supervisorID: supID,
+				needsReview:  needsReview,
+				needsFailure: needsFailure,
+			}
+			supervisorIDSet[supID] = struct{}{}
+			if needsReview {
+				cand.reviewKey = "supervisor-callback:" + row.cardID.String() + ":review:" + row.cardID.String()
+				if row.confirmationRound > 1 {
+					cand.reviewKey += ":round:" + strconv.FormatInt(row.confirmationRound, 10)
+				}
+				callbackKeySet[cand.reviewKey] = struct{}{}
+				reviewCardIDs = append(reviewCardIDs, row.cardID)
+			}
+			if needsFailure && row.messageAttemptID.Valid {
+				cand.failureKey = "supervisor-callback:" + row.cardID.String() + ":attempt:" + row.messageAttemptID.UUID.String()
+				callbackKeySet[cand.failureKey] = struct{}{}
+			}
+			candidates = append(candidates, cand)
+		}
+	}
+
+	if len(candidates) == 0 {
 		return nil
 	}
 
-	// 按目标卡片逐条查询通知静默判定所需的标准 SQL 事实（PG / SQLite 公共子集，不依赖 unnest / LATERAL / jsonb ->>）。
-	// 工作空间内单次更新涉及的活跃卡片数量有限，标量主键查询均走主键与复合索引。
-	for i, cardID := range cardIDs {
-		seq := eventSeqs[i]
-		var (
-			facts  cardNotificationFacts
-			msgRaw []byte
-		)
-		err := api.pool.QueryRow(ctx, `
-SELECT
-  c.id,
-  c.kind,
-  COALESCE(c.todo_state, ''),
-  c.confirmation_round,
-  COALESCE(ev.event_type, ''),
-  ev.message,
-  ev.attempt_id,
-  (
-    SELECT COUNT(*)
-    FROM card_tool_approvals ap
-    WHERE ap.workspace_id = c.workspace_id AND ap.card_id = c.id AND ap.status = 'pending'
-  ),
-  COALESCE(ma.status, ''),
-  COALESCE(mt.source, ''),
-  COALESCE(mt.idempotency_key, ''),
-  COALESCE(mt.content, ''),
-  EXISTS (
-    SELECT 1
-    FROM remote_channel_inbound_dedup rcd
-    JOIN remote_channels rc
-      ON rc.id = rcd.channel_id AND rc.workspace_id = c.workspace_id
-    WHERE ma.turn_id IS NOT NULL
-      AND rcd.workspace_id = c.workspace_id
-      AND rcd.turn_id = ma.turn_id
-      AND rc.enabled = true
-  ),
-  COALESCE((
-    SELECT rv.sequence
-    FROM events rv
-    WHERE c.kind = 'todo' AND c.todo_state = 'review'
-      AND rv.workspace_id = c.workspace_id
-      AND rv.card_id = c.id
-      AND rv.event_type = 'status_change'
-      AND rv.content = 'working -> review'
-    ORDER BY rv.sequence DESC
-    LIMIT 1
-  ), 0),
-  (
-    SELECT rv.attempt_id
-    FROM events rv
-    WHERE c.kind = 'todo' AND c.todo_state = 'review'
-      AND rv.workspace_id = c.workspace_id
-      AND rv.card_id = c.id
-      AND rv.event_type = 'status_change'
-      AND rv.content = 'working -> review'
-    ORDER BY rv.sequence DESC
-    LIMIT 1
-  ),
-  COALESCE(
-    (
-      SELECT d.id
-      FROM cards d
-      WHERE c.kind IN ('todo', 'ongoing')
-        AND c.source_discussion_id IS NOT NULL
-        AND d.workspace_id = c.workspace_id
-        AND d.id = c.source_discussion_id
-        AND d.kind = 'discussion'
-        AND d.discussion_state = 'active'
-      LIMIT 1
-    ),
-    (
-      SELECT d.id
-      FROM cards d
-      WHERE c.kind IN ('todo', 'ongoing')
-        AND p.main_discussion_id IS NOT NULL
-        AND d.workspace_id = c.workspace_id
-        AND d.id = p.main_discussion_id
-        AND d.kind = 'discussion'
-        AND d.discussion_state = 'active'
-      LIMIT 1
-    )
-  )
-FROM cards c
-LEFT JOIN projects p
-  ON p.workspace_id = c.workspace_id AND p.id = c.project_id
-LEFT JOIN events ev
-  ON ev.workspace_id = c.workspace_id AND ev.card_id = c.id AND ev.sequence = $3
-LEFT JOIN turn_attempts ma
-  ON ma.workspace_id = c.workspace_id AND ma.card_id = c.id AND ma.id = ev.attempt_id
-LEFT JOIN card_turns mt
-  ON mt.workspace_id = c.workspace_id AND mt.card_id = c.id AND mt.id = ma.turn_id
-WHERE c.workspace_id = $1 AND c.id = $2
-`, workspaceID, cardID, seq).Scan(
-			&facts.CardID,
-			&facts.Kind,
-			&facts.TodoState,
-			&facts.ConfirmationRound,
-			&facts.EventType,
-			&msgRaw,
-			&facts.MessageAttemptID,
-			&facts.PendingApprovalCount,
-			&facts.MessageAttemptStatus,
-			&facts.MessageTurnSource,
-			&facts.MessageTurnIdempotencyKey,
-			&facts.MessageTurnContent,
-			&facts.FromRemoteChannel,
-			&facts.ReviewEventSeq,
-			&facts.ReviewAttemptID,
-			&facts.SupervisorID,
-		)
-		if errors.Is(err, sqldb.ErrNoRows) {
-			continue
-		}
+	type reviewTransition struct {
+		seq       int64
+		attemptID uuid.NullUUID
+	}
+	reviewByCard := make(map[uuid.UUID]reviewTransition, len(reviewCardIDs))
+	if len(reviewCardIDs) > 0 {
+		args := []any{workspaceID}
+		inPlaceholders := sqldb.AppendInPlaceholders(&args, reviewCardIDs)
+		revRows, err := api.pool.Query(ctx, `
+SELECT card_id, sequence, attempt_id
+FROM events
+WHERE workspace_id = $1
+  AND card_id IN (`+inPlaceholders+`)
+  AND event_type = 'status_change'
+  AND content = 'working -> review'
+ORDER BY card_id, sequence DESC`, args...)
 		if err != nil {
 			return err
 		}
-		facts.MessageSeq = seq
-		if len(msgRaw) > 0 {
-			var meta struct {
-				Type string `json:"type"`
-			}
-			_ = json.Unmarshal(msgRaw, &meta)
-			facts.MessageType = meta.Type
-		}
-		if facts.SupervisorID.Valid {
-			reviewKey := "supervisor-callback:" + facts.CardID.String() + ":review:" + facts.CardID.String()
-			if facts.ConfirmationRound > 1 {
-				reviewKey += ":round:" + strconv.FormatInt(facts.ConfirmationRound, 10)
-			}
-			failureKey := ""
-			if facts.MessageAttemptID.Valid {
-				failureKey = "supervisor-callback:" + facts.CardID.String() + ":attempt:" + facts.MessageAttemptID.UUID.String()
-			}
-			err = api.pool.QueryRow(ctx, `
-SELECT
-  COALESCE(sup.notifications_muted, false),
-  EXISTS (
-    SELECT 1 FROM card_turns ct
-    WHERE ct.workspace_id = $1
-      AND ct.card_id = $2
-      AND ct.source = 'system'
-      AND ct.cancelled_at IS NULL
-      AND ct.idempotency_key = $3
-  ),
-  EXISTS (
-    SELECT 1 FROM card_turns ct
-    WHERE $4 <> ''
-      AND ct.workspace_id = $1
-      AND ct.card_id = $2
-      AND ct.source = 'system'
-      AND ct.cancelled_at IS NULL
-      AND ct.idempotency_key = $4
-  )
-FROM cards sup
-WHERE sup.workspace_id = $1 AND sup.id = $2
-`, workspaceID, facts.SupervisorID.UUID, reviewKey, failureKey).Scan(
-				&facts.SupervisorMuted,
-				&facts.HasReviewCallback,
-				&facts.HasFailureCallback,
+		for revRows.Next() {
+			var (
+				cardID uuid.UUID
+				rt     reviewTransition
 			)
-			if err != nil && !errors.Is(err, sqldb.ErrNoRows) {
+			if err := revRows.Scan(&cardID, &rt.seq, &rt.attemptID); err != nil {
+				revRows.Close()
 				return err
 			}
+			if _, seen := reviewByCard[cardID]; !seen {
+				reviewByCard[cardID] = rt
+			}
 		}
-		if idx, ok := indexByCard[facts.CardID]; ok {
-			updates[idx].NotificationSuppressed = isSupervisorNotificationSuppressed(facts)
+		if err := revRows.Err(); err != nil {
+			revRows.Close()
+			return err
 		}
+		revRows.Close()
+	}
+
+	type callbackPair struct {
+		supervisorID uuid.UUID
+		key          string
+	}
+	existingCallbacks := make(map[callbackPair]struct{}, len(callbackKeySet))
+	if len(callbackKeySet) > 0 && len(supervisorIDSet) > 0 {
+		supervisorIDs := make([]uuid.UUID, 0, len(supervisorIDSet))
+		for id := range supervisorIDSet {
+			supervisorIDs = append(supervisorIDs, id)
+		}
+		callbackKeys := make([]string, 0, len(callbackKeySet))
+		for key := range callbackKeySet {
+			callbackKeys = append(callbackKeys, key)
+		}
+
+		args := []any{workspaceID}
+		supPlaceholders := sqldb.AppendInPlaceholders(&args, supervisorIDs)
+		keyPlaceholders := sqldb.AppendInPlaceholders(&args, callbackKeys)
+		cbRows, err := api.pool.Query(ctx, `
+SELECT card_id, idempotency_key
+FROM card_turns
+WHERE workspace_id = $1
+  AND card_id IN (`+supPlaceholders+`)
+  AND source = 'system'
+  AND cancelled_at IS NULL
+  AND idempotency_key IN (`+keyPlaceholders+`)`, args...)
+		if err != nil {
+			return err
+		}
+		for cbRows.Next() {
+			var pair callbackPair
+			if err := cbRows.Scan(&pair.supervisorID, &pair.key); err != nil {
+				cbRows.Close()
+				return err
+			}
+			existingCallbacks[pair] = struct{}{}
+		}
+		if err := cbRows.Err(); err != nil {
+			cbRows.Close()
+			return err
+		}
+		cbRows.Close()
+	}
+
+	for _, cand := range candidates {
+		rt := reviewByCard[cand.row.cardID]
+		_, hasReview := existingCallbacks[callbackPair{supervisorID: cand.supervisorID, key: cand.reviewKey}]
+		_, hasFailure := existingCallbacks[callbackPair{supervisorID: cand.supervisorID, key: cand.failureKey}]
+
+		facts := cardNotificationFacts{
+			CardID:                    cand.row.cardID,
+			Kind:                      cand.row.kind,
+			TodoState:                 cand.row.todoState,
+			ConfirmationRound:         cand.row.confirmationRound,
+			EventType:                 cand.row.eventType,
+			MessageType:               cand.row.messageType,
+			MessageSeq:                cand.row.messageSeq,
+			MessageAttemptID:          cand.row.messageAttemptID,
+			PendingApprovalCount:      cand.row.pendingApprovalCount,
+			MessageAttemptStatus:      cand.row.messageAttemptStatus,
+			MessageTurnSource:         cand.row.messageTurnSource,
+			MessageTurnIdempotencyKey: cand.row.messageTurnIdempotencyKey,
+			MessageTurnContent:        cand.row.messageTurnContent,
+			FromRemoteChannel:         cand.row.fromRemoteChannel,
+			ReviewEventSeq:            rt.seq,
+			ReviewAttemptID:           rt.attemptID,
+			SupervisorID:              uuid.NullUUID{UUID: cand.supervisorID, Valid: true},
+			SupervisorMuted:           false,
+			HasReviewCallback:         cand.reviewKey != "" && hasReview,
+			HasFailureCallback:        cand.failureKey != "" && hasFailure,
+		}
+		updates[cand.row.updateIdx].NotificationSuppressed = isSupervisorNotificationSuppressed(facts)
 	}
 	return nil
+}
+
+func resolveActiveSupervisorDiscussion(
+	sourceDiscussionID, mainDiscussionID uuid.NullUUID,
+	discussions map[uuid.UUID]discussionNotificationInfo,
+) (uuid.UUID, bool) {
+	if sourceDiscussionID.Valid {
+		if info, ok := discussions[sourceDiscussionID.UUID]; ok && info.active {
+			return sourceDiscussionID.UUID, true
+		}
+	}
+	if mainDiscussionID.Valid {
+		if info, ok := discussions[mainDiscussionID.UUID]; ok && info.active {
+			return mainDiscussionID.UUID, true
+		}
+	}
+	return uuid.Nil, false
 }
 
 // isSupervisorNotificationSuppressed 执行 Web Push / 桌面通知的静默收口规则：

@@ -9,11 +9,23 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/uvwt/CycleDock/internal/sqldb"
+)
+
+const (
+	// 工作区业务快照短 TTL：单实例由 realtime.Hub 版本号在写入提交瞬间失效，
+	// 2 秒 TTL 仅兜底跨实例写入，确保多端 SSE 与 Web Push 并发刷新时零脏读且不重复打库。
+	defaultCardUpdatesCacheTTL = 2 * time.Second
+	cardUpdatesQueryTimeout    = 15 * time.Second
+	// streamCardUpdates 收到工作区变更信号后的短合并窗口：
+	// 首次变更立即送达，200ms 内的连续写入合并为一次尾沿刷新，避免单 Turn 高频落库放大查询。
+	cardUpdatesWakeCooldown = 200 * time.Millisecond
 )
 
 type cardUpdate struct {
@@ -35,79 +47,259 @@ type cardUpdate struct {
 	AttemptStatus        string `json:"attempt_status"`
 }
 
+type cardUpdatesCacheEntry struct {
+	version   uint64
+	updates   []cardUpdate
+	expiresAt time.Time
+}
+
+// cardUpdatesCache 缓存工作区级共享的卡片业务事实（不含按 sourceID 区分的已读游标），
+// 并通过按 (workspaceID, version) 隔离的 singleflight 合并同瞬间多标签页与 Web Push 并发查询。
+type cardUpdatesCache struct {
+	mu      sync.RWMutex
+	entries map[uuid.UUID]cardUpdatesCacheEntry
+	sf      singleflight.Group
+	ttl     time.Duration
+}
+
+func newCardUpdatesCache() *cardUpdatesCache {
+	return &cardUpdatesCache{
+		entries: make(map[uuid.UUID]cardUpdatesCacheEntry),
+		ttl:     defaultCardUpdatesCacheTTL,
+	}
+}
+
+func (c *cardUpdatesCache) get(workspaceID uuid.UUID, version uint64, now time.Time) ([]cardUpdate, bool) {
+	c.mu.RLock()
+	entry, ok := c.entries[workspaceID]
+	c.mu.RUnlock()
+	if !ok || entry.version != version || !now.Before(entry.expiresAt) {
+		return nil, false
+	}
+	return entry.updates, true
+}
+
+func (c *cardUpdatesCache) set(workspaceID uuid.UUID, version uint64, updates []cardUpdate, now time.Time) {
+	c.mu.Lock()
+	c.entries[workspaceID] = cardUpdatesCacheEntry{
+		version:   version,
+		updates:   updates,
+		expiresAt: now.Add(c.ttl),
+	}
+	c.mu.Unlock()
+}
+
+func (c *cardUpdatesCache) getOrLoad(
+	ctx context.Context,
+	workspaceID uuid.UUID,
+	version uint64,
+	currentVersion func() uint64,
+	load func(context.Context) ([]cardUpdate, error),
+) ([]cardUpdate, error) {
+	if cached, ok := c.get(workspaceID, version, time.Now()); ok {
+		return cached, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	// 按 workspaceID + version 分组 singleflight，避免写入提交后的新版本误复用旧版本的在途查询。
+	sfKey := workspaceID.String() + ":" + strconv.FormatUint(version, 10)
+	ch := c.sf.DoChan(sfKey, func() (any, error) {
+		if cached, ok := c.get(workspaceID, version, time.Now()); ok {
+			return cached, nil
+		}
+		queryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cardUpdatesQueryTimeout)
+		defer cancel()
+		updates, err := load(queryCtx)
+		if err != nil {
+			return nil, err
+		}
+		// 仅当查询期间未发生新的业务写入时才回填缓存，彻底避免旧快照覆盖新状态。
+		if currentVersion() == version {
+			c.set(workspaceID, version, updates, time.Now())
+		}
+		return updates, nil
+	})
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		return res.Val.([]cardUpdate), nil
+	}
+}
+
 // 只比较持久业务变化，排除 token、阶段文案和 heartbeat，避免流式输出造成通知轰炸。
 func (api *API) cardUpdates(ctx context.Context, workspaceID uuid.UUID) ([]cardUpdate, error) {
 	return api.cardUpdatesForSource(ctx, workspaceID, uuid.Nil)
 }
 
 // cardUpdatesForSource 在工作空间级业务 Revision 之外，按 Human Source 附带只读态版本 ReadRevision，
-// 使同账号多端通过 SSE 实时同步已读/标未读状态，同时保持工作空间级 Revision 与 Web Push 快照解耦。
+// 使同账号多端通过 SSE 实时同步已读/标未读状态，同时保持工作空间级业务快照可被多标签页与 Web Push 共享。
 func (api *API) cardUpdatesForSource(ctx context.Context, workspaceID, sourceID uuid.UUID) ([]cardUpdate, error) {
-	// 1. 查询工作空间内所有卡片的聚合状态事实（使用 PG / SQLite 公共标量子查询，避免 LATERAL / FILTER / md5 / jsonb 专属语法）。
+	base, err := api.workspaceCardUpdates(ctx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	// 复制一份切片避免调用方或已读游标拼装污染共享缓存。
+	updates := append([]cardUpdate(nil), base...)
+	if sourceID == uuid.Nil || len(updates) == 0 {
+		return updates, nil
+	}
+	if err := api.applyReadCursorsForSource(ctx, workspaceID, sourceID, updates); err != nil {
+		return nil, err
+	}
+	return updates, nil
+}
+
+func (api *API) workspaceCardUpdates(ctx context.Context, workspaceID uuid.UUID) ([]cardUpdate, error) {
+	// 无 Hub 时（如直接构造 &API{pool: pool} 的单测）直接查库，避免缺少失效信号产生陈旧读取。
+	if api.live == nil || api.updatesCache == nil {
+		return api.loadWorkspaceCardUpdates(ctx, workspaceID)
+	}
+	version := api.live.WorkspaceVersion(workspaceID)
+	return api.updatesCache.getOrLoad(
+		ctx,
+		workspaceID,
+		version,
+		func() uint64 { return api.live.WorkspaceVersion(workspaceID) },
+		func(queryCtx context.Context) ([]cardUpdate, error) {
+			return api.loadWorkspaceCardUpdates(queryCtx, workspaceID)
+		},
+	)
+}
+
+func (api *API) applyReadCursorsForSource(
+	ctx context.Context,
+	workspaceID, sourceID uuid.UUID,
+	updates []cardUpdate,
+) error {
+	// 走 card_read_cursors 主键前缀 (workspace_id, source_id, card_id) 范围扫描，仅读取当前 Human Source 私有游标。
 	rows, err := api.pool.Query(ctx, `
-SELECT
-  c.id::text,
-  c.project_id::text,
-  c.kind,
-  c.title,
-  c.notifications_muted,
-  c.updated_at,
-  (SELECT sequence FROM events e WHERE e.workspace_id = c.workspace_id AND e.card_id = c.id ORDER BY sequence DESC LIMIT 1) AS latest_event_seq,
-  (SELECT id::text FROM turn_attempts a WHERE a.workspace_id = c.workspace_id AND a.card_id = c.id ORDER BY created_at DESC, id DESC LIMIT 1) AS latest_attempt_id,
-  (SELECT status FROM turn_attempts a WHERE a.workspace_id = c.workspace_id AND a.card_id = c.id ORDER BY created_at DESC, id DESC LIMIT 1) AS latest_attempt_status,
-  (SELECT MAX(sequence) FROM card_turns t WHERE t.workspace_id = c.workspace_id AND t.card_id = c.id) AS max_turn_seq,
-  (SELECT MAX(cancelled_at) FROM card_turns t WHERE t.workspace_id = c.workspace_id AND t.card_id = c.id) AS max_turn_cancelled_at,
-  (SELECT MAX(updated_at) FROM card_schedules s WHERE s.workspace_id = c.workspace_id AND s.card_id = c.id) AS max_schedule_updated_at,
-  (SELECT COUNT(*) FROM card_schedules s WHERE s.workspace_id = c.workspace_id AND s.card_id = c.id AND s.archived_at IS NULL) AS active_schedule_count,
-  (SELECT COUNT(*) FROM card_tool_approvals ap WHERE ap.workspace_id = c.workspace_id AND ap.card_id = c.id AND ap.status = 'pending') AS pending_approval_count,
-  (SELECT MAX(id::text) FROM card_tool_approvals ap WHERE ap.workspace_id = c.workspace_id AND ap.card_id = c.id AND ap.status = 'pending') AS latest_approval_id,
-  COALESCE(rc.last_read_message_sequence, 0),
-  COALESCE(rc.marked_unread, false)
-FROM cards c
-LEFT JOIN card_read_cursors rc
-  ON rc.workspace_id = c.workspace_id
-  AND rc.card_id = c.id
-  AND rc.source_id = $2
-WHERE c.workspace_id = $1
-ORDER BY c.id`, workspaceID, sourceID)
+SELECT card_id::text, last_read_message_sequence, marked_unread
+FROM card_read_cursors
+WHERE workspace_id = $1 AND source_id = $2`, workspaceID, sourceID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	type readCursor struct {
+		lastReadSeq  int64
+		markedUnread bool
+	}
+	cursors := make(map[string]readCursor, len(updates))
+	for rows.Next() {
+		var (
+			cardIDStr string
+			cursor    readCursor
+		)
+		if err := rows.Scan(&cardIDStr, &cursor.lastReadSeq, &cursor.markedUnread); err != nil {
+			return err
+		}
+		cursors[cardIDStr] = cursor
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	for i := range updates {
+		cursor := cursors[updates[i].ID]
+		updates[i].ReadRevision = strconv.FormatInt(cursor.lastReadSeq, 10) + ":" + strconv.FormatBool(cursor.markedUnread)
+	}
+	return nil
+}
+
+func (api *API) loadWorkspaceCardUpdates(ctx context.Context, workspaceID uuid.UUID) ([]cardUpdate, error) {
+	query := workspaceCardUpdatesSQLiteQuery
+	if api.pool.Dialect() == sqldb.DialectPostgres {
+		query = workspaceCardUpdatesPostgresQuery
+	}
+
+	rows, err := api.pool.Query(ctx, query, workspaceID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
 	updates := make([]cardUpdate, 0)
-	attemptStatusByCard := make(map[string]string)
+	discussions := make(map[uuid.UUID]discussionNotificationInfo)
+	suppressionRows := make([]cardSuppressionRow, 0)
+
 	for rows.Next() {
 		var (
-			update               cardUpdate
-			cardUpdatedAt        sqldb.Timestamptz
-			latestEventSeq       sqldb.Int8
-			latestAttemptID      sqldb.Text
-			latestAttemptStatus  sqldb.Text
-			maxTurnSeq           sqldb.Int8
-			maxTurnCancelledAt   sqldb.Timestamptz
-			maxScheduleUpdatedAt sqldb.Timestamptz
-			activeScheduleCount  int64
-			pendingApprovalCount int
-			latestApprovalID     sqldb.Text
-			lastReadSeq          int64
-			markedUnread         bool
+			update                  cardUpdate
+			cardUpdatedAt           sqldb.Timestamptz
+			todoState               string
+			discussionState         string
+			confirmationRound       int64
+			sourceDiscussionID      uuid.NullUUID
+			mainDiscussionID        uuid.NullUUID
+			latestEventSeq          sqldb.Int8
+			latestAttemptID         sqldb.Text
+			latestAttemptStatus     sqldb.Text
+			maxTurnSeq              sqldb.Int8
+			maxTurnCancelledAt      sqldb.Timestamptz
+			maxScheduleUpdatedAt    sqldb.Timestamptz
+			activeScheduleCount     int64
+			pendingApprovalCount    int
+			latestApprovalID        sqldb.Text
+			notifSeq                sqldb.Int8
+			notifEventType          sqldb.Text
+			notifContent            sqldb.Text
+			notifMsgRaw             []byte
+			notifAttemptID          uuid.NullUUID
+			notifAttemptStatus      string
+			notifTurnSource         string
+			notifTurnIdempotencyKey string
+			notifTurnContent        string
+			fromRemoteChannel       bool
 		)
 		if err := rows.Scan(
-			&update.ID, &update.ProjectID, &update.Kind, &update.Title, &update.NotificationsMuted,
-			&cardUpdatedAt, &latestEventSeq, &latestAttemptID, &latestAttemptStatus,
-			&maxTurnSeq, &maxTurnCancelledAt, &maxScheduleUpdatedAt, &activeScheduleCount,
-			&pendingApprovalCount, &latestApprovalID, &lastReadSeq, &markedUnread,
+			&update.ID,
+			&update.ProjectID,
+			&update.Kind,
+			&update.Title,
+			&update.NotificationsMuted,
+			&cardUpdatedAt,
+			&todoState,
+			&discussionState,
+			&confirmationRound,
+			&sourceDiscussionID,
+			&mainDiscussionID,
+			&latestEventSeq,
+			&latestAttemptID,
+			&latestAttemptStatus,
+			&maxTurnSeq,
+			&maxTurnCancelledAt,
+			&maxScheduleUpdatedAt,
+			&activeScheduleCount,
+			&pendingApprovalCount,
+			&latestApprovalID,
+			&notifSeq,
+			&notifEventType,
+			&notifContent,
+			&notifMsgRaw,
+			&notifAttemptID,
+			&notifAttemptStatus,
+			&notifTurnSource,
+			&notifTurnIdempotencyKey,
+			&notifTurnContent,
+			&fromRemoteChannel,
 		); err != nil {
 			return nil, err
 		}
+
 		update.PendingApprovalCount = pendingApprovalCount
 		if latestAttemptStatus.Valid {
 			update.AttemptStatus = latestAttemptStatus.String
 		}
-		attemptStatusByCard[update.ID] = update.AttemptStatus
 
-		// 在 Go 侧计算确定性的 MD5 Revision，避免 PostgreSQL md5() / concat_ws() 在 SQLite 侧不可用。
+		// 在 Go 侧计算确定性的 MD5 Revision，保持 PostgreSQL 与 SQLite 口径完全一致。
 		revParts := make([]string, 0, 11)
 		if cardUpdatedAt.Valid {
 			revParts = append(revParts, cardUpdatedAt.Time.UTC().Format(sqldb.SQLiteTimeLayout))
@@ -139,11 +331,48 @@ ORDER BY c.id`, workspaceID, sourceID)
 		sum := md5.Sum([]byte(strings.Join(revParts, "|")))
 		update.Revision = hex.EncodeToString(sum[:])
 
-		if sourceID != uuid.Nil {
-			update.ReadRevision = strconv.FormatInt(lastReadSeq, 10) + ":" + strconv.FormatBool(markedUnread)
-		}
 		update.EventSequence = "0"
+		var msgType string
+		if notifSeq.Valid && notifEventType.Valid {
+			update.EventSequence = strconv.FormatInt(notifSeq.Int64, 10)
+			update.NotificationKind = notifEventType.String
+			update.MessagePreview, msgType = extractNotificationPreview(notifEventType.String, notifContent.String, notifMsgRaw)
+		}
+
+		cardIdx := len(updates)
 		updates = append(updates, update)
+
+		cardUUID, parseErr := uuid.Parse(update.ID)
+		if parseErr != nil {
+			continue
+		}
+		if update.Kind == "discussion" {
+			discussions[cardUUID] = discussionNotificationInfo{
+				active: discussionState == "active",
+				muted:  update.NotificationsMuted,
+			}
+		}
+		if update.MessagePreview != "" && notifSeq.Valid && notifSeq.Int64 > 0 {
+			suppressionRows = append(suppressionRows, cardSuppressionRow{
+				updateIdx:                 cardIdx,
+				cardID:                    cardUUID,
+				kind:                      update.Kind,
+				todoState:                 todoState,
+				confirmationRound:         confirmationRound,
+				sourceDiscussionID:        sourceDiscussionID,
+				mainDiscussionID:          mainDiscussionID,
+				eventType:                 notifEventType.String,
+				messageType:               msgType,
+				messageSeq:                notifSeq.Int64,
+				messageAttemptID:          notifAttemptID,
+				pendingApprovalCount:      pendingApprovalCount,
+				messageAttemptStatus:      notifAttemptStatus,
+				messageTurnSource:         notifTurnSource,
+				messageTurnIdempotencyKey: notifTurnIdempotencyKey,
+				messageTurnContent:        notifTurnContent,
+				fromRemoteChannel:         fromRemoteChannel,
+			})
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -152,127 +381,329 @@ ORDER BY c.id`, workspaceID, sourceID)
 		return updates, nil
 	}
 
-	// 2. 拉取本工作空间最近的可通知事件（message 或仍处于 pending 的 tool_approval），
-	// 在 Go 侧解析 JSON payload 生成预览，彻底消除 PG 专属的 jsonb_typeof / jsonb_array_length / ->> 语法。
-	evRows, err := api.pool.Query(ctx, `
-SELECT e.card_id::text, e.sequence, e.event_type, e.content, e.message
-FROM events e
-WHERE e.workspace_id = $1
-  AND (
-    e.event_type = 'message'
-    OR (
-      e.event_type = 'tool_approval'
-      AND EXISTS (
-        SELECT 1 FROM card_tool_approvals cta
-        WHERE cta.workspace_id = e.workspace_id
-          AND cta.card_id = e.card_id
-          AND cta.id = e.tool_approval_id
-          AND cta.status = 'pending'
-      )
-    )
-  )
-ORDER BY e.card_id, e.sequence DESC`, workspaceID)
-	if err != nil {
+	if err := api.applySupervisorNotificationSuppressionBatch(ctx, workspaceID, updates, discussions, suppressionRows); err != nil {
 		return nil, err
 	}
-	defer evRows.Close()
+	return updates, nil
+}
 
-	type latestNotif struct {
-		seq     int64
-		preview string
-		kind    string
-	}
-	notifByCard := make(map[string]latestNotif, len(updates))
-	for evRows.Next() {
-		var (
-			cardIDStr string
-			seq       int64
-			eventType string
-			content   string
-			msgRaw    []byte
-		)
-		if err := evRows.Scan(&cardIDStr, &seq, &eventType, &content, &msgRaw); err != nil {
-			return nil, err
+// extractNotificationPreview 从单条已筛选的最新可通知事件中提取展示摘要与消息类型。
+// 通知只取产品时间线中的消息摘要，不读取模型内部思考或原始工具上下文。
+func extractNotificationPreview(eventType, content string, msgRaw []byte) (string, string) {
+	var rawPreview, msgType string
+	if eventType == "tool_approval" {
+		rawPreview = strings.TrimSpace(content)
+		if rawPreview == "" {
+			rawPreview = "需要你审批敏感工具调用"
 		}
-		if _, done := notifByCard[cardIDStr]; done {
-			continue
-		}
-		if eventType == "tool_approval" {
-			preview := strings.TrimSpace(content)
-			if preview == "" {
-				preview = "需要你审批敏感工具调用"
-			}
-			notifByCard[cardIDStr] = latestNotif{seq: seq, preview: preview, kind: eventType}
-			continue
-		}
+	} else {
 		var meta struct {
-			Preview bool            `json:"preview"`
-			EndTurn bool            `json:"end_turn"`
-			Type    string          `json:"type"`
-			Alt     string          `json:"alt"`
-			URL     string          `json:"url"`
-			Images  json.RawMessage `json:"images"`
-			Widget  *struct {
+			Type   string          `json:"type"`
+			Alt    string          `json:"alt"`
+			URL    string          `json:"url"`
+			Images json.RawMessage `json:"images"`
+			Widget *struct {
 				Question string `json:"question"`
 			} `json:"widget"`
 		}
 		if len(msgRaw) > 0 {
 			_ = json.Unmarshal(msgRaw, &meta)
 		}
-		if meta.Preview {
-			continue
+		msgType = meta.Type
+		rawPreview = strings.TrimSpace(content)
+		if rawPreview == "" && meta.Widget != nil {
+			rawPreview = strings.TrimSpace(meta.Widget.Question)
 		}
-		attemptStatus := attemptStatusByCard[cardIDStr]
-		if !meta.EndTurn && meta.Type != "choice" && attemptStatus != "completed" && attemptStatus != "failed" {
-			continue
+		if rawPreview == "" {
+			rawPreview = strings.TrimSpace(meta.Alt)
 		}
-		preview := strings.TrimSpace(content)
-		if preview == "" && meta.Widget != nil {
-			preview = strings.TrimSpace(meta.Widget.Question)
-		}
-		if preview == "" {
-			preview = strings.TrimSpace(meta.Alt)
-		}
-		if preview == "" && len(meta.Images) > 0 {
+		if rawPreview == "" && len(meta.Images) > 0 {
 			var imgs []json.RawMessage
 			if err := json.Unmarshal(meta.Images, &imgs); err == nil && len(imgs) > 0 {
 				if len(imgs) == 1 {
-					preview = "[图片]"
+					rawPreview = "[图片]"
 				} else {
-					preview = fmt.Sprintf("[%d 张图片]", len(imgs))
+					rawPreview = fmt.Sprintf("[%d 张图片]", len(imgs))
 				}
 			}
 		}
-		if preview == "" {
-			preview = strings.TrimSpace(meta.URL)
-		}
-		notifByCard[cardIDStr] = latestNotif{seq: seq, preview: preview, kind: eventType}
-	}
-	if err := evRows.Err(); err != nil {
-		return nil, err
-	}
-
-	for i := range updates {
-		if n, ok := notifByCard[updates[i].ID]; ok {
-			updates[i].EventSequence = strconv.FormatInt(n.seq, 10)
-			updates[i].NotificationKind = n.kind
-			// 通知只取产品时间线中的消息摘要，不读取模型内部思考或原始工具上下文。
-			preview := []rune(strings.Join(strings.Fields(n.preview), " "))
-			if len(preview) > 180 {
-				updates[i].MessagePreview = string(preview[:180]) + "…"
-			} else {
-				updates[i].MessagePreview = string(preview)
-			}
+		if rawPreview == "" {
+			rawPreview = strings.TrimSpace(meta.URL)
 		}
 	}
-	if err := api.applySupervisorNotificationSuppression(ctx, workspaceID, updates); err != nil {
-		return nil, err
+	preview := []rune(strings.Join(strings.Fields(rawPreview), " "))
+	if len(preview) > 180 {
+		return string(preview[:180]) + "…", msgType
 	}
-	return updates, nil
+	return string(preview), msgType
 }
 
+// PostgreSQL 路径：
+//   - 通过单次 GROUP BY 合并 card_turns(cancelled) / card_schedules / card_tool_approvals(pending)，消除同表重复子查询；
+//   - 通过 LATERAL + ORDER BY ... LIMIT 1 命中 turn_attempts_card_latest_idx 与 events_card_notifiable_sequence_idx，
+//     每张卡最多读到第一条命中的可通知事件即停止，彻底消除全历史 events 扫表与数 MB 内存排序。
+const workspaceCardUpdatesPostgresQuery = `
+SELECT
+  c.id::text,
+  c.project_id::text,
+  c.kind,
+  c.title,
+  c.notifications_muted,
+  c.updated_at,
+  COALESCE(c.todo_state, ''),
+  COALESCE(c.discussion_state, ''),
+  c.confirmation_round,
+  c.source_discussion_id,
+  p.main_discussion_id,
+  (SELECT e.sequence FROM events e WHERE e.workspace_id = c.workspace_id AND e.card_id = c.id ORDER BY e.sequence DESC LIMIT 1) AS latest_event_seq,
+  la.latest_attempt_id,
+  la.latest_attempt_status,
+  (SELECT t.sequence FROM card_turns t WHERE t.workspace_id = c.workspace_id AND t.card_id = c.id ORDER BY t.sequence DESC LIMIT 1) AS max_turn_seq,
+  ctc.max_turn_cancelled_at,
+  sched.max_schedule_updated_at,
+  COALESCE(sched.active_schedule_count, 0),
+  COALESCE(ap.pending_approval_count, 0),
+  ap.latest_approval_id,
+  ne.sequence,
+  ne.event_type,
+  ne.content,
+  ne.message,
+  ne.attempt_id,
+  COALESCE(ma.status, ''),
+  COALESCE(mt.source, ''),
+  COALESCE(mt.idempotency_key, ''),
+  COALESCE(mt.content, ''),
+  EXISTS (
+    SELECT 1
+    FROM remote_channel_inbound_dedup rcd
+    JOIN remote_channels rc
+      ON rc.id = rcd.channel_id AND rc.workspace_id = c.workspace_id
+    WHERE ma.turn_id IS NOT NULL
+      AND rcd.workspace_id = c.workspace_id
+      AND rcd.turn_id = ma.turn_id
+      AND rc.enabled = true
+  )
+FROM cards c
+LEFT JOIN projects p
+  ON p.workspace_id = c.workspace_id AND p.id = c.project_id
+LEFT JOIN LATERAL (
+  SELECT a.id::text AS latest_attempt_id, a.status AS latest_attempt_status
+  FROM turn_attempts a
+  WHERE a.workspace_id = c.workspace_id AND a.card_id = c.id
+  ORDER BY a.created_at DESC, a.attempt_number DESC, a.id DESC
+  LIMIT 1
+) la ON true
+LEFT JOIN (
+  SELECT card_id, MAX(cancelled_at) AS max_turn_cancelled_at
+  FROM card_turns
+  WHERE workspace_id = $1 AND cancelled_at IS NOT NULL
+  GROUP BY card_id
+) ctc ON ctc.card_id = c.id
+LEFT JOIN (
+  SELECT
+    card_id,
+    MAX(updated_at) AS max_schedule_updated_at,
+    SUM(CASE WHEN archived_at IS NULL THEN 1 ELSE 0 END) AS active_schedule_count
+  FROM card_schedules
+  WHERE workspace_id = $1
+  GROUP BY card_id
+) sched ON sched.card_id = c.id
+LEFT JOIN (
+  SELECT
+    card_id,
+    COUNT(*) AS pending_approval_count,
+    MAX(id::text) AS latest_approval_id
+  FROM card_tool_approvals
+  WHERE workspace_id = $1 AND status = 'pending'
+  GROUP BY card_id
+) ap ON ap.card_id = c.id
+LEFT JOIN LATERAL (
+  SELECT e.sequence, e.event_type, e.content, e.message, e.attempt_id
+  FROM events e
+  WHERE e.workspace_id = c.workspace_id
+    AND e.card_id = c.id
+    AND e.event_type IN ('message', 'tool_approval')
+    AND (
+      (
+        e.event_type = 'message'
+        AND COALESCE(e.message->>'preview', '') <> 'true'
+        AND (
+          COALESCE(e.message->>'end_turn', '') = 'true'
+          OR COALESCE(e.message->>'type', '') = 'choice'
+          OR COALESCE(la.latest_attempt_status, '') IN ('completed', 'failed')
+        )
+      )
+      OR (
+        e.event_type = 'tool_approval'
+        AND COALESCE(ap.pending_approval_count, 0) > 0
+        AND EXISTS (
+          SELECT 1 FROM card_tool_approvals cta
+          WHERE cta.workspace_id = e.workspace_id
+            AND cta.card_id = e.card_id
+            AND cta.id = e.tool_approval_id
+            AND cta.status = 'pending'
+        )
+      )
+    )
+  ORDER BY e.sequence DESC
+  LIMIT 1
+) ne ON true
+LEFT JOIN turn_attempts ma
+  ON ma.workspace_id = c.workspace_id AND ma.card_id = c.id AND ma.id = ne.attempt_id
+LEFT JOIN card_turns mt
+  ON mt.workspace_id = c.workspace_id AND mt.card_id = c.id AND mt.id = ma.turn_id
+WHERE c.workspace_id = $1
+ORDER BY c.id`
+
+// SQLite 路径：与 PostgreSQL 语义和返回列完全对齐。
+// 通过 CTE 仅返回每张卡第一条命中的 events.sequence，再按主键 sequence 回表，避免全历史 events 扫表与大内存排序。
+const workspaceCardUpdatesSQLiteQuery = `
+WITH card_base AS (
+  SELECT
+    c.id AS card_id,
+    c.project_id,
+    c.kind,
+    c.title,
+    c.notifications_muted,
+    c.updated_at,
+    COALESCE(c.todo_state, '') AS todo_state,
+    COALESCE(c.discussion_state, '') AS discussion_state,
+    c.confirmation_round,
+    c.source_discussion_id,
+    p.main_discussion_id,
+    (SELECT e.sequence FROM events e WHERE e.workspace_id = c.workspace_id AND e.card_id = c.id ORDER BY e.sequence DESC LIMIT 1) AS latest_event_seq,
+    la.latest_attempt_id,
+    la.latest_attempt_status,
+    (SELECT t.sequence FROM card_turns t WHERE t.workspace_id = c.workspace_id AND t.card_id = c.id ORDER BY t.sequence DESC LIMIT 1) AS max_turn_seq,
+    ctc.max_turn_cancelled_at,
+    sched.max_schedule_updated_at,
+    COALESCE(sched.active_schedule_count, 0) AS active_schedule_count,
+    COALESCE(ap.pending_approval_count, 0) AS pending_approval_count,
+    ap.latest_approval_id,
+    (
+      SELECT e.sequence
+      FROM events e
+      WHERE e.workspace_id = c.workspace_id
+        AND e.card_id = c.id
+        AND e.event_type IN ('message', 'tool_approval')
+        AND (
+          (
+            e.event_type = 'message'
+            AND COALESCE(json_extract(e.message, '$.preview'), 0) NOT IN (1, 'true')
+            AND (
+              COALESCE(json_extract(e.message, '$.end_turn'), 0) IN (1, 'true')
+              OR COALESCE(json_extract(e.message, '$.type'), '') = 'choice'
+              OR COALESCE(la.latest_attempt_status, '') IN ('completed', 'failed')
+            )
+          )
+          OR (
+            e.event_type = 'tool_approval'
+            AND COALESCE(ap.pending_approval_count, 0) > 0
+            AND EXISTS (
+              SELECT 1 FROM card_tool_approvals cta
+              WHERE cta.workspace_id = e.workspace_id
+                AND cta.card_id = e.card_id
+                AND cta.id = e.tool_approval_id
+                AND cta.status = 'pending'
+            )
+          )
+        )
+      ORDER BY e.sequence DESC
+      LIMIT 1
+    ) AS notif_event_seq
+  FROM cards c
+  LEFT JOIN projects p
+    ON p.workspace_id = c.workspace_id AND p.id = c.project_id
+  LEFT JOIN (
+    SELECT card_id, id AS latest_attempt_id, status AS latest_attempt_status
+    FROM (
+      SELECT
+        card_id,
+        id,
+        status,
+        ROW_NUMBER() OVER (PARTITION BY card_id ORDER BY created_at DESC, attempt_number DESC, id DESC) AS rn
+      FROM turn_attempts
+      WHERE workspace_id = $1
+    )
+    WHERE rn = 1
+  ) la ON la.card_id = c.id
+  LEFT JOIN (
+    SELECT card_id, MAX(cancelled_at) AS max_turn_cancelled_at
+    FROM card_turns
+    WHERE workspace_id = $1 AND cancelled_at IS NOT NULL
+    GROUP BY card_id
+  ) ctc ON ctc.card_id = c.id
+  LEFT JOIN (
+    SELECT
+      card_id,
+      MAX(updated_at) AS max_schedule_updated_at,
+      SUM(CASE WHEN archived_at IS NULL THEN 1 ELSE 0 END) AS active_schedule_count
+    FROM card_schedules
+    WHERE workspace_id = $1
+    GROUP BY card_id
+  ) sched ON sched.card_id = c.id
+  LEFT JOIN (
+    SELECT
+      card_id,
+      COUNT(*) AS pending_approval_count,
+      MAX(id) AS latest_approval_id
+    FROM card_tool_approvals
+    WHERE workspace_id = $1 AND status = 'pending'
+    GROUP BY card_id
+  ) ap ON ap.card_id = c.id
+  WHERE c.workspace_id = $1
+)
+SELECT
+  cb.card_id,
+  cb.project_id,
+  cb.kind,
+  cb.title,
+  cb.notifications_muted,
+  cb.updated_at,
+  cb.todo_state,
+  cb.discussion_state,
+  cb.confirmation_round,
+  cb.source_discussion_id,
+  cb.main_discussion_id,
+  cb.latest_event_seq,
+  cb.latest_attempt_id,
+  cb.latest_attempt_status,
+  cb.max_turn_seq,
+  cb.max_turn_cancelled_at,
+  cb.max_schedule_updated_at,
+  cb.active_schedule_count,
+  cb.pending_approval_count,
+  cb.latest_approval_id,
+  ne.sequence,
+  ne.event_type,
+  ne.content,
+  ne.message,
+  ne.attempt_id,
+  COALESCE(ma.status, ''),
+  COALESCE(mt.source, ''),
+  COALESCE(mt.idempotency_key, ''),
+  COALESCE(mt.content, ''),
+  EXISTS (
+    SELECT 1
+    FROM remote_channel_inbound_dedup rcd
+    JOIN remote_channels rc
+      ON rc.id = rcd.channel_id AND rc.workspace_id = $1
+    WHERE ma.turn_id IS NOT NULL
+      AND rcd.workspace_id = $1
+      AND rcd.turn_id = ma.turn_id
+      AND rc.enabled = true
+  )
+FROM card_base cb
+LEFT JOIN events ne
+  ON ne.sequence = cb.notif_event_seq
+LEFT JOIN turn_attempts ma
+  ON ma.workspace_id = $1 AND ma.card_id = cb.card_id AND ma.id = ne.attempt_id
+LEFT JOIN card_turns mt
+  ON mt.workspace_id = $1 AND mt.card_id = cb.card_id AND mt.id = ma.turn_id
+ORDER BY cb.card_id`
+
 // 工作空间级连接不随 Card 路由卸载；重连时发送快照，由客户端保留的版本基线补齐断线期间的更新。
-// 优先通过内存 Hub 工作区信号零延迟唤醒，仅保留低频兜底轮询应对跨副本写入。
+// 优先通过内存 Hub 工作区信号唤醒，并做首沿即时 + 尾沿短防抖合并，避免高频写库时反复重建快照。
 func (api *API) streamCardUpdates(w http.ResponseWriter, r *http.Request) {
 	identity := identityFromRequest(r)
 	workspaceID := identity.WorkspaceID
@@ -325,11 +756,27 @@ func (api *API) streamCardUpdates(w http.ResponseWriter, r *http.Request) {
 	expire := time.NewTimer(15 * time.Minute)
 	defer expire.Stop()
 
+	var (
+		lastRefresh   time.Time
+		debounceTimer *time.Timer
+		debounceCh    <-chan time.Time
+	)
+	stopDebounce := func() {
+		if debounceTimer != nil {
+			debounceTimer.Stop()
+			debounceTimer = nil
+			debounceCh = nil
+		}
+	}
+	defer stopDebounce()
+
 	refresh := func() bool {
+		stopDebounce()
 		updates, err := api.cardUpdatesForSource(r.Context(), workspaceID, sourceID)
 		if err != nil {
 			return false
 		}
+		lastRefresh = time.Now()
 		data, _ := json.Marshal(updates)
 		if string(data) != string(previous) {
 			if !send(updates) {
@@ -355,6 +802,19 @@ func (api *API) streamCardUpdates(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
+			elapsed := time.Since(lastRefresh)
+			if lastRefresh.IsZero() || elapsed >= cardUpdatesWakeCooldown {
+				if !refresh() {
+					return
+				}
+				continue
+			}
+			// 冷却窗口内合并连续信号，保证尾沿补发最终快照且不丢更新。
+			if debounceTimer == nil {
+				debounceTimer = time.NewTimer(cardUpdatesWakeCooldown - elapsed)
+				debounceCh = debounceTimer.C
+			}
+		case <-debounceCh:
 			if !refresh() {
 				return
 			}
