@@ -19,30 +19,46 @@ import (
 )
 
 // runDiscussionMetadata 与主执行队列独立，不创建 Turn/Attempt，也不向 Session 写入内部生成内容。
+// 标题生成只在用户新建讨论后的短时间内有意义，没有待生成项就拉长间隔，
+// 避免每 5 秒对每个工作区做一次全表探测。
 func (d *Dispatcher) runDiscussionMetadata(ctx context.Context) {
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
+	delay := 30 * time.Second
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
 	for ctx.Err() == nil {
-		d.generateDiscussionMetadata(ctx)
+		pending := d.generateDiscussionMetadata(ctx)
+		if pending {
+			delay = 30 * time.Second
+		} else if delay < 5*time.Minute {
+			delay *= 2
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(delay)
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		}
 	}
 }
 
-func (d *Dispatcher) generateDiscussionMetadata(ctx context.Context) {
+func (d *Dispatcher) generateDiscussionMetadata(ctx context.Context) bool {
 	workspaceIDs, err := d.store.ListWorkspaceIDs(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			d.logger.Error("List discussion metadata workspaces failed", "error", err)
 		}
-		return
+		return false
 	}
+	pending := false
 	for _, workspaceID := range workspaceIDs {
 		if ctx.Err() != nil {
-			return
+			return pending
 		}
 		settings, err := d.store.GetAgentSettings(ctx, workspaceID)
 		if errors.Is(err, domain.ErrNotFound) {
@@ -62,9 +78,12 @@ func (d *Dispatcher) generateDiscussionMetadata(ctx context.Context) {
 			d.logger.Error("List discussions needing metadata failed", "workspace_id", workspaceID, "error", err)
 			continue
 		}
+		if len(inputs) > 0 {
+			pending = true
+		}
 		for _, input := range inputs {
 			if ctx.Err() != nil {
-				return
+				return pending
 			}
 			if err := d.runner.generateDiscussionMetadata(ctx, workspaceID, input, settings); err != nil && ctx.Err() == nil {
 				// 卡片仍为空，下一次扫描会重试；失败不改变主 Attempt 状态。
@@ -72,6 +91,7 @@ func (d *Dispatcher) generateDiscussionMetadata(ctx context.Context) {
 			}
 		}
 	}
+	return pending
 }
 
 func (r *Runner) generateDiscussionMetadata(ctx context.Context, workspaceID uuid.UUID, input store.DiscussionMetadataInput, settings store.AgentSettings) error {

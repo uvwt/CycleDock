@@ -632,6 +632,9 @@ func (s *Store) ConfirmCard(
 	if err := tx.Commit(ctx); err != nil {
 		return ConfirmResult{}, err
 	}
+	if moved {
+		s.notifyWorkspaceChanged(workspaceID)
+	}
 	return ConfirmResult{
 		EventID: event.ID, ConfirmationCount: count, MovedToReview: moved,
 	}, nil

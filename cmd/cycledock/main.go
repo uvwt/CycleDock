@@ -246,7 +246,7 @@ func main() {
 		logger.Warn("start remote channels manager failed", "error", err)
 	}
 	defer channelManager.Stop()
-	go channelDispatcher.Run(ctx, 2*time.Second)
+	go channelDispatcher.Run(ctx, 0, live)
 	artifactService := agentartifact.NewPostgresService(pool)
 	dispatcher := agent.NewDispatcher(dataStore, modelClient, logger, agent.DispatcherConfig{
 		MaxConcurrent:             maxConcurrent,

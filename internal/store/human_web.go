@@ -422,6 +422,7 @@ func (s *Store) UpdateSchedule(ctx context.Context, p UpdateScheduleParams) (Car
 		return CardSchedule{}, err
 	}
 	s.notifyWorkspaceChanged(p.WorkspaceID)
+	s.notifyWorkReady()
 	return CardSchedule{
 		ID:            p.ScheduleID,
 		WorkspaceID:   p.WorkspaceID,
@@ -487,6 +488,7 @@ func (s *Store) DeleteSchedule(ctx context.Context, workspaceID, cardID, schedul
 		return err
 	}
 	s.notifyWorkspaceChanged(workspaceID)
+	s.notifyWorkReady()
 	return nil
 }
 

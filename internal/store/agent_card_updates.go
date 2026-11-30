@@ -384,6 +384,9 @@ func (s *Store) UpdateCardFromAgentAttempt(
 	if metadataChanged || statusChanged {
 		s.notifyWorkspaceChanged(p.WorkspaceID)
 	}
+	if p.OngoingState != nil && *p.OngoingState == domain.OngoingStateActive {
+		s.notifyWorkReady()
+	}
 
 	return UpdateCardFromAttemptResult{
 		Card:          updated,

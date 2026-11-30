@@ -52,9 +52,16 @@ func (api *API) streamCard(w http.ResponseWriter, r *http.Request) {
 	}
 	var sub realtime.Subscriber
 	var snapshot *realtime.Event
+	var wsSub realtime.WorkspaceSubscriber
+	var streamEvents <-chan realtime.Event
+	var wsWake <-chan struct{}
 	if api.live != nil {
 		sub, snapshot = api.live.Subscribe(cardID)
 		defer sub.Close()
+		streamEvents = sub.Events
+		wsSub = api.live.SubscribeWorkspace(identity.WorkspaceID)
+		defer wsSub.Close()
+		wsWake = wsSub.Events
 	}
 	if snapshot != nil {
 		if !send(*snapshot, 0) {
@@ -71,7 +78,12 @@ func (api *API) streamCard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	flusher.Flush()
-	tick := time.NewTicker(1500 * time.Millisecond)
+	// 有内存实时 Hub 唤醒时兜底轮询拉长到 30s，仅防跨实例写入漏信号；无 Hub 时保持 2s 兼容单测。
+	fallbackInterval := 2 * time.Second
+	if wsWake != nil {
+		fallbackInterval = 30 * time.Second
+	}
+	tick := time.NewTicker(fallbackInterval)
 	defer tick.Stop()
 	heartbeat := time.NewTicker(20 * time.Second)
 	defer heartbeat.Stop()
@@ -80,10 +92,6 @@ func (api *API) streamCard(w http.ResponseWriter, r *http.Request) {
 	expire := time.NewTimer(15 * time.Minute)
 	defer expire.Stop()
 	ctx := r.Context()
-	var streamEvents <-chan realtime.Event
-	if api.live != nil {
-		streamEvents = sub.Events
-	}
 	lastStage := ""
 	// 建连立刻对账一次。内存快照可能已被清理，不能干等轮询间隔才把已落库的新消息和终态发给浏览器。
 	if err := api.streamPoll(ctx, identity.WorkspaceID, cardID, &lastSequence, &lastStage, send); err != nil {
@@ -100,6 +108,15 @@ func (api *API) streamCard(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if !send(event, 0) {
+				return
+			}
+		case _, ok := <-wsWake:
+			if !ok {
+				wsWake = nil
+				continue
+			}
+			// 工作区有持久变更时立即对账本卡片的新事件与 Attempt 状态，避免 30s 兜底延迟。
+			if err := api.streamPoll(ctx, identity.WorkspaceID, cardID, &lastSequence, &lastStage, send); err != nil {
 				return
 			}
 		case <-tick.C:

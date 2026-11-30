@@ -783,6 +783,7 @@ func (s *Store) SetRemoteChannelEnabled(ctx context.Context, workspaceID, channe
 	}
 	if err == nil {
 		s.alignEffectivePrimaryAfterChannelMutation(ctx, workspaceID, ch.ProjectID, oldEffectiveID)
+		s.notifyWorkspaceChanged(workspaceID)
 	}
 	return ch, err
 }

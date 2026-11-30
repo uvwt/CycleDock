@@ -654,6 +654,9 @@ func (s *Store) AddAttemptEvent(ctx context.Context, p AttemptEventParams) (uuid
 	if err := tx.Commit(ctx); err != nil {
 		return uuid.Nil, false, err
 	}
+	if !reused {
+		s.notifyWorkspaceChanged(p.WorkspaceID)
+	}
 	return eventID, reused, nil
 }
 

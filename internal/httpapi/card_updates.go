@@ -313,10 +313,10 @@ func (api *API) streamCardUpdates(w http.ResponseWriter, r *http.Request) {
 		defer sub.Close()
 		wake = sub.Events
 	}
-	// 有实时事件唤醒时，兜底轮询退到 15s；无 Hub（如单测场景）时维持 3s。
+	// 有实时事件唤醒时，兜底轮询退到 45s；无 Hub（如单测场景）时维持 3s。
 	fallbackInterval := 3 * time.Second
 	if wake != nil {
-		fallbackInterval = 15 * time.Second
+		fallbackInterval = 45 * time.Second
 	}
 	tick := time.NewTicker(fallbackInterval)
 	defer tick.Stop()

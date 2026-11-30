@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/uvwt/CycleDock/internal/domain"
+	"github.com/uvwt/CycleDock/internal/realtime"
 	"github.com/uvwt/CycleDock/internal/sqldb"
 	"github.com/uvwt/CycleDock/internal/store"
 )
@@ -27,6 +28,14 @@ const (
 	// 因此命中 ErrWeixinSendThrottled 后直接进入长冷却（15m -> 30m -> 60m），停止每 5 分钟探测。
 	defaultWeixinThrottleBackoffBase = 15 * time.Minute
 	defaultWeixinThrottleBackoffMax  = 60 * time.Minute
+
+	// 出站不再靠固定间隔全量扫描驱动。事件提交后 realtime.Hub 毫秒级唤醒；
+	// 兜底间隔只覆盖丢信号、进程重启和失败退避，全量对账再慢一个数量级，
+	// 用来发现没有任何事件痕迹的通道配置变更。
+	outboundFallbackInterval   = 45 * time.Second
+	outboundReconcileInterval  = 30 * time.Minute
+	outboundWatermarkLookback  = 2 * time.Second
+	outboundChangeQueryTimeout = 5 * time.Second
 )
 
 type channelBackoffState struct {
@@ -64,6 +73,11 @@ type Dispatcher struct {
 	channelBackoff  map[uuid.UUID]*channelBackoffState
 	eventFailures   map[string]int
 	unboundLogged   map[uuid.UUID]bool
+
+	// changeWatermark 记录每个工作区已确认消费到的变更时间。
+	// 事件唤醒时只拉取水位之后真正发生变化的卡片；投递失败不推进水位，
+	// 让下一轮（含慢速兜底）重新覆盖同一批变更。
+	changeWatermark map[uuid.UUID]time.Time
 }
 
 func NewDispatcher(st *store.Store, mgr *Manager, logger *slog.Logger, publicURL string) *Dispatcher {
@@ -82,6 +96,7 @@ func NewDispatcher(st *store.Store, mgr *Manager, logger *slog.Logger, publicURL
 		channelBackoff:  make(map[uuid.UUID]*channelBackoffState),
 		eventFailures:   make(map[string]int),
 		unboundLogged:   make(map[uuid.UUID]bool),
+		changeWatermark: make(map[uuid.UUID]time.Time),
 	}
 }
 
@@ -269,19 +284,61 @@ func (d *Dispatcher) sendOutboundEvent(
 	return false, err
 }
 
-// Run 周期扫描并分发远程通道出站消息（间隔与 Web Push 一致）。
-func (d *Dispatcher) Run(ctx context.Context, interval time.Duration) {
+// Run 订阅工作区变更实时投递，只有无信号时才按兜底间隔扫描。
+// interval 仅用于测试缩短兜底间隔；生产传 0 使用 outboundFallbackInterval。
+// live 为空时退化为纯兜底轮询，保证不接入 Hub 的集成测试行为不变。
+func (d *Dispatcher) Run(ctx context.Context, interval time.Duration, live *realtime.Hub) {
 	if interval <= 0 {
-		interval = 2 * time.Second
+		interval = outboundFallbackInterval
 	}
+	var wake <-chan uuid.UUID
+	if live != nil {
+		var unsubscribe func()
+		wake, unsubscribe = live.SubscribeAllWorkspaces()
+		defer unsubscribe()
+	}
+
+	// 启动先做一次全量对齐，处理重启期间的积压并建立各工作区增量水位。
+	if err := d.deliverTick(ctx, nil, true); err != nil && ctx.Err() == nil {
+		d.logger.Warn("initial remote channel dispatch failed", "err", err)
+	}
+
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	nextReconcile := d.now().Add(outboundReconcileInterval)
+
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := d.DeliverOnce(ctx); err != nil && ctx.Err() == nil {
+			full := !d.now().Before(nextReconcile)
+			if full {
+				nextReconcile = d.now().Add(outboundReconcileInterval)
+			}
+			if err := d.deliverTick(ctx, nil, full); err != nil && ctx.Err() == nil {
+				d.logger.Warn("remote channel dispatch tick failed", "err", err)
+			}
+		case workspaceID, ok := <-wake:
+			if !ok {
+				wake = nil
+				continue
+			}
+			pending := map[uuid.UUID]struct{}{workspaceID: {}}
+		drain:
+			for {
+				select {
+				case nextID, nextOK := <-wake:
+					if !nextOK {
+						wake = nil
+						break drain
+					}
+					pending[nextID] = struct{}{}
+				default:
+					break drain
+				}
+			}
+			if err := d.deliverTick(ctx, pending, false); err != nil && ctx.Err() == nil {
 				d.logger.Warn("remote channel dispatch tick failed", "err", err)
 			}
 		}
@@ -290,36 +347,131 @@ func (d *Dispatcher) Run(ctx context.Context, interval time.Duration) {
 
 // DeliverOnce 执行一轮完整的出站扫描与投递，供后台定时循环与集成测试直接调用。
 func (d *Dispatcher) DeliverOnce(ctx context.Context) error {
+	return d.deliverTick(ctx, nil, true)
+}
+
+// deliverTick 投递一轮出站。
+// workspaces 非空时只处理被唤醒的工作区；workspaces 为空时覆盖全部启用通道所属工作区。
+// full 为 false 时仅拉取水位之后有事件/Attempt/审批变动的卡片；尚未建立水位或 full 为 true 时执行项目级完整对账。
+func (d *Dispatcher) deliverTick(ctx context.Context, workspaces map[uuid.UUID]struct{}, full bool) error {
 	if d.store == nil || d.manager == nil {
 		return nil
 	}
-	channels, err := d.store.ListAllEnabledRemoteChannels(ctx)
+	allChannels, err := d.store.ListAllEnabledRemoteChannels(ctx)
 	if err != nil {
 		return err
 	}
-	primaryByProject, err := d.resolvePrimaryPushChannels(ctx, channels)
+	if len(allChannels) == 0 {
+		return nil
+	}
+
+	targetChannels := allChannels
+	if !full && workspaces != nil {
+		targetChannels = make([]store.RemoteChannel, 0, len(allChannels))
+		for _, ch := range allChannels {
+			if _, ok := workspaces[ch.WorkspaceID]; ok {
+				targetChannels = append(targetChannels, ch)
+			}
+		}
+		if len(targetChannels) == 0 {
+			return nil
+		}
+	}
+
+	primaryByProject, err := d.resolvePrimaryPushChannels(ctx, allChannels)
 	if err != nil {
 		return err
 	}
-	for _, ch := range channels {
+
+	startedAt := d.now()
+	activeWorkspaces := map[uuid.UUID]struct{}{}
+	changedByProject := map[projectKey]map[uuid.UUID]cardSummary{}
+	if !full {
+		scanned := map[uuid.UUID]struct{}{}
+		for _, ch := range targetChannels {
+			activeWorkspaces[ch.WorkspaceID] = struct{}{}
+			if !channelHasOutboundTarget(ch) {
+				continue
+			}
+			if _, seen := scanned[ch.WorkspaceID]; seen {
+				continue
+			}
+			scanned[ch.WorkspaceID] = struct{}{}
+			if !d.hasWatermark(ch.WorkspaceID) {
+				continue
+			}
+			since := d.watermark(ch.WorkspaceID)
+			cards, err := d.listChangedCards(ctx, ch.WorkspaceID, since)
+			if err != nil {
+				// 增量查询失败不能丢消息，清空水位退回该工作区的完整对账。
+				d.logger.Warn("incremental channel change query failed, reconciling workspace",
+					"workspace_id", ch.WorkspaceID, "err", err)
+				d.clearWatermark(ch.WorkspaceID)
+				continue
+			}
+			for _, card := range cards {
+				key := projectKey{ch.WorkspaceID, card.ProjectID}
+				bucket := changedByProject[key]
+				if bucket == nil {
+					bucket = map[uuid.UUID]cardSummary{}
+					changedByProject[key] = bucket
+				}
+				bucket[card.ID] = card
+			}
+		}
+	} else {
+		for _, ch := range targetChannels {
+			activeWorkspaces[ch.WorkspaceID] = struct{}{}
+		}
+	}
+
+	projectCardsCache := map[projectKey][]cardSummary{}
+	holdWatermark := map[uuid.UUID]struct{}{}
+	for _, ch := range targetChannels {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if !channelHasOutboundTarget(ch) {
-			d.handleUnboundChannel(ctx, ch)
+			if full || !d.hasWatermark(ch.WorkspaceID) {
+				d.handleUnboundChannel(ctx, ch)
+			}
 			continue
 		}
 		if d.shouldSkipByBackoff(ch) {
+			// 通道处于失败退避期，暂不推进其工作区水位，防止解除退避后漏掉冷却期间的变更。
+			holdWatermark[ch.WorkspaceID] = struct{}{}
 			continue
 		}
+
+		var cards []cardSummary
+		if full || !d.hasWatermark(ch.WorkspaceID) {
+			pkey := projectKey{ch.WorkspaceID, ch.ProjectID}
+			cached, ok := projectCardsCache[pkey]
+			if !ok {
+				cached, err = d.listProjectCards(ctx, ch.WorkspaceID, ch.ProjectID)
+				if err != nil {
+					holdWatermark[ch.WorkspaceID] = struct{}{}
+					d.logger.Warn("list channel cards failed", "channel_id", ch.ID, "err", err)
+					continue
+				}
+				projectCardsCache[pkey] = cached
+			}
+			cards = cached
+		} else {
+			cards = cardsForProject(changedByProject, ch)
+		}
+		if len(cards) == 0 {
+			continue
+		}
+
 		var deliverErr error
 		switch ch.Role {
 		case domain.ChannelRoleMainChat:
 			key := store.ProjectPrimaryPushKey{WorkspaceID: ch.WorkspaceID, ProjectID: ch.ProjectID}
 			primaryID, hasPrimary := primaryByProject[key]
-			deliverErr = d.deliverMainChatChannel(ctx, ch, hasPrimary && primaryID == ch.ID)
+			deliverErr = d.deliverMainChatChannel(ctx, ch, cards, hasPrimary && primaryID == ch.ID)
 		case domain.ChannelRoleScheduledPush:
-			deliverErr = d.deliverScheduledPushChannel(ctx, ch)
+			deliverErr = d.deliverScheduledPushChannel(ctx, ch, cards)
 		default:
 			continue
 		}
@@ -327,6 +479,7 @@ func (d *Dispatcher) DeliverOnce(ctx context.Context) error {
 			d.recordChannelSuccess(ch.ID)
 			continue
 		}
+		holdWatermark[ch.WorkspaceID] = struct{}{}
 		if errors.Is(deliverErr, ErrTargetNotBound) {
 			d.handleUnboundChannel(ctx, ch)
 			continue
@@ -340,7 +493,62 @@ func (d *Dispatcher) DeliverOnce(ctx context.Context) error {
 			"err", deliverErr,
 		)
 	}
+
+	for workspaceID := range activeWorkspaces {
+		if _, held := holdWatermark[workspaceID]; held {
+			continue
+		}
+		d.advanceWatermark(workspaceID, startedAt)
+	}
 	return nil
+}
+
+type projectKey struct {
+	workspaceID uuid.UUID
+	projectID   uuid.UUID
+}
+
+func cardsForProject(changed map[projectKey]map[uuid.UUID]cardSummary, ch store.RemoteChannel) []cardSummary {
+	bucket := changed[projectKey{ch.WorkspaceID, ch.ProjectID}]
+	if len(bucket) == 0 {
+		return nil
+	}
+	out := make([]cardSummary, 0, len(bucket))
+	for _, card := range bucket {
+		out = append(out, card)
+	}
+	return out
+}
+
+func (d *Dispatcher) watermark(workspaceID uuid.UUID) time.Time {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.changeWatermark[workspaceID]
+}
+
+func (d *Dispatcher) hasWatermark(workspaceID uuid.UUID) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, ok := d.changeWatermark[workspaceID]
+	return ok
+}
+
+func (d *Dispatcher) clearWatermark(workspaceID uuid.UUID) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.changeWatermark, workspaceID)
+}
+
+// advanceWatermark 留出 lookback：事件的 created_at 在事务开始时取值，
+// 通知在提交后才发出，提交时刻可能晚于事件时间。回看窗口保证这样的事件
+// 不会落在两次水位之间被跳过；重复扫到的事件由出站游标去重。
+func (d *Dispatcher) advanceWatermark(workspaceID uuid.UUID, at time.Time) {
+	at = at.Add(-outboundWatermarkLookback)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if current, ok := d.changeWatermark[workspaceID]; !ok || at.After(current) {
+		d.changeWatermark[workspaceID] = at
+	}
 }
 
 // resolvePrimaryPushChannels 按项目主推策略为本轮扫描解析出每个项目唯一生效的远程主推通道 ID。
@@ -414,23 +622,15 @@ func (d *Dispatcher) handleUnboundChannel(ctx context.Context, ch store.RemoteCh
 
 // latestCardCursorWatermark 将游标水位推进到该卡片当前最新已产生事件，供未绑定目标通道静默锚定。
 func (d *Dispatcher) latestCardCursorWatermark(ctx context.Context, ch store.RemoteChannel, cardID uuid.UUID) store.RemoteChannelOutboundCursor {
-	maxSeq := func(evType string) int64 {
-		var seq int64
-		_ = d.store.Pool().QueryRow(ctx, `
-			SELECT COALESCE(MAX(sequence), 0)
-			FROM events
-			WHERE workspace_id = $1 AND card_id = $2 AND event_type = $3
-		`, ch.WorkspaceID, cardID, evType).Scan(&seq)
-		return seq
-	}
+	seqs := d.maxEventSequences(ctx, ch.WorkspaceID, cardID, time.Time{})
 	cursor := store.RemoteChannelOutboundCursor{
 		WorkspaceID:    ch.WorkspaceID,
 		ChannelID:      ch.ID,
 		CardID:         cardID,
-		LastMessageSeq: maxSeq("message"),
-		LastCommentSeq: maxSeq(string(domain.EventTypeComment)),
-		LastCheckinSeq: maxSeq(string(domain.EventTypeCheckin)),
-		LastStatusSeq:  maxSeq(string(domain.EventTypeStatusChange)),
+		LastMessageSeq: seqs["message"],
+		LastCommentSeq: seqs[string(domain.EventTypeComment)],
+		LastCheckinSeq: seqs[string(domain.EventTypeCheckin)],
+		LastStatusSeq:  seqs[string(domain.EventTypeStatusChange)],
 	}
 	if attemptID, status, _, ok := d.latestCardAttempt(ctx, ch.WorkspaceID, cardID); ok {
 		cursor.LastAttemptID = uuid.NullUUID{UUID: attemptID, Valid: true}
@@ -560,7 +760,48 @@ type eventRow struct {
 }
 
 func (d *Dispatcher) listProjectCards(ctx context.Context, workspaceID, projectID uuid.UUID) ([]cardSummary, error) {
-	rows, err := d.store.Pool().Query(ctx, `
+	rows, err := d.store.Pool().Query(ctx, cardSummaryQuery+`
+		WHERE c.workspace_id = $1 AND c.project_id = $2
+		ORDER BY c.created_at, c.id
+	`, workspaceID, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanCardSummaries(rows)
+}
+
+// listChangedCards 只返回水位之后出现过新事件、Attempt 状态变化或审批变化的卡片。
+// 子查询直接命中三张表的 (workspace_id, created_at/updated_at) 范围索引，稳态无变更时
+// 返回空集且不扫描 cards 全表。
+func (d *Dispatcher) listChangedCards(ctx context.Context, workspaceID uuid.UUID, since time.Time) ([]cardSummary, error) {
+	if since.IsZero() {
+		return nil, nil
+	}
+	queryCtx, cancel := context.WithTimeout(ctx, outboundChangeQueryTimeout)
+	defer cancel()
+	rows, err := d.store.Pool().Query(queryCtx, cardSummaryQuery+`
+		WHERE c.workspace_id = $1
+		  AND c.id IN (
+		    SELECT e.card_id FROM events e
+		    WHERE e.workspace_id = $1 AND e.created_at >= $2
+		    UNION
+		    SELECT a.card_id FROM turn_attempts a
+		    WHERE a.workspace_id = $1 AND a.updated_at >= $2
+		    UNION
+		    SELECT ap.card_id FROM card_tool_approvals ap
+		    WHERE ap.workspace_id = $1 AND ap.updated_at >= $2
+		  )
+		ORDER BY c.created_at, c.id
+	`, workspaceID, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanCardSummaries(rows)
+}
+
+const cardSummaryQuery = `
 		SELECT c.id, c.project_id, c.kind, c.title,
 		       (p.main_discussion_id IS NOT NULL AND p.main_discussion_id = c.id) AS is_main_chat,
 		       p.main_discussion_id,
@@ -571,13 +812,15 @@ func (d *Dispatcher) listProjectCards(ctx context.Context, workspaceID, projectI
 		JOIN projects p ON p.workspace_id = c.workspace_id AND p.id = c.project_id
 		LEFT JOIN cards mc ON mc.workspace_id = p.workspace_id AND mc.id = p.main_discussion_id
 		LEFT JOIN cards sc ON sc.workspace_id = c.workspace_id AND sc.id = c.source_discussion_id
-		WHERE c.workspace_id = $1 AND c.project_id = $2
-		ORDER BY c.created_at, c.id
-	`, workspaceID, projectID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+`
+
+type cardSummaryRows interface {
+	Next() bool
+	Scan(dest ...any) error
+	Err() error
+}
+
+func scanCardSummaries(rows cardSummaryRows) ([]cardSummary, error) {
 	out := make([]cardSummary, 0)
 	for rows.Next() {
 		var c cardSummary
@@ -728,11 +971,7 @@ func prioritizeMainChatCards(ch store.RemoteChannel, cards []cardSummary) []card
 	return reordered
 }
 
-func (d *Dispatcher) deliverMainChatChannel(ctx context.Context, ch store.RemoteChannel, isPrimaryPush bool) error {
-	cards, err := d.listProjectCards(ctx, ch.WorkspaceID, ch.ProjectID)
-	if err != nil {
-		return err
-	}
+func (d *Dispatcher) deliverMainChatChannel(ctx context.Context, ch store.RemoteChannel, cards []cardSummary, isPrimaryPush bool) error {
 	cards = prioritizeMainChatCards(ch, cards)
 	var firstCardErr error
 	for _, card := range cards {
@@ -977,11 +1216,7 @@ func (d *Dispatcher) deliverMainChatCard(ctx context.Context, ch store.RemoteCha
 	return nil
 }
 
-func (d *Dispatcher) deliverScheduledPushChannel(ctx context.Context, ch store.RemoteChannel) error {
-	cards, err := d.listProjectCards(ctx, ch.WorkspaceID, ch.ProjectID)
-	if err != nil {
-		return err
-	}
+func (d *Dispatcher) deliverScheduledPushChannel(ctx context.Context, ch store.RemoteChannel, cards []cardSummary) error {
 	var firstCardErr error
 	for _, card := range cards {
 		if ctx.Err() != nil {
@@ -1157,22 +1392,54 @@ func appendOutboundImageLinks(body, alt string, images []string) string {
 // seedInitialCursor 在首次初始化某卡片游标时，仅跳过早于通道创建时间之前的旧历史事件，
 // 通道创建之后才产生的事件仍会被正常投递。
 func (d *Dispatcher) seedInitialCursor(ctx context.Context, ch store.RemoteChannel, cardID uuid.UUID) store.RemoteChannelOutboundCursor {
-	seqBefore := func(evType string) int64 {
-		var seq int64
-		_ = d.store.Pool().QueryRow(ctx, `
-			SELECT COALESCE(MAX(sequence), 0)
-			FROM events
-			WHERE workspace_id = $1 AND card_id = $2 AND event_type = $3 AND created_at < $4
-		`, ch.WorkspaceID, cardID, evType, ch.CreatedAt).Scan(&seq)
-		return seq
-	}
+	seqs := d.maxEventSequences(ctx, ch.WorkspaceID, cardID, ch.CreatedAt)
 	return store.RemoteChannelOutboundCursor{
 		WorkspaceID:    ch.WorkspaceID,
 		ChannelID:      ch.ID,
 		CardID:         cardID,
-		LastMessageSeq: seqBefore("message"),
-		LastCommentSeq: seqBefore(string(domain.EventTypeComment)),
-		LastCheckinSeq: seqBefore(string(domain.EventTypeCheckin)),
-		LastStatusSeq:  seqBefore(string(domain.EventTypeStatusChange)),
+		LastMessageSeq: seqs["message"],
+		LastCommentSeq: seqs[string(domain.EventTypeComment)],
+		LastCheckinSeq: seqs[string(domain.EventTypeCheckin)],
+		LastStatusSeq:  seqs[string(domain.EventTypeStatusChange)],
 	}
+}
+
+// maxEventSequences 一次取回出站关心的四类事件水位。
+// before 为零时取当前最大序号；否则只统计该时刻之前的事件，供首次绑定静默锚定。
+func (d *Dispatcher) maxEventSequences(ctx context.Context, workspaceID, cardID uuid.UUID, before time.Time) map[string]int64 {
+	seqs := map[string]int64{}
+	var (
+		rows *sqldb.Rows
+		err  error
+	)
+	if before.IsZero() {
+		rows, err = d.store.Pool().Query(ctx, `
+			SELECT event_type, COALESCE(MAX(sequence), 0)
+			FROM events
+			WHERE workspace_id = $1 AND card_id = $2
+			  AND event_type IN ('message', 'comment', 'checkin', 'status_change')
+			GROUP BY event_type
+		`, workspaceID, cardID)
+	} else {
+		rows, err = d.store.Pool().Query(ctx, `
+			SELECT event_type, COALESCE(MAX(sequence), 0)
+			FROM events
+			WHERE workspace_id = $1 AND card_id = $2 AND created_at < $3
+			  AND event_type IN ('message', 'comment', 'checkin', 'status_change')
+			GROUP BY event_type
+		`, workspaceID, cardID, before)
+	}
+	if err != nil {
+		return seqs
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var eventType string
+		var seq int64
+		if scanErr := rows.Scan(&eventType, &seq); scanErr != nil {
+			break
+		}
+		seqs[eventType] = seq
+	}
+	return seqs
 }
