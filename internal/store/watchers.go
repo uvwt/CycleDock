@@ -158,6 +158,7 @@ func (s *Store) CreateCardWatcher(
 	if err := tx.Commit(ctx); err != nil {
 		return CreateCardWatcherResult{}, err
 	}
+	s.notifyWorkReady()
 	return CreateCardWatcherResult{Watcher: created, Reused: false}, nil
 }
 

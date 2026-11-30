@@ -87,6 +87,7 @@ func (s *Store) CreateSchedule(
 		return CardSchedule{}, err
 	}
 	s.notifyWorkspaceChanged(workspaceID)
+	s.notifyWorkReady()
 	return CardSchedule{
 		ID: scheduleID, WorkspaceID: workspaceID, CardID: cardID,
 		Rule: rule, Enabled: true, NextTriggerAt: next,

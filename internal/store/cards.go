@@ -408,6 +408,9 @@ func (s *Store) SetOngoingStateWithCard(
 		return db.Card{}, err
 	}
 	s.notifyWorkspaceChanged(workspaceID)
+	if to == domain.OngoingStateActive {
+		s.notifyWorkReady()
+	}
 	return card, nil
 }
 

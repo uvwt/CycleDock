@@ -111,6 +111,7 @@ SELECT
     JOIN remote_channels rc
       ON rc.id = rcd.channel_id AND rc.workspace_id = c.workspace_id
     WHERE ma.turn_id IS NOT NULL
+      AND rcd.workspace_id = c.workspace_id
       AND rcd.turn_id = ma.turn_id
       AND rc.enabled = true
   ),
@@ -250,14 +251,14 @@ WHERE sup.workspace_id = $1 AND sup.id = $2
 }
 
 // isSupervisorNotificationSuppressed 执行 Web Push / 桌面通知的静默收口规则：
-// 1. 存在待工具审批（tool_approval）时，任何卡片都不抑制推送，确保人工审批不会漏看；
-// 2. 源自已启用远程通道入站 Turn 的回复（无论普通文本还是选择题）均已由对应 IM 通道回推，
-//    不再重复弹出 Web Push（但上述 tool_approval 仍穿透）；
-// 3. 非远程通道消息存在选择题（choice）时不抑制推送；
-// 4. 子任务（Todo / Ongoing）进入 Review 或触发失败/超时终态回调，且活跃监督讨论未静音并已成功创建对应回调 Turn 时，
-//    子任务本次终态更新静默收口（防漏兜底：无活跃监督讨论或监督讨论已静音时照常推送；进 Review 后用户再追问产生的后续回复照常推送）；
-// 5. 讨论卡处理“非熔断自动自愈重试”失败回调且未发出 choice / tool_approval 时静默收口；
-//    Review 完成汇总、熔断终态汇报或普通对话/定时消息照常推送。
+//  1. 存在待工具审批（tool_approval）时，任何卡片都不抑制推送，确保人工审批不会漏看；
+//  2. 源自已启用远程通道入站 Turn 的回复（无论普通文本还是选择题）均已由对应 IM 通道回推，
+//     不再重复弹出 Web Push（但上述 tool_approval 仍穿透）；
+//  3. 非远程通道消息存在选择题（choice）时不抑制推送；
+//  4. 子任务（Todo / Ongoing）进入 Review 或触发失败/超时终态回调，且活跃监督讨论未静音并已成功创建对应回调 Turn 时，
+//     子任务本次终态更新静默收口（防漏兜底：无活跃监督讨论或监督讨论已静音时照常推送；进 Review 后用户再追问产生的后续回复照常推送）；
+//  5. 讨论卡处理“非熔断自动自愈重试”失败回调且未发出 choice / tool_approval 时静默收口；
+//     Review 完成汇总、熔断终态汇报或普通对话/定时消息照常推送。
 func isSupervisorNotificationSuppressed(f cardNotificationFacts) bool {
 	if f.PendingApprovalCount > 0 || f.EventType == "tool_approval" {
 		return false

@@ -28,6 +28,12 @@ const (
 	// shutdownInterruptTimeout 约束优雅停机时将单个运行中 Attempt 原子交接为
 	// recovery queued 状态的数据库超时，避免停机收尾被单次写库无限阻塞。
 	shutdownInterruptTimeout = 5 * time.Second
+	// 认领由事务提交后的 Wake 驱动。poll 只兜底跨进程写入和丢失的唤醒信号，
+	// 不再每秒空转扫描；维护循环负责到期计划、Watcher 与租约回收，
+	// 实际休眠长度会按最近到期时间收敛，见 nextMaintenanceDelay。
+	defaultPollInterval     = 30 * time.Second
+	defaultMaintenanceEvery = 60 * time.Second
+	minMaintenanceDelay     = time.Second
 )
 
 type DispatcherConfig struct {
@@ -71,10 +77,10 @@ func NewDispatcher(
 		logger = slog.Default()
 	}
 	if config.PollInterval <= 0 {
-		config.PollInterval = time.Second
+		config.PollInterval = defaultPollInterval
 	}
 	if config.MaintenanceEvery <= 0 {
-		config.MaintenanceEvery = 5 * time.Second
+		config.MaintenanceEvery = defaultMaintenanceEvery
 	}
 	if config.MaxConcurrent <= 0 {
 		config.MaxConcurrent = DefaultMaxConcurrent
@@ -118,8 +124,27 @@ func (d *Dispatcher) Wake() {
 func (d *Dispatcher) Run(ctx context.Context) error {
 	poll := time.NewTicker(d.pollInterval)
 	defer poll.Stop()
-	maintenance := time.NewTicker(d.maintenanceEvery)
-	defer maintenance.Stop()
+	var maintenanceTimer *time.Timer
+	resetMaintenance := func() {
+		delay := d.nextMaintenanceDelay(ctx)
+		if maintenanceTimer == nil {
+			maintenanceTimer = time.NewTimer(delay)
+			return
+		}
+		if !maintenanceTimer.Stop() {
+			select {
+			case <-maintenanceTimer.C:
+			default:
+			}
+		}
+		maintenanceTimer.Reset(delay)
+	}
+	resetMaintenance()
+	defer func() {
+		if maintenanceTimer != nil {
+			maintenanceTimer.Stop()
+		}
+	}()
 
 	slots := make(chan struct{}, d.maxConcurrent)
 	var workers sync.WaitGroup
@@ -142,15 +167,19 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			workers.Wait()
 			return nil
-		case <-maintenance.C:
+		case <-maintenanceTimer.C:
 			if err := d.maintain(ctx); err != nil && !errors.Is(err, context.Canceled) {
 				d.logger.Error("Cycle Agent maintenance failed", "error", err)
 			}
 			d.drainReady(ctx, slots, &workers)
+			resetMaintenance()
 		case <-poll.C:
 			d.drainReady(ctx, slots, &workers)
 		case <-d.wake:
 			d.drainReady(ctx, slots, &workers)
+			// 新建或调整计划、Watcher 时也通过 Wake 唤醒，这里重算下一次维护到期时间，
+			// 防止刚创建的短间隔计划/Watcher 被 60s 兜底延迟。
+			resetMaintenance()
 		}
 	}
 }
@@ -187,6 +216,27 @@ func (d *Dispatcher) maintain(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// nextMaintenanceDelay 让维护循环睡到最近一个计划或 Watcher 到期，
+// 而不是固定间隔空转。查询失败或没有任何到期项时退回配置的兜底间隔。
+func (d *Dispatcher) nextMaintenanceDelay(ctx context.Context) time.Duration {
+	delay := d.maintenanceEvery
+	if delay <= 0 {
+		delay = defaultMaintenanceEvery
+	}
+	next, err := d.store.NextMaintenanceDueAt(ctx, time.Now().UTC())
+	if err != nil || !next.Valid {
+		return delay
+	}
+	wait := next.Time.Sub(time.Now().UTC())
+	if wait < minMaintenanceDelay {
+		wait = minMaintenanceDelay
+	}
+	if wait > delay {
+		return delay
+	}
+	return wait
 }
 
 func (d *Dispatcher) dispatchAvailable(

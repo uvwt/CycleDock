@@ -26,7 +26,7 @@ const (
 	maxPushBodyRunes     = 240
 	singlePushTimeout    = 15 * time.Second
 	maxConcurrentPushes  = 8
-	pushFallbackInterval = 15 * time.Second
+	pushFallbackInterval = 45 * time.Second
 )
 
 type pushSender interface {
