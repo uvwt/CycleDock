@@ -27,6 +27,7 @@ const (
 	singlePushTimeout    = 15 * time.Second
 	maxConcurrentPushes  = 8
 	pushFallbackInterval = 45 * time.Second
+	pushWakeCoalesce     = 150 * time.Millisecond
 )
 
 type pushSender interface {
@@ -191,18 +192,31 @@ func normalizePushEndpoint(w http.ResponseWriter, raw string) (string, bool) {
 // 优先由 realtime.Hub 在消息/审批/状态落库后零延迟唤醒并只扫目标工作区；
 // 同时保留低频全量兜底轮询，覆盖心跳过期、跨副本写入和上次失败重试。
 func DeliverPushes(ctx context.Context, pool *sqldb.DB, dataStore *store.Store, sender pushSender, live *realtime.Hub, logger *slog.Logger) {
-	if sender == nil || sender.PublicKey() == "" {
+	api := &API{
+		pool:         pool,
+		store:        dataStore,
+		push:         sender,
+		live:         live,
+		updatesCache: newCardUpdatesCache(),
+		logger:       logger,
+	}
+	api.DeliverPushes(ctx)
+}
+
+// DeliverPushes 作为 API 方法运行时，与 HTTP SSE 共享同一工作区快照缓存与 singleflight 合并器。
+func (api *API) DeliverPushes(ctx context.Context) {
+	if api == nil || api.push == nil || api.push.PublicKey() == "" {
 		return
 	}
+	logger := api.logger
 	if logger == nil {
 		logger = slog.Default()
 	}
-	api := &API{pool: pool, store: dataStore, push: sender, live: live, logger: logger}
 
 	var wake <-chan uuid.UUID
-	if live != nil {
+	if api.live != nil {
 		var unsubscribe func()
-		wake, unsubscribe = live.SubscribeAllWorkspaces()
+		wake, unsubscribe = api.live.SubscribeAllWorkspaces()
 		defer unsubscribe()
 	}
 
@@ -213,6 +227,37 @@ func DeliverPushes(ctx context.Context, pool *sqldb.DB, dataStore *store.Store, 
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
+	pending := make(map[uuid.UUID]struct{})
+	var (
+		flushTimer *time.Timer
+		flushCh    <-chan time.Time
+	)
+	stopFlush := func() {
+		if flushTimer != nil {
+			flushTimer.Stop()
+			flushTimer = nil
+			flushCh = nil
+		}
+	}
+	defer stopFlush()
+
+	flushPending := func() {
+		stopFlush()
+		if len(pending) == 0 {
+			return
+		}
+		batch := make([]uuid.UUID, 0, len(pending))
+		for wsID := range pending {
+			batch = append(batch, wsID)
+			delete(pending, wsID)
+		}
+		for _, wsID := range batch {
+			if err := api.deliverWorkspacePushes(ctx, wsID); err != nil && ctx.Err() == nil {
+				logger.Error("workspace push delivery failed", "workspace_id", wsID, "error", err)
+			}
+		}
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -221,26 +266,17 @@ func DeliverPushes(ctx context.Context, pool *sqldb.DB, dataStore *store.Store, 
 			if !ok {
 				return
 			}
-			// 合并瞬间连续写入（如一次回复 + 状态更新），避免同一毫秒对同一工作区重复查询。
-			pending := map[uuid.UUID]struct{}{workspaceID: {}}
-		drain:
-			for {
-				select {
-				case nextID, ok := <-wake:
-					if !ok {
-						break drain
-					}
-					pending[nextID] = struct{}{}
-				default:
-					break drain
-				}
+			// 合并短时间内同一工作区的连续写入（如消息落库 + Attempt 收尾），
+			// 与 SSE 标签页共同命中共享快照缓存，同时保持亚秒级送达。
+			pending[workspaceID] = struct{}{}
+			if flushTimer == nil {
+				flushTimer = time.NewTimer(pushWakeCoalesce)
+				flushCh = flushTimer.C
 			}
-			for wsID := range pending {
-				if err := api.deliverWorkspacePushes(ctx, wsID); err != nil && ctx.Err() == nil {
-					logger.Error("workspace push delivery failed", "workspace_id", wsID, "error", err)
-				}
-			}
+		case <-flushCh:
+			flushPending()
 		case <-ticker.C:
+			flushPending()
 			if err := api.deliverPushes(ctx); err != nil && ctx.Err() == nil {
 				logger.Error("push delivery failed", "error", err)
 			}

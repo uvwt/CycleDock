@@ -81,6 +81,7 @@ type Hub struct {
 	live                 map[uuid.UUID]liveState
 	workspaceSubscribers map[uuid.UUID]map[chan struct{}]struct{}
 	globalSubscribers    map[chan uuid.UUID]struct{}
+	workspaceVersions    map[uuid.UUID]uint64
 }
 
 func NewHub() *Hub {
@@ -89,6 +90,7 @@ func NewHub() *Hub {
 		live:                 make(map[uuid.UUID]liveState),
 		workspaceSubscribers: make(map[uuid.UUID]map[chan struct{}]struct{}),
 		globalSubscribers:    make(map[chan uuid.UUID]struct{}),
+		workspaceVersions:    make(map[uuid.UUID]uint64),
 	}
 }
 
@@ -338,12 +340,18 @@ func (h *Hub) SubscribeAllWorkspaces() (<-chan uuid.UUID, func()) {
 }
 
 // NotifyWorkspace 在事务提交后通知指定工作区的 SSE 与 Web Push 消费者立即刷新。
+// 同时递增工作区单调版本号，使缓存快照在写入提交后立刻失效且避免并发旧查询回填脏数据。
 func (h *Hub) NotifyWorkspace(workspaceID uuid.UUID) {
 	if h == nil || workspaceID == uuid.Nil {
 		return
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+
+	if h.workspaceVersions == nil {
+		h.workspaceVersions = make(map[uuid.UUID]uint64)
+	}
+	h.workspaceVersions[workspaceID]++
 
 	for ch := range h.workspaceSubscribers[workspaceID] {
 		select {
@@ -357,6 +365,17 @@ func (h *Hub) NotifyWorkspace(workspaceID uuid.UUID) {
 		default:
 		}
 	}
+}
+
+// WorkspaceVersion 返回工作区最近一次业务变更后的单调版本号。
+// 已读/标未读（NotifyWorkspaceSSE）不递增该版本，方便工作区级快照缓存与用户私有已读游标解耦。
+func (h *Hub) WorkspaceVersion(workspaceID uuid.UUID) uint64 {
+	if h == nil || workspaceID == uuid.Nil {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.workspaceVersions[workspaceID]
 }
 
 // NotifyWorkspaceSSE 仅唤醒指定工作区的浏览器 SSE 卡片快照订阅者（用于已读/标未读状态同步），不惊醒 Web Push 调度器。

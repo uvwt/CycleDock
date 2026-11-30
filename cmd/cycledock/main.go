@@ -216,7 +216,7 @@ func main() {
 	channelManager.SetAttachmentsService(attachmentsService)
 	channelDispatcher := channels.NewDispatcher(dataStore, channelManager, logger, publicURL)
 
-	router := httpapi.NewRouter(pool, dataStore, authService, httpapi.Config{
+	apiServer := httpapi.New(pool, dataStore, authService, httpapi.Config{
 		SecureCookie:   secureCookie,
 		WebDir:         os.Getenv("WEB_DIR"),
 		PublicURL:      publicURL,
@@ -235,7 +235,7 @@ func main() {
 
 	server := &http.Server{
 		Addr:              envOr("HTTP_ADDR", ":8080"),
-		Handler:           router,
+		Handler:           apiServer.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -264,7 +264,7 @@ func main() {
 	retentionCleaner := retention.NewCleaner(pool, retentionCfg, logger)
 	go retentionCleaner.Run(ctx)
 	if pushSender != nil {
-		go httpapi.DeliverPushes(ctx, pool, dataStore, pushSender, live, logger)
+		go apiServer.DeliverPushes(ctx)
 	}
 	dispatcherDone := make(chan struct{})
 	go func() {

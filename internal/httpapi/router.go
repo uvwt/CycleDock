@@ -54,6 +54,8 @@ type API struct {
 	live               *realtime.Hub
 	push               pushSender
 	channelManager     *channels.Manager
+	updatesCache       *cardUpdatesCache
+	handler            http.Handler
 	fallbackWeixinAuth *channels.WeixinLoginStore
 	fallbackQRAuth     *channels.QRConnectStore
 	publicBaseURL      string
@@ -61,7 +63,8 @@ type API struct {
 	logger             *slog.Logger
 }
 
-func NewRouter(pool *sqldb.DB, dataStore *store.Store, authService *auth.Service, config Config) http.Handler {
+// New 构建 HTTP API 实例，使 SSE 卡片快照与后台 Web Push 投递共享同一工作区快照缓存与并发合并器。
+func New(pool *sqldb.DB, dataStore *store.Store, authService *auth.Service, config Config) *API {
 	logger := config.Logger
 	if logger == nil {
 		logger = slog.Default()
@@ -75,6 +78,7 @@ func NewRouter(pool *sqldb.DB, dataStore *store.Store, authService *auth.Service
 		oauth: config.OAuth, modelAuth: config.ModelAuth, model: model, nexusDock: config.NexusDock,
 		attachments:    config.Attachments,
 		channelManager: config.ChannelManager,
+		updatesCache:   newCardUpdatesCache(),
 		publicBaseURL:  strings.TrimRight(strings.TrimSpace(config.PublicURL), "/"),
 		secureCookie:   config.SecureCookie, logger: logger, live: config.Live, push: config.Push,
 	}
@@ -126,7 +130,16 @@ func NewRouter(pool *sqldb.DB, dataStore *store.Store, authService *auth.Service
 	if config.WebDir != "" {
 		router.Handle("/*", spaHandler(config.WebDir))
 	}
-	return router
+	api.handler = router
+	return api
+}
+
+func (api *API) Handler() http.Handler {
+	return api.handler
+}
+
+func NewRouter(pool *sqldb.DB, dataStore *store.Store, authService *auth.Service, config Config) http.Handler {
+	return New(pool, dataStore, authService, config).Handler()
 }
 
 func (api *API) health(w http.ResponseWriter, _ *http.Request) {

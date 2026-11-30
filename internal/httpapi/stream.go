@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -11,6 +10,8 @@ import (
 	"github.com/uvwt/CycleDock/internal/realtime"
 	"github.com/uvwt/CycleDock/internal/sqldb"
 )
+
+const streamWakeCooldown = 200 * time.Millisecond
 
 // streamCard is authenticated by requireHuman before upgrading to a long-lived response.
 // PostgreSQL remains the durable event source even when an in-memory stream is interrupted.
@@ -97,6 +98,30 @@ func (api *API) streamCard(w http.ResponseWriter, r *http.Request) {
 	if err := api.streamPoll(ctx, identity.WorkspaceID, cardID, &lastSequence, &lastStage, send); err != nil {
 		return
 	}
+
+	var (
+		lastPollAt    time.Time
+		debounceTimer *time.Timer
+		debounceCh    <-chan time.Time
+	)
+	stopDebounce := func() {
+		if debounceTimer != nil {
+			debounceTimer.Stop()
+			debounceTimer = nil
+			debounceCh = nil
+		}
+	}
+	defer stopDebounce()
+
+	runPoll := func() bool {
+		stopDebounce()
+		if err := api.streamPoll(ctx, identity.WorkspaceID, cardID, &lastSequence, &lastStage, send); err != nil {
+			return false
+		}
+		lastPollAt = time.Now()
+		return true
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -115,12 +140,25 @@ func (api *API) streamCard(w http.ResponseWriter, r *http.Request) {
 				wsWake = nil
 				continue
 			}
-			// 工作区有持久变更时立即对账本卡片的新事件与 Attempt 状态，避免 30s 兜底延迟。
-			if err := api.streamPoll(ctx, identity.WorkspaceID, cardID, &lastSequence, &lastStage, send); err != nil {
+			// 首沿立即对账，200ms 内的连续工作区写入合并为一次尾沿对账，
+			// 避免工作区其他卡片高频落库时把所有已打开的单卡流打爆。
+			elapsed := time.Since(lastPollAt)
+			if lastPollAt.IsZero() || elapsed >= streamWakeCooldown {
+				if !runPoll() {
+					return
+				}
+				continue
+			}
+			if debounceTimer == nil {
+				debounceTimer = time.NewTimer(streamWakeCooldown - elapsed)
+				debounceCh = debounceTimer.C
+			}
+		case <-debounceCh:
+			if !runPoll() {
 				return
 			}
 		case <-tick.C:
-			if err := api.streamPoll(ctx, identity.WorkspaceID, cardID, &lastSequence, &lastStage, send); err != nil {
+			if !runPoll() {
 				return
 			}
 		case <-heartbeat.C:
@@ -133,8 +171,22 @@ func (api *API) streamCard(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) streamPoll(ctx context.Context, workspaceID, cardID uuid.UUID, lastSeq *int64, lastStage *string, send func(realtime.Event, int64) bool) error {
-	var latest int64
-	if err := api.pool.QueryRow(ctx, `SELECT COALESCE(MAX(sequence),0) FROM events WHERE workspace_id=$1 AND card_id=$2`, workspaceID, cardID).Scan(&latest); err != nil {
+	// 单次往返同时读取最新事件序号与最新 Attempt 状态，均命中复合索引（events_card_sequence_idx / turn_attempts_card_latest_idx）。
+	var (
+		latest        int64
+		attemptID     sqldb.Text
+		attemptStatus sqldb.Text
+		stage         sqldb.Text
+	)
+	err := api.pool.QueryRow(ctx, `
+SELECT
+  COALESCE((SELECT e.sequence FROM events e WHERE e.workspace_id = $1 AND e.card_id = $2 ORDER BY e.sequence DESC LIMIT 1), 0),
+  (SELECT a.id::text FROM turn_attempts a WHERE a.workspace_id = $3 AND a.card_id = $4 ORDER BY a.created_at DESC, a.attempt_number DESC, a.id DESC LIMIT 1),
+  (SELECT a.status FROM turn_attempts a WHERE a.workspace_id = $5 AND a.card_id = $6 ORDER BY a.created_at DESC, a.attempt_number DESC, a.id DESC LIMIT 1),
+  (SELECT a.current_stage FROM turn_attempts a WHERE a.workspace_id = $7 AND a.card_id = $8 ORDER BY a.created_at DESC, a.attempt_number DESC, a.id DESC LIMIT 1)`,
+		workspaceID, cardID, workspaceID, cardID, workspaceID, cardID, workspaceID, cardID,
+	).Scan(&latest, &attemptID, &attemptStatus, &stage)
+	if err != nil {
 		return err
 	}
 	if latest > *lastSeq {
@@ -143,38 +195,31 @@ func (api *API) streamPoll(ctx context.Context, workspaceID, cardID uuid.UUID, l
 			return context.Canceled
 		}
 	}
-	var attemptID, attemptStatus, stage string
-	err := api.pool.QueryRow(ctx, `
- SELECT id::text,status,current_stage
- FROM turn_attempts WHERE workspace_id=$1 AND card_id=$2
- ORDER BY created_at DESC LIMIT 1
- `, workspaceID, cardID).Scan(&attemptID, &attemptStatus, &stage)
-	if errors.Is(err, sqldb.ErrNoRows) {
+	if !attemptID.Valid {
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	key := attemptID + ":" + attemptStatus + ":" + stage
+	statusStr := attemptStatus.String
+	stageStr := stage.String
+	key := attemptID.String + ":" + statusStr + ":" + stageStr
 	if key == *lastStage {
 		return nil
 	}
 	*lastStage = key
 	// 跨实例 Run 状态变化也须能让客户端收口；实时 token 本身由执行实例发送。
 	eventType := "attempt.stage"
-	switch attemptStatus {
+	switch statusStr {
 	case "completed", "superseded", "cancelled", "expired":
 		eventType = "attempt.finished"
 	case "failed":
 		eventType = "attempt.failed"
 	case "queued":
-		stage = "排队中"
+		stageStr = "排队中"
 	case "running":
-		if stage == "" {
-			stage = "正在执行"
+		if stageStr == "" {
+			stageStr = "正在执行"
 		}
 	}
-	if !send(realtime.Event{Type: eventType, AttemptID: attemptID, Stage: stage}, 0) {
+	if !send(realtime.Event{Type: eventType, AttemptID: attemptID.String, Stage: stageStr}, 0) {
 		return context.Canceled
 	}
 	return nil
