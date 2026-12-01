@@ -2165,16 +2165,26 @@ class CycleDockSmoke(unittest.TestCase):
 
             dots = inspect_dots(page)
             self.assertEqual(len(dots), 3)
-            tops = [d["top"] for d in dots]
+            self.assertEqual([d["delay"] for d in dots], ["-0.32s", "-0.16s", "0s"])
             for d in dots:
-                self.assertEqual(d["iterationCount"], "1")
-                self.assertAlmostEqual(float(d["duration"].rstrip("s")), 1e-5, places=7)
-                self.assertEqual(d["running"], 0)
+                self.assertEqual(d["iterationCount"], "infinite")
+                self.assertEqual(d["duration"], "1s")
+                self.assertGreaterEqual(d["running"], 1)
                 self.assertEqual(d["opacity"], "1")
-                self.assertEqual(d["transform"], "none")
                 self.assertGreater(d["width"], 0)
                 self.assertGreater(d["height"], 0)
-            self.assertLessEqual(max(tops) - min(tops), 0.5)
+            # 跨帧检查：三个等待点在 reduce 模式下仍保持错峰跳动（既不完全静止也不三点同步抖动）
+            staggered_observed = False
+            for _ in range(5):
+                tops = [d["top"] for d in inspect_dots(page)]
+                if max(tops) - min(tops) > 0.05:
+                    staggered_observed = True
+                    break
+                page.wait_for_timeout(50)
+            self.assertTrue(
+                staggered_observed,
+                "Expected loading dots to keep staggered bounce under reduced motion",
+            )
 
             indicators = inspect_running_indicators(page)
             self.assertGreater(len(indicators["pings"]), 0)
@@ -2216,9 +2226,7 @@ class CycleDockSmoke(unittest.TestCase):
             page.get_by_role("menu").get_by_role("menuitem", name="编辑信息").click()
             dialog = page.get_by_role("dialog", name="编辑讨论信息")
             dialog.wait_for()
-            page.wait_for_timeout(50)
-            dialog_opacity = dialog.evaluate("el => getComputedStyle(el).opacity")
-            self.assertEqual(dialog_opacity, "1")
+            expect(dialog).to_have_css("opacity", "1")
             page.keyboard.press("Escape")
             dialog.wait_for(state="hidden")
             self.assertEqual(errors, [], "Browser JS errors in reduced_motion=reduce")
