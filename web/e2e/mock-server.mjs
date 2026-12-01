@@ -544,6 +544,8 @@ const failFirstComment = new Set();
 let failNextDiscussionCreate = false;
 let settings = {
   configured: true,
+  builtin_agent_enabled: true,
+  builtin_agent_runtime_enabled: true,
   api_credentials: [
     {
       id: "00000000-0000-4000-8000-000000000201",
@@ -1226,7 +1228,23 @@ http
           if (rest?.includes("/retry"))
             return data(res, { attempt_id: "attempt-retry-demo" });
         }
-        if (route === "/agent/status") return data(res, { model_configured: settings.routes.some((route) => route.enabled) });
+        if (route === "/agent/status") {
+          const runtimeEnabled = settings.builtin_agent_runtime_enabled !== false;
+          const workspaceEnabled = settings.builtin_agent_enabled !== false;
+          return data(res, {
+            model_configured: settings.routes.some((route) => route.enabled),
+            builtin_agent_enabled: workspaceEnabled && runtimeEnabled,
+            builtin_agent_runtime_enabled: runtimeEnabled,
+          });
+        }
+        if (route === "/agent/builtin-agent" && req.method === "PUT") {
+          const input = await body(req);
+          settings = {
+            ...settings,
+            builtin_agent_enabled: Boolean(input.enabled),
+          };
+          return data(res, settings);
+        }
         if (route === "/agent/api-credentials") {
           if (req.method === "GET")
             return data(res, settings.api_credentials || []);

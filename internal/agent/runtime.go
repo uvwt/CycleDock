@@ -136,7 +136,13 @@ func isRetryableModelRequestError(ctx context.Context, err error) bool {
 		errors.As(err, &networkErr)
 }
 
+// ErrBuiltInAgentDisabled 表示工作区已关闭内置 Cycle Agent，不再由内置 Runner 执行。
+var ErrBuiltInAgentDisabled = errors.New("built-in Cycle Agent is disabled for this workspace")
+
 func runnableAgentSettings(settings store.AgentSettings) bool {
+	if !settings.BuiltinAgentEnabled {
+		return false
+	}
 	for _, route := range settings.Routes {
 		if route.Enabled {
 			return true

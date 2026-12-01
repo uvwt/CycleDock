@@ -1011,6 +1011,18 @@ func (s *Store) ExpireAndRecoverBuiltInAttempts(
 	now time.Time,
 	limit int,
 ) (AttemptLeaseRecoveryResult, error) {
+	return s.ExpireAndRecoverAttempts(ctx, workspaceID, now, limit, true)
+}
+
+// ExpireAndRecoverAttempts 回收已过期的运行中 Attempt 租约（同时覆盖内置与外部 MCP 客户端）。
+// allowBuiltInRecovery=false 时仅标记过期、不再为内置 Cycle Agent 排队恢复 Attempt（用于部署级全局关闭内置 Agent）。
+func (s *Store) ExpireAndRecoverAttempts(
+	ctx context.Context,
+	workspaceID uuid.UUID,
+	now time.Time,
+	limit int,
+	allowBuiltInRecovery bool,
+) (AttemptLeaseRecoveryResult, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 100
 	}
@@ -1052,7 +1064,7 @@ func (s *Store) ExpireAndRecoverBuiltInAttempts(
 	var notifiedAny bool
 	for _, item := range candidates {
 		expired, recovered, notified, err := s.expireAndRecoverBuiltInAttempt(
-			ctx, workspaceID, item.cardID, item.attemptID, now,
+			ctx, workspaceID, item.cardID, item.attemptID, now, allowBuiltInRecovery,
 		)
 		if err != nil {
 			return result, err
@@ -1077,6 +1089,7 @@ func (s *Store) expireAndRecoverBuiltInAttempt(
 	ctx context.Context,
 	workspaceID, cardID, attemptID uuid.UUID,
 	now time.Time,
+	allowBuiltInRecovery bool,
 ) (expired bool, recovered bool, notified bool, err error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -1094,7 +1107,7 @@ func (s *Store) expireAndRecoverBuiltInAttempt(
 	var attempt TurnAttempt
 	var invocationID sqldb.Text
 	var sourceKind, cardKind string
-	var routeEnabled bool
+	var builtInRunnable bool
 	var discussionState, todoState, ongoingState sqldb.Text
 	err = tx.QueryRow(ctx, `
 		SELECT
@@ -1104,8 +1117,11 @@ func (s *Store) expireAndRecoverBuiltInAttempt(
 			src.kind,
 			EXISTS (
 				SELECT 1
-				FROM workspace_model_routes route
-				WHERE route.workspace_id=a.workspace_id AND route.enabled
+				FROM workspace_agent_settings cfg
+				JOIN workspace_model_routes route
+				  ON route.workspace_id=cfg.workspace_id AND route.enabled
+				WHERE cfg.workspace_id=a.workspace_id
+				  AND cfg.builtin_agent_enabled
 			),
 			c.kind, c.discussion_state, c.todo_state, c.ongoing_state
 		FROM turn_attempts a
@@ -1120,7 +1136,7 @@ func (s *Store) expireAndRecoverBuiltInAttempt(
 		&attempt.AttemptNumber, &attempt.Reason, &attempt.RetryOfAttemptID,
 		&attempt.RunnerSourceID, &invocationID, &attempt.Status,
 		&attempt.StartedAt, &attempt.LeaseExpiresAt, &attempt.FinishedAt,
-		&sourceKind, &routeEnabled,
+		&sourceKind, &builtInRunnable,
 		&cardKind, &discussionState, &todoState, &ongoingState,
 	)
 	if errors.Is(err, sqldb.ErrNoRows) {
@@ -1177,9 +1193,10 @@ func (s *Store) expireAndRecoverBuiltInAttempt(
 	}
 
 	executable := cardExecutableForAttempt(cardKind, discussionState, todoState, ongoingState)
-	canRecover := !decision.CircuitOpen &&
+	canRecover := allowBuiltInRecovery &&
+		!decision.CircuitOpen &&
 		sourceKind == string(domain.SourceKindCycleAgent) &&
-		routeEnabled &&
+		builtInRunnable &&
 		executable
 
 	// 自动恢复属于瞬时自愈，不向来源讨论发失败回调，避免主控重复插队消息；
@@ -1256,8 +1273,11 @@ func (s *Store) InterruptAttemptForShutdown(
 			src.kind,
 			EXISTS (
 				SELECT 1
-				FROM workspace_model_routes route
-				WHERE route.workspace_id=a.workspace_id AND route.enabled
+				FROM workspace_agent_settings cfg
+				JOIN workspace_model_routes route
+				  ON route.workspace_id=cfg.workspace_id AND route.enabled
+				WHERE cfg.workspace_id=a.workspace_id
+				  AND cfg.builtin_agent_enabled
 			),
 			c.kind, c.discussion_state, c.todo_state, c.ongoing_state
 		FROM turn_attempts a

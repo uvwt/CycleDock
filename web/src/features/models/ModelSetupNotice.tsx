@@ -9,7 +9,9 @@ export function ModelSetupNotice() {
   const status = useAgentStatus();
   const me = useQuery({ queryKey: keys.me, queryFn: api.me });
   const { t } = useTranslation();
-  if (status.data?.model_configured) return null;
+  const builtInDisabled = status.data?.builtin_agent_enabled === false;
+  const runtimeDisabled = status.data?.builtin_agent_runtime_enabled === false;
+  if (!builtInDisabled && status.data?.model_configured) return null;
 
   return (
     <div
@@ -29,6 +31,26 @@ export function ModelSetupNotice() {
         </>
       ) : status.isPending ? (
         t("正在检查模型配置…")
+      ) : builtInDisabled ? (
+        <>
+          <p>
+            {runtimeDisabled
+              ? t(
+                  "当前部署已关闭内置 Cycle Agent，新消息将保留在待处理队列，等待外部 MCP 客户端认领。",
+                )
+              : t(
+                  "内置 Cycle Agent 已关闭，新消息将保留在待处理队列，等待外部 MCP 客户端认领。",
+                )}
+          </p>
+          {!runtimeDisabled && me.data?.role === "owner" && (
+            <Link
+              to="/settings/models"
+              className="mt-1 inline-block text-primary underline"
+            >
+              {t("管理内置 Agent 开关")}
+            </Link>
+          )}
+        </>
       ) : (
         <>
           <p>

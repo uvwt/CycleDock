@@ -1104,6 +1104,52 @@ class CycleDockSmoke(unittest.TestCase):
         dialog.get_by_role("button", name="完成", exact=True).click()
         dialog.wait_for(state="hidden")
 
+    def test_builtin_agent_toggle_updates_settings_and_composer(self):
+        reset = self.page.request.put(
+            BASE + "/api/v1/agent/builtin-agent", data={"enabled": True}
+        )
+        self.assertTrue(reset.ok, "reset builtin agent enabled")
+        try:
+            self.page.goto(BASE + "/settings/models")
+            self.page.get_by_role("heading", name="内置 Cycle Agent").wait_for()
+            toggle = self.page.get_by_role("switch", name="启动内置 Cycle Agent")
+            self.assertEqual(toggle.get_attribute("aria-checked"), "true")
+
+            with self.page.expect_request(
+                lambda request: request.url.endswith("/api/v1/agent/builtin-agent")
+                and request.method == "PUT"
+            ) as off_req:
+                toggle.click()
+            self.assertEqual(off_req.value.post_data_json, {"enabled": False})
+            self.page.get_by_text("已关闭", exact=True).wait_for()
+            self.assertEqual(toggle.get_attribute("aria-checked"), "false")
+
+            # 关闭内置 Cycle Agent 后，对话页展示非阻塞提示且仍可正常输入发送。
+            self.page.goto(BASE + "/chat/demo-project/discussion-1")
+            self.page.get_by_text(
+                "内置 Cycle Agent 已关闭，新消息将保留在待处理队列，等待外部 MCP 客户端认领。"
+            ).wait_for()
+            composer = self.page.locator("textarea").first
+            composer.fill("外部客户端待认领测试")
+            send_btn = self.page.get_by_role("button", name="发送")
+            self.assertFalse(send_btn.is_disabled())
+
+            # 重新开启开关并确认恢复。
+            self.page.goto(BASE + "/settings/models")
+            toggle = self.page.get_by_role("switch", name="启动内置 Cycle Agent")
+            with self.page.expect_request(
+                lambda request: request.url.endswith("/api/v1/agent/builtin-agent")
+                and request.method == "PUT"
+            ) as on_req:
+                toggle.click()
+            self.assertEqual(on_req.value.post_data_json, {"enabled": True})
+            self.page.get_by_text("已开启", exact=True).wait_for()
+            self.assertEqual(toggle.get_attribute("aria-checked"), "true")
+        finally:
+            self.page.request.put(
+                BASE + "/api/v1/agent/builtin-agent", data={"enabled": True}
+            )
+
     def test_settings_and_persistent_language_theme(self):
         self.page.goto(BASE + "/settings/general")
         self.page.get_by_role("combobox", name="界面语言").select_option("en")

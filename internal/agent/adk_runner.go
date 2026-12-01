@@ -49,6 +49,9 @@ func (r *Runner) RunAttempt(ctx context.Context, claim store.AttemptClaim) (runE
 	if err != nil {
 		return fmt.Errorf("load agent settings: %w", err)
 	}
+	if !settings.BuiltinAgentEnabled {
+		return ErrBuiltInAgentDisabled
+	}
 	if settings.SourceID != claim.Attempt.RunnerSourceID || !runnableAgentSettings(settings) {
 		return errors.New("built-in agent model configuration changed")
 	}

@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { ModelSetupNotice } from "../models/ModelSetupNotice";
-import { useAgentStatus } from "../models/useAgentStatus";
+import { canSendWithAgentStatus, useAgentStatus } from "../models/useAgentStatus";
 import { ChatInput, ChatReplyBar } from "../../shared/ui/chat";
 import { ArrowUp, LoaderCircle, Paperclip, Quote, Square } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -66,7 +66,7 @@ export function ConversationComposer({
 }) {
   const { t } = useTranslation();
   const agentStatus = useAgentStatus();
-  const modelConfigured = agentStatus.data?.model_configured === true;
+  const canSend = canSendWithAgentStatus(agentStatus.data);
   const placeholder = blocked ? t("讨论已归档") : t("发送消息，继续推进任务…");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -82,7 +82,7 @@ export function ConversationComposer({
     uploadingImages ||
     !hasContent ||
     blocked ||
-    !modelConfigured;
+    !canSend;
   const showStop = hasCurrent && !hasContent && !uploadingImages;
   const actionLabel = showStop ? t("中止") : t("发送");
   const canAttach =

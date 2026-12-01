@@ -210,13 +210,13 @@ func TestAgentStatusReportsConfigurationWithoutExposingSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	api := &API{store: dataStore}
-	check := func(workspaceID uuid.UUID, want bool) {
+	check := func(apiInst *API, workspaceID uuid.UUID, wantConfigured, wantBuiltIn, wantRuntime bool) {
 		t.Helper()
 		// 普通成员也能查询本工作区状态，但不应取得路由、指令和密钥。
 		request := httptest.NewRequest(http.MethodGet, "/api/v1/agent/status", nil)
 		request = request.WithContext(context.WithValue(ctx, identityContextKey{}, auth.Identity{WorkspaceID: workspaceID, Role: "member"}))
 		response := httptest.NewRecorder()
-		api.getAgentStatus(response, request)
+		apiInst.getAgentStatus(response, request)
 		var body map[string]bool
 		if response.Code != http.StatusOK {
 			t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
@@ -224,12 +224,14 @@ func TestAgentStatusReportsConfigurationWithoutExposingSettings(t *testing.T) {
 		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 			t.Fatal(err)
 		}
-		configured, exists := body["model_configured"]
-		if !exists || len(body) != 1 || configured != want {
-			t.Fatalf("status response=%v want configured=%v", body, want)
+		if len(body) != 3 ||
+			body["model_configured"] != wantConfigured ||
+			body["builtin_agent_enabled"] != wantBuiltIn ||
+			body["builtin_agent_runtime_enabled"] != wantRuntime {
+			t.Fatalf("status response=%v want configured=%v builtin=%v runtime=%v", body, wantConfigured, wantBuiltIn, wantRuntime)
 		}
 	}
-	check(workspace.ID, false)
+	check(api, workspace.ID, false, true, true)
 	for _, enabled := range []bool{false, true, false} {
 		_, err := dataStore.SaveAgentSettings(ctx, workspace.ID, store.AgentSettingsInput{
 			Routes:             []store.ModelRouteInput{{Enabled: enabled, ProviderType: "openai_compatible", ProviderBaseURL: "https://example.com/v1", Model: "test-model"}},
@@ -238,13 +240,22 @@ func TestAgentStatusReportsConfigurationWithoutExposingSettings(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		check(workspace.ID, enabled)
-		check(foreign.ID, false)
+		check(api, workspace.ID, enabled, true, true)
+		check(api, foreign.ID, false, true, true)
 	}
+	if _, err := dataStore.SetBuiltInAgentEnabled(ctx, workspace.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	check(api, workspace.ID, false, false, true)
+	check(api, foreign.ID, false, true, true)
+
+	disabledRuntimeAPI := &API{store: dataStore, disableBuiltInAgent: true}
+	check(disabledRuntimeAPI, foreign.ID, false, false, false)
+
 	if _, err := dataStore.SaveAgentSettings(ctx, workspace.ID, store.AgentSettingsInput{}); err != nil {
 		t.Fatal(err)
 	}
-	check(workspace.ID, false)
+	check(api, workspace.ID, false, false, true)
 }
 
 func TestAgentSettingsModelLimitsResolutionAndOverride(t *testing.T) {
@@ -620,5 +631,111 @@ func TestCustomAPICredentialLifecycleAndMultiRouteKeySharing(t *testing.T) {
 	decodeRecorder(t, afterDelete, &afterDeleteBody)
 	if len(afterDeleteBody.Routes) != 0 || len(afterDeleteBody.APICredentials) != 1 || afterDeleteBody.APICredentials[0].ID != credB.ID {
 		t.Fatalf("unexpected state after deleting credential A: %+v", afterDeleteBody)
+	}
+}
+
+func TestBuiltInAgentToggleHTTPAndRetryGuard(t *testing.T) {
+	handler, _, _ := newHTTPIntegration(t)
+	login := doJSON(t, handler, http.MethodPost, "/api/v1/auth/login", map[string]any{
+		"password": httpIntegrationPassword,
+	}, nil, nil)
+	if login.Code != http.StatusOK {
+		t.Fatalf("login status=%d body=%s", login.Code, login.Body.String())
+	}
+	cookie := responseCookie(t, login, sessionCookieName)
+
+	// 1. 缺少 enabled 字段返回 400。
+	missingField := doJSON(t, handler, http.MethodPut, "/api/v1/agent/builtin-agent", map[string]any{}, cookie, nil)
+	if missingField.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for missing enabled, got %d %s", missingField.Code, missingField.Body.String())
+	}
+
+	// 2. 先保存模型路由与全局指令，再单独关闭内置 Cycle Agent，不应破坏路由或指令。
+	routeID := uuid.NewString()
+	save := doJSON(t, handler, http.MethodPut, "/api/v1/agent/settings", map[string]any{
+		"routes": []map[string]any{{
+			"id": routeID, "enabled": true, "provider_type": "openai_compatible",
+			"provider_base_url": "http://127.0.0.1:18090/v1", "model": "test-model",
+		}},
+		"system_instructions": "Keep it concise.",
+	}, cookie, nil)
+	if save.Code != http.StatusOK {
+		t.Fatalf("save settings status=%d body=%s", save.Code, save.Body.String())
+	}
+	var savedResp agentSettingsResponse
+	decodeRecorder(t, save, &savedResp)
+	if !savedResp.BuiltInAgentEnabled || !savedResp.BuiltInAgentRuntimeEnabled {
+		t.Fatalf("expected built-in agent enabled by default, got %+v", savedResp)
+	}
+
+	turnOff := doJSON(t, handler, http.MethodPut, "/api/v1/agent/builtin-agent", map[string]any{
+		"enabled": false,
+	}, cookie, nil)
+	if turnOff.Code != http.StatusOK {
+		t.Fatalf("disable builtin agent status=%d body=%s", turnOff.Code, turnOff.Body.String())
+	}
+	var offResp agentSettingsResponse
+	decodeRecorder(t, turnOff, &offResp)
+	if offResp.BuiltInAgentEnabled || !offResp.BuiltInAgentRuntimeEnabled || len(offResp.Routes) != 1 || offResp.SystemInstructions != "Keep it concise." {
+		t.Fatalf("unexpected disable response: %+v", offResp)
+	}
+
+	// 3. 保存模型路由（未携带 builtin_agent_enabled）必须保持关闭状态。
+	resave := doJSON(t, handler, http.MethodPut, "/api/v1/agent/settings", map[string]any{
+		"routes": []map[string]any{{
+			"id": routeID, "enabled": true, "provider_type": "openai_compatible",
+			"provider_base_url": "http://127.0.0.1:18090/v1", "model": "test-model",
+		}},
+		"system_instructions": "Updated instructions.",
+	}, cookie, nil)
+	if resave.Code != http.StatusOK {
+		t.Fatalf("resave settings status=%d body=%s", resave.Code, resave.Body.String())
+	}
+	var resaveResp agentSettingsResponse
+	decodeRecorder(t, resave, &resaveResp)
+	if resaveResp.BuiltInAgentEnabled {
+		t.Fatalf("resaving model settings unexpectedly re-enabled built-in agent")
+	}
+
+	// 4. 非 owner 无权调用 PUT /api/v1/agent/builtin-agent。
+	memberReq := httptest.NewRequest(http.MethodPut, "/api/v1/agent/builtin-agent", strings.NewReader(`{"enabled":true}`))
+	memberReq = memberReq.WithContext(context.WithValue(memberReq.Context(), identityContextKey{}, auth.Identity{Role: "member"}))
+	memberRec := httptest.NewRecorder()
+	(&API{}).setBuiltInAgentEnabled(memberRec, memberReq)
+	if memberRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for member, got %d %s", memberRec.Code, memberRec.Body.String())
+	}
+
+	// 5. 关闭状态下禁止通过 retry 接口创建指向内置 Cycle Agent 的孤儿 queued Attempt。
+	projectResp := doJSON(t, handler, http.MethodPost, "/api/v1/projects", map[string]any{"name": "Toggle Guard"}, cookie, nil)
+	if projectResp.Code != http.StatusCreated {
+		t.Fatalf("create project status=%d body=%s", projectResp.Code, projectResp.Body.String())
+	}
+	var project struct{ ID string `json:"id"` }
+	decodeRecorder(t, projectResp, &project)
+	cardResp := doJSON(t, handler, http.MethodPost, "/api/v1/projects/"+project.ID+"/todos", map[string]any{
+		"title": "Retry guard card",
+	}, cookie, nil)
+	if cardResp.Code != http.StatusCreated {
+		t.Fatalf("create card status=%d body=%s", cardResp.Code, cardResp.Body.String())
+	}
+	var card struct{ ID string `json:"id"` }
+	decodeRecorder(t, cardResp, &card)
+	retryResp := doJSON(t, handler, http.MethodPost, "/api/v1/cards/"+card.ID+"/attempts/"+uuid.NewString()+"/retry", map[string]any{}, cookie, nil)
+	if retryResp.Code != http.StatusConflict || !strings.Contains(retryResp.Body.String(), "builtin_agent_disabled") {
+		t.Fatalf("expected 409 builtin_agent_disabled on retry when disabled, got %d %s", retryResp.Code, retryResp.Body.String())
+	}
+
+	// 6. 重新开启内置 Cycle Agent。
+	turnOn := doJSON(t, handler, http.MethodPut, "/api/v1/agent/builtin-agent", map[string]any{
+		"enabled": true,
+	}, cookie, nil)
+	if turnOn.Code != http.StatusOK {
+		t.Fatalf("enable builtin agent status=%d body=%s", turnOn.Code, turnOn.Body.String())
+	}
+	var onResp agentSettingsResponse
+	decodeRecorder(t, turnOn, &onResp)
+	if !onResp.BuiltInAgentEnabled {
+		t.Fatalf("expected builtin_agent_enabled=true after re-enable")
 	}
 }

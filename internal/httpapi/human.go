@@ -113,6 +113,7 @@ func (api *API) mountHumanRoutes(r chi.Router) {
 	r.Get("/agent/status", api.getAgentStatus)
 	r.Get("/agent/settings", api.getAgentSettings)
 	r.Put("/agent/settings", api.saveAgentSettings)
+	r.Put("/agent/builtin-agent", api.setBuiltInAgentEnabled)
 	r.Get("/agent/tool-guard", api.getToolGuardSettings)
 	r.Put("/agent/tool-guard", api.saveToolGuardSettings)
 	r.Get("/agent/api-credentials", api.listAgentAPICredentials)
@@ -1793,6 +1794,10 @@ func (api *API) retryAttempt(w http.ResponseWriter, r *http.Request) {
 	settings, err := api.store.GetAgentSettings(r.Context(), identity.WorkspaceID)
 	if err != nil {
 		api.handleError(w, err)
+		return
+	}
+	if api.disableBuiltInAgent || !settings.BuiltinAgentEnabled {
+		writeError(w, http.StatusConflict, "builtin_agent_disabled", "Built-in Cycle Agent is disabled.")
 		return
 	}
 	result, err := api.store.RetryAttemptWithModelRoute(

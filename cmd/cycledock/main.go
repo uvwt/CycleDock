@@ -34,6 +34,11 @@ import (
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	builtInAgentEnabled, err := loadBuiltInAgentEnabledFromEnv()
+	if err != nil {
+		logger.Error("configure built-in Cycle Agent", "error", err)
+		os.Exit(1)
+	}
 	maxConcurrent, err := envPositiveInt("CYCLEDOCK_AGENT_MAX_CONCURRENT", agent.DefaultMaxConcurrent)
 	if err != nil {
 		logger.Error("configure agent concurrency", "error", err)
@@ -217,20 +222,21 @@ func main() {
 	channelDispatcher := channels.NewDispatcher(dataStore, channelManager, logger, publicURL)
 
 	apiServer := httpapi.New(pool, dataStore, authService, httpapi.Config{
-		SecureCookie:   secureCookie,
-		WebDir:         os.Getenv("WEB_DIR"),
-		PublicURL:      publicURL,
-		Logger:         logger,
-		OAuth:          oauthService,
-		NexusDock:      nexusDockService,
-		Attachments:    attachmentsService,
-		MCP:            mcpHandlers.MCP,
-		MCPMetadata:    mcpHandlers.ProtectedResourceMetadata,
-		ModelAuth:      modelAuthService,
-		ModelClient:    modelClient,
-		Live:           live,
-		Push:           pushSender,
-		ChannelManager: channelManager,
+		SecureCookie:        secureCookie,
+		WebDir:              os.Getenv("WEB_DIR"),
+		PublicURL:           publicURL,
+		Logger:              logger,
+		OAuth:               oauthService,
+		NexusDock:           nexusDockService,
+		Attachments:         attachmentsService,
+		MCP:                 mcpHandlers.MCP,
+		MCPMetadata:         mcpHandlers.ProtectedResourceMetadata,
+		ModelAuth:           modelAuthService,
+		ModelClient:         modelClient,
+		Live:                live,
+		Push:                pushSender,
+		ChannelManager:      channelManager,
+		DisableBuiltInAgent: !builtInAgentEnabled,
 	})
 
 	server := &http.Server{
@@ -249,6 +255,7 @@ func main() {
 	go channelDispatcher.Run(ctx, 0, live)
 	artifactService := agentartifact.NewPostgresService(pool)
 	dispatcher := agent.NewDispatcher(dataStore, modelClient, logger, agent.DispatcherConfig{
+		DisableBuiltInAgent:       !builtInAgentEnabled,
 		MaxConcurrent:             maxConcurrent,
 		MaxConcurrentPerWorkspace: maxPerWorkspace,
 		PublicBaseURL:             publicURL,
@@ -285,6 +292,7 @@ func main() {
 	}()
 
 	logger.Info("cycledock server starting", "addr", server.Addr, "db_dialect", pool.Dialect(),
+		"builtin_agent_enabled", builtInAgentEnabled,
 		"agent_max_concurrent", maxConcurrent, "agent_max_concurrent_per_workspace", maxPerWorkspace)
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		logger.Error("server failed", "error", err)
@@ -353,6 +361,16 @@ func envPositiveDuration(key string, fallback time.Duration) (time.Duration, err
 		return 0, fmt.Errorf("%s must be a positive duration", key)
 	}
 	return parsed, nil
+}
+
+func loadBuiltInAgentEnabledFromEnv() (bool, error) {
+	enabled := true
+	if parsed, ok, err := envBool("CYCLEDOCK_BUILTIN_AGENT_ENABLED"); err != nil {
+		return false, fmt.Errorf("invalid CYCLEDOCK_BUILTIN_AGENT_ENABLED: %w", err)
+	} else if ok {
+		enabled = parsed
+	}
+	return enabled, nil
 }
 
 func loadRetentionConfigFromEnv() (retention.Config, error) {

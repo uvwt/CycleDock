@@ -26,41 +26,43 @@ import (
 )
 
 type Config struct {
-	SecureCookie   bool
-	WebDir         string
-	PublicURL      string
-	Logger         *slog.Logger
-	OAuth          *oauth.Service
-	MCP            http.Handler
-	MCPMetadata    http.Handler
-	ModelAuth      *modelauth.Service
-	ModelClient    *modelclient.Client
-	NexusDock      *nexusdock.Service
-	Attachments    *attachments.Service
-	Live           *realtime.Hub
-	Push           pushSender
-	ChannelManager *channels.Manager
+	SecureCookie        bool
+	WebDir              string
+	PublicURL           string
+	Logger              *slog.Logger
+	OAuth               *oauth.Service
+	MCP                 http.Handler
+	MCPMetadata         http.Handler
+	ModelAuth           *modelauth.Service
+	ModelClient         *modelclient.Client
+	NexusDock           *nexusdock.Service
+	Attachments         *attachments.Service
+	Live                *realtime.Hub
+	Push                pushSender
+	ChannelManager      *channels.Manager
+	DisableBuiltInAgent bool
 }
 
 type API struct {
-	pool               *sqldb.DB
-	store              *store.Store
-	auth               *auth.Service
-	oauth              *oauth.Service
-	modelAuth          *modelauth.Service
-	model              *modelclient.Client
-	nexusDock          *nexusdock.Service
-	attachments        *attachments.Service
-	live               *realtime.Hub
-	push               pushSender
-	channelManager     *channels.Manager
-	updatesCache       *cardUpdatesCache
-	handler            http.Handler
-	fallbackWeixinAuth *channels.WeixinLoginStore
-	fallbackQRAuth     *channels.QRConnectStore
-	publicBaseURL      string
-	secureCookie       bool
-	logger             *slog.Logger
+	pool                *sqldb.DB
+	store               *store.Store
+	auth                *auth.Service
+	oauth               *oauth.Service
+	modelAuth           *modelauth.Service
+	model               *modelclient.Client
+	nexusDock           *nexusdock.Service
+	attachments         *attachments.Service
+	live                *realtime.Hub
+	push                pushSender
+	channelManager      *channels.Manager
+	updatesCache        *cardUpdatesCache
+	handler             http.Handler
+	fallbackWeixinAuth  *channels.WeixinLoginStore
+	fallbackQRAuth      *channels.QRConnectStore
+	publicBaseURL       string
+	secureCookie        bool
+	disableBuiltInAgent bool
+	logger              *slog.Logger
 }
 
 // New 构建 HTTP API 实例，使 SSE 卡片快照与后台 Web Push 投递共享同一工作区快照缓存与并发合并器。
@@ -79,8 +81,10 @@ func New(pool *sqldb.DB, dataStore *store.Store, authService *auth.Service, conf
 		attachments:    config.Attachments,
 		channelManager: config.ChannelManager,
 		updatesCache:   newCardUpdatesCache(),
-		publicBaseURL:  strings.TrimRight(strings.TrimSpace(config.PublicURL), "/"),
-		secureCookie:   config.SecureCookie, logger: logger, live: config.Live, push: config.Push,
+		publicBaseURL:       strings.TrimRight(strings.TrimSpace(config.PublicURL), "/"),
+		secureCookie:        config.SecureCookie,
+		disableBuiltInAgent: config.DisableBuiltInAgent,
+		logger:              logger, live: config.Live, push: config.Push,
 	}
 
 	router := chi.NewRouter()

@@ -312,8 +312,15 @@ export type ModelRoute = {
   limits_source?: ModelLimitsSource;
   limits_verified_at?: string;
 };
+export type AgentStatus = {
+  model_configured: boolean;
+  builtin_agent_enabled?: boolean;
+  builtin_agent_runtime_enabled?: boolean;
+};
 export type AgentSettings = {
   configured: boolean;
+  builtin_agent_enabled?: boolean;
+  builtin_agent_runtime_enabled?: boolean;
   routes: ModelRoute[];
   api_credentials?: APICredential[];
   system_instructions: string;

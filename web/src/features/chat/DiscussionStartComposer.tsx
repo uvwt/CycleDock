@@ -1,5 +1,5 @@
 import { ModelSetupNotice } from "../models/ModelSetupNotice";
-import { useAgentStatus } from "../models/useAgentStatus";
+import { canSendWithAgentStatus, useAgentStatus } from "../models/useAgentStatus";
 import { useDeviceSelection } from "../devices/device-selection";
 import type { DeviceTarget } from "../../shared/api/types";
 import { safeRandomUUID } from "../../shared/lib/utils";
@@ -63,7 +63,7 @@ export function DiscussionStartComposer({ projectID }: { projectID: string }) {
   const [draftRouteId, setDraftRouteId] = useState<string | null>(null);
   const { t } = useTranslation();
   const agentStatus = useAgentStatus();
-  const modelConfigured = agentStatus.data?.model_configured === true;
+  const canSend = canSendWithAgentStatus(agentStatus.data);
   const navigate = useNavigate();
   const initial = readDraft(projectID);
   const [content, setContent] = useState(initial.content);
@@ -107,7 +107,7 @@ export function DiscussionStartComposer({ projectID }: { projectID: string }) {
       (!value && attachmentIDs.length === 0) ||
       sending ||
       composerImages.uploading ||
-      !modelConfigured
+      !canSend
     )
       return;
     setSending(true);
@@ -148,7 +148,7 @@ export function DiscussionStartComposer({ projectID }: { projectID: string }) {
       !pending?.pendingCardID ||
       !pending.idempotencyKey ||
       sending ||
-      !modelConfigured
+      !canSend
     )
       return;
     setSending(true);
@@ -291,7 +291,7 @@ export function DiscussionStartComposer({ projectID }: { projectID: string }) {
             disabled={
               sending ||
               composerImages.uploading ||
-              !modelConfigured ||
+              !canSend ||
               (!pending && !content.trim() && !hasReadyImages)
             }
             className="grid size-9 shrink-0 place-items-center rounded-full bg-action text-action-foreground shadow-sm transition hover:bg-action-hover active:scale-95 disabled:cursor-not-allowed disabled:opacity-35"

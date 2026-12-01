@@ -198,3 +198,119 @@ func TestBuiltInDispatchResumesQueuedMessageAfterModelSetup(t *testing.T) {
 		t.Fatalf("queued message changed: %+v", claim.Turn)
 	}
 }
+
+func TestBuiltInAgentToggleControlsDispatchRecoveryAndExternalClaims(t *testing.T) {
+	s := requireIntegration(t)
+	f := newFixture(t, s, domain.CardKindTodo)
+	ctx := context.Background()
+
+	saved, err := s.SaveAgentSettings(ctx, f.WorkspaceID, testAgentSettings("https://example.com", "model", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !saved.BuiltinAgentEnabled {
+		t.Fatalf("expected builtin_agent_enabled default true, got false")
+	}
+
+	// 关闭内置 Cycle Agent，但保留已启用的模型路由。
+	disabled, err := s.SetBuiltInAgentEnabled(ctx, f.WorkspaceID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disabled.BuiltinAgentEnabled || len(disabled.Routes) != 1 || !disabled.Routes[0].Enabled {
+		t.Fatalf("unexpected settings after disabling built-in agent: %+v", disabled)
+	}
+
+	// 未显式传 BuiltinAgentEnabled 的 SaveAgentSettings 必须保留已关闭状态，不意外重新开启。
+	preserved, err := s.SaveAgentSettings(ctx, f.WorkspaceID, AgentSettingsInput{
+		SystemInstructions: "updated instructions",
+		Routes: []ModelRouteInput{{
+			ID:              disabled.Routes[0].ID,
+			Enabled:         true,
+			ProviderType:    "openai_compatible",
+			ProviderBaseURL: "https://example.com",
+			Model:           "model",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preserved.BuiltinAgentEnabled {
+		t.Fatalf("SaveAgentSettings without BuiltinAgentEnabled overwrote false to true")
+	}
+
+	// 关闭状态下产生新 Turn：内置调度器不得认领，外部 OAuth 客户端可以正常认领。
+	turn1, err := s.CreateHumanTurn(ctx, f.WorkspaceID, f.CardID, f.HumanID, "交给外部客户端处理", "toggle-off-turn-1", domain.DispatchModeEnqueue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimNextBuiltInAttempt(ctx, 2, time.Now().UTC(), time.Minute); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound when built-in agent disabled, got %v", err)
+	}
+	externalSource, err := s.CreateSource(ctx, f.WorkspaceID, domain.SourceKindOAuthClient, "Antigravity")
+	if err != nil {
+		t.Fatal(err)
+	}
+	extClaim, err := s.ClaimCardTurnAttempt(ctx, f.WorkspaceID, f.CardID, externalSource.ID, time.Now().UTC(), time.Minute)
+	if err != nil {
+		t.Fatalf("external client claim failed while built-in agent disabled: %v", err)
+	}
+	if extClaim.Turn.ID != turn1.Turn.ID {
+		t.Fatalf("external client claimed turn %s, want %s", extClaim.Turn.ID, turn1.Turn.ID)
+	}
+	if err := s.CompleteAttempt(ctx, f.WorkspaceID, f.CardID, extClaim.Attempt.ID, externalSource.ID, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+
+	// 再入队一条 Turn，重新开启内置 Cycle Agent 后即可被内置调度器认领。
+	turn2, err := s.CreateHumanTurn(ctx, f.WorkspaceID, f.CardID, f.HumanID, "重新交给内置 Agent", "toggle-on-turn-2", domain.DispatchModeEnqueue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimNextBuiltInAttempt(ctx, 2, time.Now().UTC(), time.Minute); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound before re-enable, got %v", err)
+	}
+	reEnabled, err := s.SetBuiltInAgentEnabled(ctx, f.WorkspaceID, true)
+	if err != nil || !reEnabled.BuiltinAgentEnabled {
+		t.Fatalf("re-enable built-in agent failed: settings=%+v err=%v", reEnabled, err)
+	}
+	started := time.Now().UTC()
+	builtInClaim, err := s.ClaimNextBuiltInAttempt(ctx, 2, started, time.Minute)
+	if err != nil {
+		t.Fatalf("built-in claim after re-enable failed: %v", err)
+	}
+	if builtInClaim.Turn.ID != turn2.Turn.ID {
+		t.Fatalf("claimed turn %s, want %s", builtInClaim.Turn.ID, turn2.Turn.ID)
+	}
+
+	// 运行期间如果工作区关闭了内置 Cycle Agent，租约过期回收应标记 expired 但不得排队新的内置 recovery Attempt。
+	if _, err := s.SetBuiltInAgentEnabled(ctx, f.WorkspaceID, false); err != nil {
+		t.Fatal(err)
+	}
+	expiredRes, err := s.ExpireAndRecoverBuiltInAttempts(ctx, f.WorkspaceID, started.Add(2*time.Minute), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if expiredRes.Expired != 1 || expiredRes.RecoveryAttempts != 0 {
+		t.Fatalf("expected expired=1 recovery=0 when disabled, got %+v", expiredRes)
+	}
+
+	// 即便工作区开关为开启，部署级 allowBuiltInRecovery=false 时同样只过期、不排队内置恢复。
+	if _, err := s.SetBuiltInAgentEnabled(ctx, f.WorkspaceID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateHumanTurn(ctx, f.WorkspaceID, f.CardID, f.HumanID, "runtime disable recovery check", "toggle-runtime-turn-3", domain.DispatchModeEnqueue); err != nil {
+		t.Fatal(err)
+	}
+	claim3, err := s.ClaimNextBuiltInAttempt(ctx, 2, started.Add(3*time.Minute), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeExpired, err := s.ExpireAndRecoverAttempts(ctx, f.WorkspaceID, started.Add(5*time.Minute), 10, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtimeExpired.Expired != 1 || runtimeExpired.RecoveryAttempts != 0 {
+		t.Fatalf("expected expired=1 recovery=0 when allowBuiltInRecovery=false, got %+v (attempt=%s)", runtimeExpired, claim3.Attempt.ID)
+	}
+}

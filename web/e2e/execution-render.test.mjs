@@ -1224,6 +1224,49 @@ test("缺少模型时保留草稿并提示设置，恢复配置后允许发送",
   }
 });
 
+test("关闭内置 Cycle Agent 后即使未配置模型也允许发送，并展示外部 MCP 接管提示", () => {
+  try {
+    queryClient.setQueryData(["me"], { role: "owner" });
+    queryClient.setQueryData(["agent-status"], {
+      model_configured: false,
+      builtin_agent_enabled: false,
+      builtin_agent_runtime_enabled: true,
+    });
+    const workspaceOffHtml = renderToStaticMarkup(createElement(ConversationComposer, {
+      comment: "交给 Antigravity 认领", setComment() {}, blocked: false,
+      hasCurrent: false, sendPending: false, streamConnected: true,
+      cancelPending: false, onSubmit() {}, onCancel() {},
+    }));
+    assert.match(workspaceOffHtml, /内置 Cycle Agent 已关闭/);
+    assert.match(workspaceOffHtml, /href="\/settings\/models"/);
+    assert.doesNotMatch(workspaceOffHtml, /尚未配置可用模型/);
+    const sendButton = (workspaceOffHtml.match(/<button\b[^>]*>/g) || []).find((button) => button.includes('aria-label="发送"'));
+    assert.doesNotMatch(sendButton, /disabled=/);
+
+    queryClient.setQueryData(["agent-status"], {
+      model_configured: false,
+      builtin_agent_enabled: false,
+      builtin_agent_runtime_enabled: false,
+    });
+    const runtimeOffHtml = renderToStaticMarkup(createElement(ConversationComposer, {
+      comment: "部署级关闭也允许发送", setComment() {}, blocked: false,
+      hasCurrent: false, sendPending: false, streamConnected: true,
+      cancelPending: false, onSubmit() {}, onCancel() {},
+    }));
+    assert.match(runtimeOffHtml, /当前部署已关闭内置 Cycle Agent/);
+    assert.doesNotMatch(runtimeOffHtml, /href="\/settings\/models"/);
+    const runtimeSendBtn = (runtimeOffHtml.match(/<button\b[^>]*>/g) || []).find((button) => button.includes('aria-label="发送"'));
+    assert.doesNotMatch(runtimeSendBtn, /disabled=/);
+  } finally {
+    queryClient.setQueryData(["agent-status"], {
+      model_configured: true,
+      builtin_agent_enabled: true,
+      builtin_agent_runtime_enabled: true,
+    });
+    queryClient.removeQueries({ queryKey: ["me"] });
+  }
+});
+
 test("设置页移除设备守卫入口，远程设备页按当前选中设备展示守卫状态与权限控制", () => {
   try {
     queryClient.setQueryData(["me"], {
