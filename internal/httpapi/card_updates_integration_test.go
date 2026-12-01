@@ -401,3 +401,151 @@ func TestWorkspaceCardStreamDeliversUpdates(t *testing.T) {
 		}
 	}
 }
+
+func TestCardListAndDetailExposeClaimMetadataAndSSEWake(t *testing.T) {
+	handler, _, dataStore := newHTTPIntegration(t)
+	login := doJSON(t, handler, http.MethodPost, "/api/v1/auth/login", map[string]string{"password": httpIntegrationPassword}, nil, nil)
+	cookie := responseCookie(t, login, sessionCookieName)
+	var me identityResponse
+	decodeRecorder(t, login, &me)
+
+	ctx := context.Background()
+	workspaceID := uuid.MustParse(me.Workspace.ID)
+	sourceID := uuid.MustParse(me.Source.ID)
+	project, err := dataStore.CreateProject(ctx, workspaceID, "Claim Indicator", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	card, err := dataStore.CreateTodoCard(ctx, workspaceID, project.ID, sourceID, "测试认领状态", "验证认领者与认领时间", uuid.NullUUID{}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dataStore.CreateHumanTurn(ctx, workspaceID, card.ID, sourceID, "开始处理", uuid.NewString(), domain.DispatchModeEnqueue); err != nil {
+		t.Fatal(err)
+	}
+	external, err := dataStore.CreateSource(ctx, workspaceID, domain.SourceKindOAuthClient, "Google Antigravity")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 启动工作区 SSE 流，验证外部 ClaimCardTurnAttempt 会立刻推送最新快照（无需等 45s 兜底轮询）。
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	sseCtx, cancelSSE := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelSSE()
+	req, err := http.NewRequestWithContext(sseCtx, http.MethodGet, server.URL+"/api/v1/cards/updates/stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(cookie)
+	sseResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sseResp.Body.Close()
+	reader := bufio.NewReader(sseResp.Body)
+	readCardSnapshot := func() cardUpdate {
+		t.Helper()
+		for {
+			line, readErr := reader.ReadString('\n')
+			if readErr != nil {
+				t.Fatalf("read SSE snapshot: %v", readErr)
+			}
+			if !strings.HasPrefix(line, "data: ") {
+				continue
+			}
+			var updates []cardUpdate
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &updates); err != nil {
+				t.Fatal(err)
+			}
+			for _, item := range updates {
+				if item.ID == card.ID.String() {
+					return item
+				}
+			}
+		}
+	}
+
+	beforeClaim := readCardSnapshot()
+	if beforeClaim.AttemptStatus != "" {
+		t.Fatalf("expected empty attempt status before claim, got %q", beforeClaim.AttemptStatus)
+	}
+
+	claimedAt := time.Date(2026, 12, 1, 14, 20, 30, 0, time.UTC)
+	claim, err := dataStore.ClaimCardTurnAttempt(ctx, workspaceID, card.ID, external.ID, claimedAt, 2*time.Minute)
+	if err != nil {
+		t.Fatalf("claim external attempt: %v", err)
+	}
+
+	afterClaim := readCardSnapshot()
+	if afterClaim.AttemptStatus != "running" || afterClaim.Revision == beforeClaim.Revision {
+		t.Fatalf("expected SSE update with running status after external claim, got %+v (before=%+v)", afterClaim, beforeClaim)
+	}
+
+	// 验证默认列表接口（active+done 分片）与 all=true 接口均返回认领时间与认领者。
+	for _, path := range []string{
+		"/api/v1/projects/" + project.ID.String() + "/cards",
+		"/api/v1/projects/" + project.ID.String() + "/cards?all=true",
+	} {
+		rec := doJSON(t, handler, http.MethodGet, path, nil, cookie, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", path, rec.Code, rec.Body.String())
+		}
+		var list []cardResponse
+		decodeRecorder(t, rec, &list)
+		var found *cardResponse
+		for i := range list {
+			if list[i].ID == card.ID.String() {
+				found = &list[i]
+				break
+			}
+		}
+		if found == nil {
+			t.Fatalf("card %s missing from %s", card.ID, path)
+		}
+		if found.CurrentAttemptStatus != "running" {
+			t.Fatalf("%s status=%q want running", path, found.CurrentAttemptStatus)
+		}
+		if found.CurrentAttemptStartedAt == nil || !found.CurrentAttemptStartedAt.UTC().Equal(claimedAt) {
+			t.Fatalf("%s started_at=%v want %v", path, found.CurrentAttemptStartedAt, claimedAt)
+		}
+		if found.CurrentAttemptRunnerName != "Google Antigravity" || found.CurrentAttemptRunnerKind != "oauth_client" {
+			t.Fatalf("%s runner=%q (%q) want Google Antigravity (oauth_client)", path, found.CurrentAttemptRunnerName, found.CurrentAttemptRunnerKind)
+		}
+	}
+
+	// 验证单卡详情接口同时在 card 与 current_attempt 中暴露认领元数据。
+	detailRec := doJSON(t, handler, http.MethodGet, "/api/v1/cards/"+card.ID.String(), nil, cookie, nil)
+	if detailRec.Code != http.StatusOK {
+		t.Fatalf("GET card detail: %d %s", detailRec.Code, detailRec.Body.String())
+	}
+	var detail cardDetailResponse
+	decodeRecorder(t, detailRec, &detail)
+	if detail.Card.CurrentAttemptStartedAt == nil || !detail.Card.CurrentAttemptStartedAt.UTC().Equal(claimedAt) {
+		t.Fatalf("detail.card.current_attempt_started_at=%v want %v", detail.Card.CurrentAttemptStartedAt, claimedAt)
+	}
+	if detail.Card.CurrentAttemptRunnerName != "Google Antigravity" || detail.Card.CurrentAttemptRunnerKind != "oauth_client" {
+		t.Fatalf("detail.card runner=%q (%q)", detail.Card.CurrentAttemptRunnerName, detail.Card.CurrentAttemptRunnerKind)
+	}
+	if detail.CurrentAttempt == nil || detail.CurrentAttempt.RunnerName != "Google Antigravity" || detail.CurrentAttempt.RunnerKind != "oauth_client" {
+		t.Fatalf("detail.current_attempt=%+v", detail.CurrentAttempt)
+	}
+
+	// 完成后列表与详情的当前认领态自动清空。
+	if err := dataStore.CompleteAttempt(ctx, workspaceID, card.ID, claim.Attempt.ID, external.ID, claimedAt.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	afterFinishRec := doJSON(t, handler, http.MethodGet, "/api/v1/projects/"+project.ID.String()+"/cards", nil, cookie, nil)
+	if afterFinishRec.Code != http.StatusOK {
+		t.Fatalf("GET cards after finish: %d", afterFinishRec.Code)
+	}
+	var listAfter []cardResponse
+	decodeRecorder(t, afterFinishRec, &listAfter)
+	for _, item := range listAfter {
+		if item.ID == card.ID.String() {
+			if item.CurrentAttemptStatus != "" || item.CurrentAttemptStartedAt != nil || item.CurrentAttemptRunnerName != "" {
+				t.Fatalf("expected cleared claim fields after completion, got %+v", item)
+			}
+		}
+	}
+}

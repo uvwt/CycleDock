@@ -14,6 +14,7 @@ import (
 
 	"github.com/uvwt/CycleDock/internal/domain"
 	"github.com/uvwt/CycleDock/internal/realtime"
+	"github.com/uvwt/CycleDock/internal/sqldb"
 	"github.com/uvwt/CycleDock/internal/store"
 	"github.com/uvwt/CycleDock/internal/store/db"
 )
@@ -159,27 +160,30 @@ type projectResponse struct {
 }
 
 type cardResponse struct {
-	ID                      string     `json:"id"`
-	ProjectID               string     `json:"project_id"`
-	Kind                    string     `json:"kind"`
-	Title                   string     `json:"title"`
-	Description             string     `json:"description"`
-	DiscussionState         string     `json:"discussion_state,omitempty"`
-	TodoState               string     `json:"todo_state,omitempty"`
-	OngoingState            string     `json:"ongoing_state,omitempty"`
-	SourceDiscussionID      string     `json:"source_discussion_id,omitempty"`
-	Health                  string     `json:"health,omitempty"`
-	CurrentAttemptStatus    string     `json:"current_attempt_status,omitempty"`
-	LatestAttemptStatus     string     `json:"latest_attempt_status,omitempty"`
-	LatestMessageSequence   *int64     `json:"latest_message_sequence,omitempty"`
-	LastReadMessageSequence *int64     `json:"last_read_message_sequence,omitempty"`
-	MarkedUnread            *bool      `json:"marked_unread,omitempty"`
-	Unread                  *bool      `json:"unread,omitempty"`
-	PreferredModelRouteID   *string    `json:"preferred_model_route_id,omitempty"`
-	PinnedAt                *time.Time `json:"pinned_at,omitempty"`
-	NotificationsMuted      bool       `json:"notifications_muted"`
-	CreatedAt               time.Time  `json:"created_at"`
-	UpdatedAt               time.Time  `json:"updated_at"`
+	ID                       string     `json:"id"`
+	ProjectID                string     `json:"project_id"`
+	Kind                     string     `json:"kind"`
+	Title                    string     `json:"title"`
+	Description              string     `json:"description"`
+	DiscussionState          string     `json:"discussion_state,omitempty"`
+	TodoState                string     `json:"todo_state,omitempty"`
+	OngoingState             string     `json:"ongoing_state,omitempty"`
+	SourceDiscussionID       string     `json:"source_discussion_id,omitempty"`
+	Health                   string     `json:"health,omitempty"`
+	CurrentAttemptStatus     string     `json:"current_attempt_status,omitempty"`
+	CurrentAttemptStartedAt  *time.Time `json:"current_attempt_started_at,omitempty"`
+	CurrentAttemptRunnerName string     `json:"current_attempt_runner_name,omitempty"`
+	CurrentAttemptRunnerKind string     `json:"current_attempt_runner_kind,omitempty"`
+	LatestAttemptStatus      string     `json:"latest_attempt_status,omitempty"`
+	LatestMessageSequence    *int64     `json:"latest_message_sequence,omitempty"`
+	LastReadMessageSequence  *int64     `json:"last_read_message_sequence,omitempty"`
+	MarkedUnread             *bool      `json:"marked_unread,omitempty"`
+	Unread                   *bool      `json:"unread,omitempty"`
+	PreferredModelRouteID    *string    `json:"preferred_model_route_id,omitempty"`
+	PinnedAt                 *time.Time `json:"pinned_at,omitempty"`
+	NotificationsMuted       bool       `json:"notifications_muted"`
+	CreatedAt                time.Time  `json:"created_at"`
+	UpdatedAt                time.Time  `json:"updated_at"`
 
 	// 只在列表摘要中返回：被安全守卫挂起、等待人工确认的工具调用数量。
 	PendingToolApprovalCount *int64 `json:"pending_tool_approval_count,omitempty"`
@@ -213,6 +217,8 @@ type attemptResponse struct {
 	DeviceNodeID     string     `json:"device_node_id,omitempty"`
 	DeviceName       string     `json:"device_name,omitempty"`
 	Model            string     `json:"model,omitempty"`
+	RunnerName       string     `json:"runner_name,omitempty"`
+	RunnerKind       string     `json:"runner_kind,omitempty"`
 	ID               string     `json:"id"`
 	TurnID           string     `json:"turn_id"`
 	SourceEventID    string     `json:"source_event_id,omitempty"`
@@ -1075,6 +1081,12 @@ func (api *API) getCard(w http.ResponseWriter, r *http.Request) {
 		attempt := attemptToResponse(*currentAttempt)
 		response.CurrentAttempt = &attempt
 		response.Card.CurrentAttemptStatus = string(currentAttempt.Status)
+		if currentAttempt.StartedAt != nil {
+			startedAt := currentAttempt.StartedAt.UTC()
+			response.Card.CurrentAttemptStartedAt = &startedAt
+		}
+		response.Card.CurrentAttemptRunnerName = currentAttempt.RunnerName
+		response.Card.CurrentAttemptRunnerKind = string(currentAttempt.RunnerKind)
 	}
 	if len(attemptHistory) > 0 {
 		response.Card.LatestAttemptStatus = string(attemptHistory[0].Status)
@@ -2005,6 +2017,28 @@ func cardToResponse(card db.Card) cardResponse {
 	return response
 }
 
+func applyCurrentAttemptSummary(
+	response *cardResponse,
+	status sqldb.Text,
+	startedAt sqldb.Timestamptz,
+	runnerName sqldb.Text,
+	runnerKind sqldb.Text,
+) {
+	if status.Valid {
+		response.CurrentAttemptStatus = status.String
+	}
+	if startedAt.Valid {
+		t := startedAt.Time.UTC()
+		response.CurrentAttemptStartedAt = &t
+	}
+	if runnerName.Valid {
+		response.CurrentAttemptRunnerName = runnerName.String
+	}
+	if runnerKind.Valid {
+		response.CurrentAttemptRunnerKind = runnerKind.String
+	}
+}
+
 func cardSummaryToResponse(card db.ListProjectCardSummariesRow) cardResponse {
 	latestMessageSequence := card.LatestMessageSequence
 	lastReadMessageSequence := card.LastReadMessageSequence
@@ -2036,9 +2070,13 @@ func cardSummaryToResponse(card db.ListProjectCardSummariesRow) cardResponse {
 	if card.SourceDiscussionID.Valid {
 		response.SourceDiscussionID = card.SourceDiscussionID.UUID.String()
 	}
-	if card.CurrentAttemptStatus.Valid {
-		response.CurrentAttemptStatus = card.CurrentAttemptStatus.String
-	}
+	applyCurrentAttemptSummary(
+		&response,
+		card.CurrentAttemptStatus,
+		card.CurrentAttemptStartedAt,
+		card.CurrentAttemptRunnerName,
+		card.CurrentAttemptRunnerKind,
+	)
 	if card.LatestAttemptStatus != "" {
 		response.LatestAttemptStatus = card.LatestAttemptStatus
 	}
@@ -2084,9 +2122,13 @@ func activeCardSummaryToResponse(card db.ListProjectActiveCardSummariesRow) card
 	if card.SourceDiscussionID.Valid {
 		response.SourceDiscussionID = card.SourceDiscussionID.UUID.String()
 	}
-	if card.CurrentAttemptStatus.Valid {
-		response.CurrentAttemptStatus = card.CurrentAttemptStatus.String
-	}
+	applyCurrentAttemptSummary(
+		&response,
+		card.CurrentAttemptStatus,
+		card.CurrentAttemptStartedAt,
+		card.CurrentAttemptRunnerName,
+		card.CurrentAttemptRunnerKind,
+	)
 	if card.LatestAttemptStatus != "" {
 		response.LatestAttemptStatus = card.LatestAttemptStatus
 	}
@@ -2132,9 +2174,13 @@ func doneCardSummaryToResponse(card db.ListProjectDoneCardsPagedRow) cardRespons
 	if card.SourceDiscussionID.Valid {
 		response.SourceDiscussionID = card.SourceDiscussionID.UUID.String()
 	}
-	if card.CurrentAttemptStatus.Valid {
-		response.CurrentAttemptStatus = card.CurrentAttemptStatus.String
-	}
+	applyCurrentAttemptSummary(
+		&response,
+		card.CurrentAttemptStatus,
+		card.CurrentAttemptStartedAt,
+		card.CurrentAttemptRunnerName,
+		card.CurrentAttemptRunnerKind,
+	)
 	if card.LatestAttemptStatus != "" {
 		response.LatestAttemptStatus = card.LatestAttemptStatus
 	}
@@ -2153,6 +2199,8 @@ func attemptToResponse(item store.SessionAttemptView) attemptResponse {
 	response := attemptResponse{
 		DeviceNodeID: item.DeviceNodeID, DeviceName: item.DeviceName,
 		Model:           item.Model,
+		RunnerName:      item.RunnerName,
+		RunnerKind:      string(item.RunnerKind),
 		ID:              item.ID.String(),
 		TurnID:          item.TurnID.String(),
 		AttemptNumber:   item.AttemptNumber,

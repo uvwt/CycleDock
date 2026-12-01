@@ -309,6 +309,7 @@ export function ContextSidebarItem({
   active,
   pinned = false,
   muted = false,
+  claimed = false,
   icon,
   title,
   subtitle,
@@ -324,6 +325,7 @@ export function ContextSidebarItem({
   active: boolean;
   pinned?: boolean;
   muted?: boolean;
+  claimed?: boolean;
   icon?: ReactNode;
   title: ReactNode;
   subtitle?: ReactNode;
@@ -340,12 +342,23 @@ export function ContextSidebarItem({
   const hasSecondaryLine = Boolean(description || subtitle);
   const content = (
     <div
+      data-claimed={claimed ? "true" : undefined}
       className={`group relative flex w-full items-center rounded-xl transition-all duration-150 ${
         active
-          ? "bg-surface text-foreground font-medium shadow-2xs border border-line/70"
-          : "text-muted-foreground hover:bg-surface/60 hover:text-foreground border border-transparent"
+          ? claimed
+            ? "bg-surface text-foreground font-medium shadow-2xs border border-emerald-500/45 dark:border-emerald-400/40"
+            : "bg-surface text-foreground font-medium shadow-2xs border border-line/70"
+          : claimed
+            ? "border border-emerald-500/25 bg-emerald-500/[0.045] text-foreground hover:bg-emerald-500/[0.08] dark:border-emerald-400/25 dark:bg-emerald-500/[0.07] dark:hover:bg-emerald-500/[0.11]"
+            : "text-muted-foreground hover:bg-surface/60 hover:text-foreground border border-transparent"
       }`}
     >
+      {claimed ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-1.5 left-0 w-[3px] rounded-full bg-emerald-500/85 dark:bg-emerald-400/85"
+        />
+      ) : null}
       <button
         type="button"
         onClick={onClick}

@@ -15,6 +15,8 @@ type SessionAttemptView struct {
 	DeviceNodeID     string
 	DeviceName       string
 	Model            string
+	RunnerName       string
+	RunnerKind       domain.SourceKind
 	ID               uuid.UUID
 	TurnID           uuid.UUID
 	SourceEventID    uuid.NullUUID
@@ -86,10 +88,13 @@ func (s *Store) GetAttemptView(
 				)
 			),
 			a.current_stage, a.progress_summary,
-			a.error_summary, a.created_at, a.started_at, a.finished_at
+			a.error_summary, a.created_at, a.started_at, a.finished_at,
+			COALESCE(runner.name, ''), COALESCE(runner.kind, '')
 		FROM turn_attempts a
 		JOIN card_turns t
 		  ON t.workspace_id=a.workspace_id AND t.card_id=a.card_id AND t.id=a.turn_id
+		LEFT JOIN sources runner
+		  ON runner.workspace_id=a.workspace_id AND runner.id=a.runner_source_id
 		WHERE a.workspace_id=$1 AND a.id=$2
 	`, workspaceID, attemptID).Scan(
 		&out.ID, &out.TurnID, &out.SourceEventID, &out.Sequence, &out.Source, &out.Content, &out.DeviceNodeID, &out.DeviceName,
@@ -97,6 +102,7 @@ func (s *Store) GetAttemptView(
 		&out.AttemptNumber, &out.Reason, &out.RetryOfAttemptID, &out.Status, &out.CanRetry,
 		&out.CurrentStage, &out.ProgressSummary,
 		&out.ErrorSummary, &out.CreatedAt, &startedAt, &finishedAt,
+		&out.RunnerName, &out.RunnerKind,
 	)
 	if errors.Is(err, sqldb.ErrNoRows) {
 		return SessionAttemptView{}, domain.ErrNotFound
@@ -141,10 +147,13 @@ func (s *Store) CurrentAttemptView(
 			a.attempt_number, a.reason, a.retry_of_attempt_id, a.status,
 			false,
 			a.current_stage, a.progress_summary,
-			a.error_summary, a.created_at, a.started_at, a.finished_at
+			a.error_summary, a.created_at, a.started_at, a.finished_at,
+			COALESCE(runner.name, ''), COALESCE(runner.kind, '')
 		FROM turn_attempts a
 		JOIN card_turns t
 		  ON t.workspace_id=a.workspace_id AND t.card_id=a.card_id AND t.id=a.turn_id
+		LEFT JOIN sources runner
+		  ON runner.workspace_id=a.workspace_id AND runner.id=a.runner_source_id
 		WHERE a.workspace_id=$1 AND a.card_id=$2
 		  AND a.status IN ('queued','running')
 		  AND COALESCE(t.idempotency_key, '') NOT LIKE 'builtin-proactive:%'
@@ -156,6 +165,7 @@ func (s *Store) CurrentAttemptView(
 		&out.AttemptNumber, &out.Reason, &out.RetryOfAttemptID, &out.Status, &out.CanRetry,
 		&out.CurrentStage, &out.ProgressSummary,
 		&out.ErrorSummary, &out.CreatedAt, &startedAt, &finishedAt,
+		&out.RunnerName, &out.RunnerKind,
 	)
 	if errors.Is(err, sqldb.ErrNoRows) {
 		return nil, nil
@@ -276,10 +286,13 @@ func (s *Store) listAttempts(
 				)
 			),
 			a.current_stage, a.progress_summary,
-			a.error_summary, a.created_at, a.started_at, a.finished_at
+			a.error_summary, a.created_at, a.started_at, a.finished_at,
+			COALESCE(runner.name, ''), COALESCE(runner.kind, '')
 		FROM turn_attempts a
 		JOIN card_turns t
 		  ON t.workspace_id=a.workspace_id AND t.card_id=a.card_id AND t.id=a.turn_id
+		LEFT JOIN sources runner
+		  ON runner.workspace_id=a.workspace_id AND runner.id=a.runner_source_id
 		WHERE a.workspace_id=$1 AND a.card_id=$2
 		  AND a.status NOT IN ('queued','running')
 		  AND (
@@ -329,6 +342,7 @@ func (s *Store) listAttempts(
 			&item.CurrentStage,
 			&item.ProgressSummary, &item.ErrorSummary,
 			&item.CreatedAt, &startedAt, &finishedAt,
+			&item.RunnerName, &item.RunnerKind,
 		); err != nil {
 			return nil, err
 		}

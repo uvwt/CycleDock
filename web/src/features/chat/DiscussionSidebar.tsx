@@ -5,6 +5,7 @@ import {
   CheckCheck,
   ChevronDown,
   ChevronRight,
+  Clock,
   Loader2,
   MessageSquareText,
   Pin,
@@ -68,6 +69,12 @@ function formatRelativeTime(dateStr?: string) {
 }
 
 import { CardStatusDot, getCardVisualStatus } from "../../shared/ui/CardStatusDot";
+import {
+  buildClaimTooltip,
+  formatClaimCompactSubtitle,
+  getCardClaimInfo,
+  useClaimTimeTick,
+} from "../../shared/lib/card-claim";
 
 export function DiscussionSidebar({
   discussions,
@@ -204,11 +211,29 @@ export function DiscussionSidebar({
       ? manualMutedExpansion.expanded
       : defaultMutedExpanded;
 
+  const hasClaimedDiscussion = useMemo(
+    () => discussions.some((card) => getCardClaimInfo(card).claimed),
+    [discussions],
+  );
+  const claimNowMs = useClaimTimeTick(hasClaimedDiscussion);
+
   const renderDiscussionItem = (card: Card) => {
     const isMain = card.id === mainDiscussionID;
     const isPinned = isMain || Boolean(card.pinned_at);
     const isMuted = Boolean(card.notifications_muted);
     const isActive = card.id === activeCardID;
+    const claim = getCardClaimInfo(
+      card,
+      isActive && activeAttemptStatus !== undefined
+        ? {
+            status: activeAttemptStatus,
+            started_at: card.current_attempt_started_at,
+            runner_name: card.current_attempt_runner_name,
+            runner_kind: card.current_attempt_runner_kind,
+          }
+        : undefined,
+    );
+    const claimSubtitleText = formatClaimCompactSubtitle(claim, claimNowMs, t);
     const swipeActions = buildCardSwipeActions({
       card,
       isMain,
@@ -250,6 +275,21 @@ export function DiscussionSidebar({
         active={isActive}
         pinned={isPinned}
         muted={isMuted}
+        claimed={claim.claimed}
+        subtitleTitle={
+          claim.claimed ? buildClaimTooltip(claim, claimNowMs, t) : undefined
+        }
+        subtitle={
+          claim.claimed && claimSubtitleText ? (
+            <span
+              data-claimed-time="true"
+              className="inline-flex items-center gap-1 text-emerald-700/90 dark:text-emerald-300/90"
+            >
+              <Clock className="size-2.5 shrink-0" />
+              <span className="truncate">{claimSubtitleText}</span>
+            </span>
+          ) : undefined
+        }
         onClick={() => handleSelect(card)}
         onLongPress={() => setSheetTargetID(card.id)}
         swipeActions={swipeActions.length ? swipeActions : undefined}

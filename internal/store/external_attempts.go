@@ -62,7 +62,8 @@ func (s *Store) ClaimCardTurnAttempt(
 		if loadErr != nil {
 			return CardAttemptClaimResult{}, loadErr
 		}
-		if current.Status == domain.AttemptStatusQueued {
+		wasQueued := current.Status == domain.AttemptStatusQueued
+		if wasQueued {
 			leaseExpires := now.Add(leaseDuration)
 			command, updateErr := tx.Exec(ctx, `
 				UPDATE turn_attempts
@@ -85,6 +86,10 @@ func (s *Store) ClaimCardTurnAttempt(
 		}
 		if err := tx.Commit(ctx); err != nil {
 			return CardAttemptClaimResult{}, err
+		}
+		// queued -> running 属于对外可见的认领状态跃迁，需立即唤醒工作区 SSE 推送前端刷新。
+		if wasQueued {
+			s.notifyWorkspaceChanged(workspaceID)
 		}
 		return CardAttemptClaimResult{Attempt: current, Turn: turn, Reused: true}, nil
 	}
@@ -133,6 +138,8 @@ func (s *Store) ClaimCardTurnAttempt(
 	if err := tx.Commit(ctx); err != nil {
 		return CardAttemptClaimResult{}, err
 	}
+	// 外部 Agent 认领成功后立即通知工作区流，避免前端干等兜底轮询才看到认领效果与时间。
+	s.notifyWorkspaceChanged(workspaceID)
 	return CardAttemptClaimResult{Attempt: attempt, Turn: turn}, nil
 }
 

@@ -382,6 +382,9 @@ const cards = [
     description: "重点检查最近24小时的 Docker 和系统错误日志",
     todo_state: "working",
     current_attempt_status: "running",
+    current_attempt_started_at: new Date(Date.now() - 8 * 60 * 1000).toISOString(),
+    current_attempt_runner_name: "Cycle Agent",
+    current_attempt_runner_kind: "cycle_agent",
     pending_tool_approval_count: 1,
     created_at: now(),
     updated_at: now(),
@@ -658,9 +661,13 @@ function details(id) {
           attempt_number: 1,
           reason: "initial",
           status: card.current_attempt_status,
+          runner_name: card.current_attempt_runner_name || "Cycle Agent",
+          runner_kind: card.current_attempt_runner_kind || "cycle_agent",
           current_stage: "分析错误日志",
           created_at: now(),
-          started_at: new Date(Date.now() - 32000).toISOString(),
+          started_at:
+            card.current_attempt_started_at ||
+            new Date(Date.now() - 32000).toISOString(),
         }
       : null,
     pending_turns:

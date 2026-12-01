@@ -43,6 +43,11 @@ import {
   CardStatusDot,
   getCardVisualStatus,
 } from "../../shared/ui/CardStatusDot";
+import { CardClaimBadge } from "../../shared/ui/CardClaimBadge";
+import {
+  getCardClaimInfo,
+  useClaimTimeTick,
+} from "../../shared/lib/card-claim";
 import { loadCardPage } from "../../app/route-preload";
 import { upsertCachedProjectCard } from "../../shared/lib/card-cache";
 import {
@@ -129,6 +134,7 @@ function Lane({
   loadingMoreDone,
   onLoadMoreDone,
   batchAcceptance,
+  claimNowMs,
 }: {
   state: TodoState;
   cards: Card[];
@@ -138,6 +144,7 @@ function Lane({
   loadingMoreDone?: boolean;
   onLoadMoreDone?: () => void;
   batchAcceptance?: LaneBatchAcceptance;
+  claimNowMs?: number;
 }) {
   const { t } = useTranslation();
   const { setNodeRef, isOver } = useDroppable({ id: state });
@@ -249,6 +256,7 @@ function Lane({
             selectable={isBatchActive}
             selected={Boolean(batchAcceptance?.selectedIDs.has(c.id))}
             onToggleSelect={batchAcceptance?.onToggleCard}
+            claimNowMs={claimNowMs}
           />
         ))}
         {state === "done" && hasMoreDone && (
@@ -287,6 +295,7 @@ function TaskCard({
   selectable = false,
   selected = false,
   onToggleSelect,
+  claimNowMs,
 }: {
   card: Card;
   onOpen?: (c: Card) => void;
@@ -294,6 +303,7 @@ function TaskCard({
   selectable?: boolean;
   selected?: boolean;
   onToggleSelect?: (cardID: string) => void;
+  claimNowMs?: number;
 }) {
   const { t } = useTranslation();
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
@@ -301,6 +311,7 @@ function TaskCard({
     disabled: selectable,
   });
   const visualStatus = getCardVisualStatus(card);
+  const claim = getCardClaimInfo(card);
   const updatedTime = formatRelativeTime(card.updated_at);
   const attachmentCount =
     card.attachment_count ?? card.attachments?.length ?? 0;
@@ -308,7 +319,13 @@ function TaskCard({
   if (isOverlay) {
     return (
       <div
-        className="w-full rounded-xl border border-sky-400/80 bg-surface p-3 text-left shadow-2xl ring-2 ring-sky-400/20 rotate-1 cursor-grabbing select-none"
+        data-claimed={claim.claimed ? "true" : undefined}
+        className={
+          "w-full rounded-xl border bg-surface p-3 text-left shadow-2xl ring-2 rotate-1 cursor-grabbing select-none " +
+          (claim.claimed
+            ? "claimed-card-shimmer border-emerald-500/65 ring-emerald-500/25"
+            : "border-sky-400/80 ring-sky-400/20")
+        }
       >
         <div className="flex items-start gap-2.5">
           <div className="mt-1 shrink-0">
@@ -338,6 +355,9 @@ function TaskCard({
             </div>
           </div>
         </div>
+        {claim.claimed && (
+          <CardClaimBadge claim={claim} nowMs={claimNowMs} variant="card" />
+        )}
       </div>
     );
   }
@@ -349,6 +369,7 @@ function TaskCard({
       {...(selectable ? {} : listeners)}
       role={selectable ? "checkbox" : undefined}
       aria-checked={selectable ? selected : undefined}
+      data-claimed={claim.claimed ? "true" : undefined}
       onClick={() => {
         if (selectable) {
           onToggleSelect?.(card.id);
@@ -360,7 +381,9 @@ function TaskCard({
         "group relative w-full rounded-xl border p-3 text-left shadow-xs transition-all duration-150 " +
         (selected
           ? "border-emerald-500/60 bg-emerald-500/8 ring-1 ring-emerald-500/25 "
-          : "border-line bg-surface hover:-translate-y-0.5 hover:border-sky-300 hover:shadow-md dark:hover:border-sky-700/80 ") +
+          : claim.claimed
+            ? "claimed-card-shimmer claimed-card-surface border-emerald-500/45 bg-emerald-500/[0.035] hover:-translate-y-0.5 hover:border-emerald-500/75 hover:shadow-md dark:border-emerald-400/40 dark:bg-emerald-500/[0.07] dark:hover:border-emerald-400/65 "
+            : "border-line bg-surface hover:-translate-y-0.5 hover:border-sky-300 hover:shadow-md dark:hover:border-sky-700/80 ") +
         (isDragging ? "opacity-25 border-dashed border-sky-400/80" : "")
       }
     >
@@ -415,6 +438,9 @@ function TaskCard({
           </div>
         </div>
       </div>
+      {claim.claimed && (
+        <CardClaimBadge claim={claim} nowMs={claimNowMs} variant="card" />
+      )}
     </button>
   );
 }
@@ -536,6 +562,15 @@ export default function BoardPage() {
     }
     return map;
   }, [cards.data, moreDoneCards]);
+
+  const hasClaimedTodo = useMemo(
+    () =>
+      (cards.data || []).some(
+        (c) => c.kind === "todo" && getCardClaimInfo(c).claimed,
+      ),
+    [cards.data],
+  );
+  const claimNowMs = useClaimTimeTick(hasClaimedTodo);
 
   // 默认激活用户最需要关注的列：working > todo > 首个非空列 > working
   const [selectedTab, setSelectedTab] = useState<TodoState | null>(null);
@@ -944,6 +979,7 @@ export default function BoardPage() {
                           batchAcceptance={
                             state === "review" ? reviewBatchAcceptance : undefined
                           }
+                          claimNowMs={claimNowMs}
                         />
                       </div>
                     ))}
@@ -973,12 +1009,17 @@ export default function BoardPage() {
                           batchAcceptance={
                             state === "review" ? reviewBatchAcceptance : undefined
                           }
+                          claimNowMs={claimNowMs}
                         />
                       ))}
                     </div>
                     <DragOverlay dropAnimation={null}>
                       {activeCard ? (
-                        <TaskCard card={activeCard} isOverlay />
+                        <TaskCard
+                          card={activeCard}
+                          isOverlay
+                          claimNowMs={claimNowMs}
+                        />
                       ) : null}
                     </DragOverlay>
                   </DndContext>
