@@ -441,119 +441,184 @@ func extractNotificationPreview(eventType, content string, msgRaw []byte) (strin
 // PostgreSQL 路径：
 //   - 通过单次 GROUP BY 合并 card_turns(cancelled) / card_schedules / card_tool_approvals(pending)，消除同表重复子查询；
 //   - 通过 LATERAL + ORDER BY ... LIMIT 1 命中 turn_attempts_card_latest_idx 与 events_card_notifiable_sequence_idx，
-//     每张卡最多读到第一条命中的可通知事件即停止，彻底消除全历史 events 扫表与数 MB 内存排序。
+//     每张卡最多读到第一条命中的可通知事件即停止，彻底消除全历史 events 扫表与数 MB 内存排序；
+//   - 将 rc_turns 与 base 物化后按需 LATERAL 点查 turn_attempts / card_turns，避免优化器对全工作区 turn_attempts
+//     错选 Merge Join、对 remote_channel_inbound_dedup 逐卡循环全表扫，以及对非 discussion 卡片重复读取 card_turns。
 const workspaceCardUpdatesPostgresQuery = `
+WITH rc_turns AS MATERIALIZED (
+  SELECT DISTINCT rcd.turn_id
+  FROM remote_channel_inbound_dedup rcd
+  JOIN remote_channels rc
+    ON rc.id = rcd.channel_id AND rc.workspace_id = rcd.workspace_id
+  WHERE rcd.workspace_id = $1
+    AND rc.enabled = true
+),
+base AS MATERIALIZED (
+  SELECT
+    c.workspace_id,
+    c.id,
+    c.project_id,
+    c.kind,
+    c.title,
+    c.notifications_muted,
+    c.updated_at,
+    COALESCE(c.todo_state, '') AS todo_state,
+    COALESCE(c.discussion_state, '') AS discussion_state,
+    c.confirmation_round,
+    c.source_discussion_id,
+    p.main_discussion_id,
+    (SELECT e.sequence FROM events e WHERE e.workspace_id = c.workspace_id AND e.card_id = c.id ORDER BY e.sequence DESC LIMIT 1) AS latest_event_seq,
+    la.latest_attempt_id,
+    la.latest_attempt_status,
+    la.latest_attempt_turn_id,
+    (SELECT t.sequence FROM card_turns t WHERE t.workspace_id = c.workspace_id AND t.card_id = c.id ORDER BY t.sequence DESC LIMIT 1) AS max_turn_seq,
+    ctc.max_turn_cancelled_at,
+    sched.max_schedule_updated_at,
+    COALESCE(sched.active_schedule_count, 0) AS active_schedule_count,
+    COALESCE(ap.pending_approval_count, 0) AS pending_approval_count,
+    ap.latest_approval_id,
+    ne.sequence AS notif_seq,
+    ne.event_type AS notif_event_type,
+    ne.content AS notif_content,
+    ne.message AS notif_message,
+    ne.attempt_id AS notif_attempt_id
+  FROM cards c
+  LEFT JOIN projects p
+    ON p.workspace_id = c.workspace_id AND p.id = c.project_id
+  LEFT JOIN LATERAL (
+    SELECT a.id::text AS latest_attempt_id, a.status AS latest_attempt_status, a.turn_id AS latest_attempt_turn_id
+    FROM turn_attempts a
+    WHERE a.workspace_id = c.workspace_id AND a.card_id = c.id
+    ORDER BY a.created_at DESC, a.attempt_number DESC, a.id DESC
+    LIMIT 1
+  ) la ON true
+  LEFT JOIN (
+    SELECT card_id, MAX(cancelled_at) AS max_turn_cancelled_at
+    FROM card_turns
+    WHERE workspace_id = $1 AND cancelled_at IS NOT NULL
+    GROUP BY card_id
+  ) ctc ON ctc.card_id = c.id
+  LEFT JOIN (
+    SELECT
+      card_id,
+      MAX(updated_at) AS max_schedule_updated_at,
+      SUM(CASE WHEN archived_at IS NULL THEN 1 ELSE 0 END) AS active_schedule_count
+    FROM card_schedules
+    WHERE workspace_id = $1
+    GROUP BY card_id
+  ) sched ON sched.card_id = c.id
+  LEFT JOIN (
+    SELECT
+      card_id,
+      COUNT(*) AS pending_approval_count,
+      MAX(id::text) AS latest_approval_id
+    FROM card_tool_approvals
+    WHERE workspace_id = $1 AND status = 'pending'
+    GROUP BY card_id
+  ) ap ON ap.card_id = c.id
+  LEFT JOIN LATERAL (
+    SELECT e.sequence, e.event_type, e.content, e.message, e.attempt_id
+    FROM events e
+    WHERE e.workspace_id = c.workspace_id
+      AND e.card_id = c.id
+      AND e.event_type IN ('message', 'tool_approval')
+      AND (
+        (
+          e.event_type = 'message'
+          AND COALESCE(e.message->>'preview', '') <> 'true'
+          AND (
+            COALESCE(e.message->>'end_turn', '') = 'true'
+            OR COALESCE(e.message->>'type', '') = 'choice'
+            OR COALESCE(la.latest_attempt_status, '') IN ('completed', 'failed')
+          )
+        )
+        OR (
+          e.event_type = 'tool_approval'
+          AND COALESCE(ap.pending_approval_count, 0) > 0
+          AND EXISTS (
+            SELECT 1 FROM card_tool_approvals cta
+            WHERE cta.workspace_id = e.workspace_id
+              AND cta.card_id = e.card_id
+              AND cta.id = e.tool_approval_id
+              AND cta.status = 'pending'
+          )
+        )
+      )
+    ORDER BY e.sequence DESC
+    LIMIT 1
+  ) ne ON true
+  WHERE c.workspace_id = $1
+),
+resolved AS (
+  SELECT
+    b.*,
+    CASE
+      WHEN b.notif_attempt_id IS NULL THEN ''
+      WHEN b.notif_attempt_id::text = b.latest_attempt_id THEN COALESCE(b.latest_attempt_status, '')
+      ELSE COALESCE(ma.status, '')
+    END AS resolved_attempt_status,
+    CASE
+      WHEN b.notif_attempt_id IS NULL THEN NULL
+      WHEN b.notif_attempt_id::text = b.latest_attempt_id THEN b.latest_attempt_turn_id
+      ELSE ma.turn_id
+    END AS resolved_turn_id
+  FROM base b
+  LEFT JOIN LATERAL (
+    SELECT a.status, a.turn_id
+    FROM turn_attempts a
+    WHERE b.notif_attempt_id IS NOT NULL
+      AND b.notif_attempt_id::text <> COALESCE(b.latest_attempt_id, '')
+      AND a.id = b.notif_attempt_id
+      AND a.workspace_id = b.workspace_id
+      AND a.card_id = b.id
+    LIMIT 1
+  ) ma ON true
+)
 SELECT
-  c.id::text,
-  c.project_id::text,
-  c.kind,
-  c.title,
-  c.notifications_muted,
-  c.updated_at,
-  COALESCE(c.todo_state, ''),
-  COALESCE(c.discussion_state, ''),
-  c.confirmation_round,
-  c.source_discussion_id,
-  p.main_discussion_id,
-  (SELECT e.sequence FROM events e WHERE e.workspace_id = c.workspace_id AND e.card_id = c.id ORDER BY e.sequence DESC LIMIT 1) AS latest_event_seq,
-  la.latest_attempt_id,
-  la.latest_attempt_status,
-  (SELECT t.sequence FROM card_turns t WHERE t.workspace_id = c.workspace_id AND t.card_id = c.id ORDER BY t.sequence DESC LIMIT 1) AS max_turn_seq,
-  ctc.max_turn_cancelled_at,
-  sched.max_schedule_updated_at,
-  COALESCE(sched.active_schedule_count, 0),
-  COALESCE(ap.pending_approval_count, 0),
-  ap.latest_approval_id,
-  ne.sequence,
-  ne.event_type,
-  ne.content,
-  ne.message,
-  ne.attempt_id,
-  COALESCE(ma.status, ''),
+  r.id::text,
+  r.project_id::text,
+  r.kind,
+  r.title,
+  r.notifications_muted,
+  r.updated_at,
+  r.todo_state,
+  r.discussion_state,
+  r.confirmation_round,
+  r.source_discussion_id,
+  r.main_discussion_id,
+  r.latest_event_seq,
+  r.latest_attempt_id,
+  r.latest_attempt_status,
+  r.max_turn_seq,
+  r.max_turn_cancelled_at,
+  r.max_schedule_updated_at,
+  r.active_schedule_count,
+  r.pending_approval_count,
+  r.latest_approval_id,
+  r.notif_seq,
+  r.notif_event_type,
+  r.notif_content,
+  r.notif_message,
+  r.notif_attempt_id,
+  r.resolved_attempt_status,
   COALESCE(mt.source, ''),
   COALESCE(mt.idempotency_key, ''),
   COALESCE(mt.content, ''),
-  EXISTS (
-    SELECT 1
-    FROM remote_channel_inbound_dedup rcd
-    JOIN remote_channels rc
-      ON rc.id = rcd.channel_id AND rc.workspace_id = c.workspace_id
-    WHERE ma.turn_id IS NOT NULL
-      AND rcd.workspace_id = c.workspace_id
-      AND rcd.turn_id = ma.turn_id
-      AND rc.enabled = true
-  )
-FROM cards c
-LEFT JOIN projects p
-  ON p.workspace_id = c.workspace_id AND p.id = c.project_id
+  (rct.turn_id IS NOT NULL)
+FROM resolved r
 LEFT JOIN LATERAL (
-  SELECT a.id::text AS latest_attempt_id, a.status AS latest_attempt_status
-  FROM turn_attempts a
-  WHERE a.workspace_id = c.workspace_id AND a.card_id = c.id
-  ORDER BY a.created_at DESC, a.attempt_number DESC, a.id DESC
+  SELECT t.source, t.idempotency_key, t.content
+  FROM card_turns t
+  WHERE r.kind = 'discussion'
+    AND r.resolved_turn_id IS NOT NULL
+    AND t.id = r.resolved_turn_id
+    AND t.workspace_id = r.workspace_id
+    AND t.card_id = r.id
   LIMIT 1
-) la ON true
-LEFT JOIN (
-  SELECT card_id, MAX(cancelled_at) AS max_turn_cancelled_at
-  FROM card_turns
-  WHERE workspace_id = $1 AND cancelled_at IS NOT NULL
-  GROUP BY card_id
-) ctc ON ctc.card_id = c.id
-LEFT JOIN (
-  SELECT
-    card_id,
-    MAX(updated_at) AS max_schedule_updated_at,
-    SUM(CASE WHEN archived_at IS NULL THEN 1 ELSE 0 END) AS active_schedule_count
-  FROM card_schedules
-  WHERE workspace_id = $1
-  GROUP BY card_id
-) sched ON sched.card_id = c.id
-LEFT JOIN (
-  SELECT
-    card_id,
-    COUNT(*) AS pending_approval_count,
-    MAX(id::text) AS latest_approval_id
-  FROM card_tool_approvals
-  WHERE workspace_id = $1 AND status = 'pending'
-  GROUP BY card_id
-) ap ON ap.card_id = c.id
-LEFT JOIN LATERAL (
-  SELECT e.sequence, e.event_type, e.content, e.message, e.attempt_id
-  FROM events e
-  WHERE e.workspace_id = c.workspace_id
-    AND e.card_id = c.id
-    AND e.event_type IN ('message', 'tool_approval')
-    AND (
-      (
-        e.event_type = 'message'
-        AND COALESCE(e.message->>'preview', '') <> 'true'
-        AND (
-          COALESCE(e.message->>'end_turn', '') = 'true'
-          OR COALESCE(e.message->>'type', '') = 'choice'
-          OR COALESCE(la.latest_attempt_status, '') IN ('completed', 'failed')
-        )
-      )
-      OR (
-        e.event_type = 'tool_approval'
-        AND COALESCE(ap.pending_approval_count, 0) > 0
-        AND EXISTS (
-          SELECT 1 FROM card_tool_approvals cta
-          WHERE cta.workspace_id = e.workspace_id
-            AND cta.card_id = e.card_id
-            AND cta.id = e.tool_approval_id
-            AND cta.status = 'pending'
-        )
-      )
-    )
-  ORDER BY e.sequence DESC
-  LIMIT 1
-) ne ON true
-LEFT JOIN turn_attempts ma
-  ON ma.workspace_id = c.workspace_id AND ma.card_id = c.id AND ma.id = ne.attempt_id
-LEFT JOIN card_turns mt
-  ON mt.workspace_id = c.workspace_id AND mt.card_id = c.id AND mt.id = ma.turn_id
-WHERE c.workspace_id = $1
-ORDER BY c.id`
+) mt ON true
+LEFT JOIN rc_turns rct
+  ON rct.turn_id = r.resolved_turn_id
+ORDER BY r.id`
 
 // SQLite 路径：与 PostgreSQL 语义和返回列完全对齐。
 // 通过 CTE 仅返回每张卡第一条命中的 events.sequence，再按主键 sequence 回表，避免全历史 events 扫表与大内存排序。
