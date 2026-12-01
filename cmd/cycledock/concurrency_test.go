@@ -52,3 +52,36 @@ func TestConcurrencyEnvironmentRequiresPositiveInteger(t *testing.T) {
 		})
 	}
 }
+
+func TestBuiltInAgentEnabledEnvironment(t *testing.T) {
+	cases := []struct {
+		raw     string
+		want    bool
+		wantErr bool
+	}{
+		{raw: "", want: true},
+		{raw: "true", want: true},
+		{raw: "1", want: true},
+		{raw: " false ", want: false},
+		{raw: "0", want: false},
+		{raw: "maybe", wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run("raw="+tc.raw, func(t *testing.T) {
+			t.Setenv("CYCLEDOCK_BUILTIN_AGENT_ENABLED", tc.raw)
+			got, err := loadBuiltInAgentEnabledFromEnv()
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for %q, got %v", tc.raw, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error for %q: %v", tc.raw, err)
+			}
+			if got != tc.want {
+				t.Fatalf("got=%v want=%v for %q", got, tc.want, tc.raw)
+			}
+		})
+	}
+}

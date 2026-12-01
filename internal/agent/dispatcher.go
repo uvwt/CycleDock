@@ -37,6 +37,9 @@ const (
 )
 
 type DispatcherConfig struct {
+	// DisableBuiltInAgent 为 true 时仅保留定时计划、Watcher 与租约过期回收等通用领域维护，
+	// 不启动内置 Cycle Agent 的 Turn 认领、讨论标题自动生成与内置主动对话。
+	DisableBuiltInAgent       bool
 	MaxConcurrentPerWorkspace int
 	PollInterval              time.Duration
 	MaintenanceEvery          time.Duration
@@ -56,6 +59,7 @@ type Dispatcher struct {
 	runner                    *Runner
 	live                      *realtime.Hub
 	logger                    *slog.Logger
+	disableBuiltInAgent       bool
 	pollInterval              time.Duration
 	maintenanceEvery          time.Duration
 	maxConcurrentPerWorkspace int
@@ -104,7 +108,8 @@ func NewDispatcher(
 	})
 	return &Dispatcher{
 		store: dataStore, runner: runner, live: config.Live, logger: logger,
-		pollInterval: config.PollInterval, maintenanceEvery: config.MaintenanceEvery,
+		disableBuiltInAgent: config.DisableBuiltInAgent,
+		pollInterval:        config.PollInterval, maintenanceEvery: config.MaintenanceEvery,
 		maxConcurrent: config.MaxConcurrent, leaseDuration: config.LeaseDuration,
 		maxConcurrentPerWorkspace: config.MaxConcurrentPerWorkspace,
 		wake:                      make(chan struct{}, 1),
@@ -149,18 +154,24 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 	slots := make(chan struct{}, d.maxConcurrent)
 	var workers sync.WaitGroup
 
-	// 标题生成独立于主 Attempt；退出时等待后台任务响应取消。
+	// 标题生成独立于主 Attempt；部署级关闭内置 Cycle Agent 时不启动该后台任务。
 	metadataDone := make(chan struct{})
-	go func() {
-		defer close(metadataDone)
-		d.runDiscussionMetadata(ctx)
-	}()
+	if !d.disableBuiltInAgent {
+		go func() {
+			defer close(metadataDone)
+			d.runDiscussionMetadata(ctx)
+		}()
+	} else {
+		close(metadataDone)
+	}
 	defer func() { <-metadataDone }()
 
 	if err := d.maintain(ctx); err != nil {
 		d.logger.Error("Cycle Agent maintenance failed", "error", err)
 	}
-	d.drainReady(ctx, slots, &workers)
+	if !d.disableBuiltInAgent {
+		d.drainReady(ctx, slots, &workers)
+	}
 
 	for {
 		select {
@@ -171,12 +182,18 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 			if err := d.maintain(ctx); err != nil && !errors.Is(err, context.Canceled) {
 				d.logger.Error("Cycle Agent maintenance failed", "error", err)
 			}
-			d.drainReady(ctx, slots, &workers)
+			if !d.disableBuiltInAgent {
+				d.drainReady(ctx, slots, &workers)
+			}
 			resetMaintenance()
 		case <-poll.C:
-			d.drainReady(ctx, slots, &workers)
+			if !d.disableBuiltInAgent {
+				d.drainReady(ctx, slots, &workers)
+			}
 		case <-d.wake:
-			d.drainReady(ctx, slots, &workers)
+			if !d.disableBuiltInAgent {
+				d.drainReady(ctx, slots, &workers)
+			}
 			// 新建或调整计划、Watcher 时也通过 Wake 唤醒，这里重算下一次维护到期时间，
 			// 防止刚创建的短间隔计划/Watcher 被 60s 兜底延迟。
 			resetMaintenance()
@@ -186,6 +203,10 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 
 // drainReady 先清掉 pending，再认领。查询期间若又有提交，pending 会重新变为 true，于是再查一次。
 func (d *Dispatcher) drainReady(ctx context.Context, slots chan struct{}, workers *sync.WaitGroup) {
+	if d.disableBuiltInAgent {
+		d.pending.Store(false)
+		return
+	}
 	for {
 		d.pending.Store(false)
 		d.dispatchAvailable(ctx, slots, workers)
@@ -208,10 +229,12 @@ func (d *Dispatcher) maintain(ctx context.Context) error {
 		if _, err := d.store.ProcessDueCardWatchers(ctx, workspaceID, now, 100); err != nil {
 			return fmt.Errorf("process card watchers for workspace %s: %w", workspaceID, err)
 		}
-		if _, err := d.store.ProcessBuiltInProactiveTurns(ctx, workspaceID, now); err != nil {
-			return fmt.Errorf("process built-in proactive turns for workspace %s: %w", workspaceID, err)
+		if !d.disableBuiltInAgent {
+			if _, err := d.store.ProcessBuiltInProactiveTurns(ctx, workspaceID, now); err != nil {
+				return fmt.Errorf("process built-in proactive turns for workspace %s: %w", workspaceID, err)
+			}
 		}
-		if _, err := d.store.ExpireAndRecoverBuiltInAttempts(ctx, workspaceID, now, 100); err != nil {
+		if _, err := d.store.ExpireAndRecoverAttempts(ctx, workspaceID, now, 100, !d.disableBuiltInAgent); err != nil {
 			return fmt.Errorf("recover expired attempts for workspace %s: %w", workspaceID, err)
 		}
 	}
@@ -371,6 +394,8 @@ func classifySingleRunError(err error) string {
 		return "Model provider returned an invalid response."
 	case errors.Is(err, modelclient.ErrResponseTooLarge):
 		return "Model provider response exceeded the safety limit."
+	case errors.Is(err, ErrBuiltInAgentDisabled):
+		return "Built-in Cycle Agent is disabled for this workspace."
 	case errors.Is(err, errRunawayToolLoop):
 		return "Built-in Agent stopped after 8 consecutive identical tool rounds with unchanged results."
 	case strings.Contains(err.Error(), "environment variable"):

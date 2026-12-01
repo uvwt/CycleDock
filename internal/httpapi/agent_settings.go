@@ -21,14 +21,16 @@ import (
 )
 
 type agentSettingsResponse struct {
-	Configured             bool                    `json:"configured"`
-	Routes                 []modelRouteResponse    `json:"routes"`
-	APICredentials         []apiCredentialResponse `json:"api_credentials"`
-	SystemInstructions     string                  `json:"system_instructions"`
-	SourceID               string                  `json:"source_id,omitempty"`
-	DefaultModelRouteID    string                  `json:"default_model_route_id,omitempty"`
-	DiscussionModelRouteID string                  `json:"discussion_model_route_id,omitempty"`
-	PlanModelRouteID       string                  `json:"plan_model_route_id,omitempty"`
+	Configured                 bool                    `json:"configured"`
+	BuiltInAgentEnabled        bool                    `json:"builtin_agent_enabled"`
+	BuiltInAgentRuntimeEnabled bool                    `json:"builtin_agent_runtime_enabled"`
+	Routes                     []modelRouteResponse    `json:"routes"`
+	APICredentials             []apiCredentialResponse `json:"api_credentials"`
+	SystemInstructions         string                  `json:"system_instructions"`
+	SourceID                   string                  `json:"source_id,omitempty"`
+	DefaultModelRouteID        string                  `json:"default_model_route_id,omitempty"`
+	DiscussionModelRouteID     string                  `json:"discussion_model_route_id,omitempty"`
+	PlanModelRouteID           string                  `json:"plan_model_route_id,omitempty"`
 }
 
 type apiCredentialResponse struct {
@@ -68,11 +70,17 @@ type mcpConnectionResponse struct {
 	ToolGuardEnabled bool   `json:"tool_guard_enabled"`
 }
 
-// 所有工作区成员都需要知道 Agent 是否可执行；这里只返回配置状态，不暴露路由或凭据。
+// 所有工作区成员都需要知道 Agent 是否可执行；这里只返回布尔状态，不暴露路由或凭据。
 func (api *API) getAgentStatus(w http.ResponseWriter, r *http.Request) {
 	identity := identityFromRequest(r)
 	settings, err := api.store.GetAgentSettings(r.Context(), identity.WorkspaceID)
-	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+	workspaceEnabled := true
+	switch {
+	case err == nil:
+		workspaceEnabled = settings.BuiltinAgentEnabled
+	case errors.Is(err, domain.ErrNotFound):
+		// 尚未保存过工作区 Agent 设置时，工作区开关默认开启（与表列默认值一致）。
+	default:
 		api.handleError(w, err)
 		return
 	}
@@ -83,9 +91,16 @@ func (api *API) getAgentStatus(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
+	runtimeEnabled := !api.disableBuiltInAgent
 	writeJSON(w, http.StatusOK, struct {
-		ModelConfigured bool `json:"model_configured"`
-	}{ModelConfigured: configured})
+		ModelConfigured            bool `json:"model_configured"`
+		BuiltInAgentEnabled        bool `json:"builtin_agent_enabled"`
+		BuiltInAgentRuntimeEnabled bool `json:"builtin_agent_runtime_enabled"`
+	}{
+		ModelConfigured:            configured,
+		BuiltInAgentEnabled:        workspaceEnabled && runtimeEnabled,
+		BuiltInAgentRuntimeEnabled: runtimeEnabled,
+	})
 }
 
 func (api *API) getAgentSettings(w http.ResponseWriter, r *http.Request) {
@@ -105,9 +120,11 @@ func (api *API) getAgentSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, agentSettingsResponse{
-			Configured:     false,
-			Routes:         []modelRouteResponse{},
-			APICredentials: apiCredentialsToResponse(creds),
+			Configured:                 false,
+			BuiltInAgentEnabled:        true,
+			BuiltInAgentRuntimeEnabled: !api.disableBuiltInAgent,
+			Routes:                     []modelRouteResponse{},
+			APICredentials:             apiCredentialsToResponse(creds),
 		})
 		return
 	}
@@ -115,7 +132,31 @@ func (api *API) getAgentSettings(w http.ResponseWriter, r *http.Request) {
 		api.handleError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, agentSettingsToResponse(settings))
+	writeJSON(w, http.StatusOK, api.agentSettingsToResponse(settings))
+}
+
+// setBuiltInAgentEnabled 独立切换工作区是否启用内置 Cycle Agent，不影响未保存的模型路由或指令草稿。
+func (api *API) setBuiltInAgentEnabled(w http.ResponseWriter, r *http.Request) {
+	identity := identityFromRequest(r)
+	if !requireWorkspaceOwner(w, identity.Role) {
+		return
+	}
+	var request struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+	if request.Enabled == nil {
+		writeError(w, http.StatusBadRequest, "invalid_builtin_agent_enabled", "enabled is required.")
+		return
+	}
+	settings, err := api.store.SetBuiltInAgentEnabled(r.Context(), identity.WorkspaceID, *request.Enabled)
+	if err != nil {
+		api.handleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, api.agentSettingsToResponse(settings))
 }
 
 func (api *API) listAgentAPICredentials(w http.ResponseWriter, r *http.Request) {
@@ -218,6 +259,7 @@ func (api *API) saveAgentSettings(w http.ResponseWriter, r *http.Request) {
 			MaxOutputTokens     int    `json:"max_output_tokens"`
 			LimitsSource        string `json:"limits_source"`
 		} `json:"routes"`
+		BuiltInAgentEnabled    *bool  `json:"builtin_agent_enabled,omitempty"`
 		SystemInstructions     string `json:"system_instructions"`
 		DefaultModelRouteID    string `json:"default_model_route_id"`
 		DiscussionModelRouteID string `json:"discussion_model_route_id"`
@@ -437,6 +479,7 @@ func (api *API) saveAgentSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	settings, err := api.store.SaveAgentSettings(r.Context(), identity.WorkspaceID, store.AgentSettingsInput{
+		BuiltinAgentEnabled:    request.BuiltInAgentEnabled,
 		Routes:                 routes,
 		SystemInstructions:     request.SystemInstructions,
 		DefaultModelRouteID:    defaultRouteID,
@@ -447,7 +490,7 @@ func (api *API) saveAgentSettings(w http.ResponseWriter, r *http.Request) {
 		api.handleError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, agentSettingsToResponse(settings))
+	writeJSON(w, http.StatusOK, api.agentSettingsToResponse(settings))
 }
 
 type resolvedOpenAIAuth struct {
@@ -873,6 +916,12 @@ func apiCredentialsToResponse(creds []db.WorkspaceApiCredential) []apiCredential
 	return out
 }
 
+func (api *API) agentSettingsToResponse(settings store.AgentSettings) agentSettingsResponse {
+	resp := agentSettingsToResponse(settings)
+	resp.BuiltInAgentRuntimeEnabled = !api.disableBuiltInAgent
+	return resp
+}
+
 func agentSettingsToResponse(settings store.AgentSettings) agentSettingsResponse {
 	routes := make([]modelRouteResponse, 0, len(settings.Routes))
 	now := time.Now().UTC()
@@ -945,14 +994,16 @@ func agentSettingsToResponse(settings store.AgentSettings) agentSettingsResponse
 		planRouteID = settings.PlanModelRouteID.UUID.String()
 	}
 	return agentSettingsResponse{
-		Configured:             true,
-		Routes:                 routes,
-		APICredentials:         apiCredentialsToResponse(settings.APICredentials),
-		SystemInstructions:     settings.SystemInstructions,
-		SourceID:               settings.SourceID.String(),
-		DefaultModelRouteID:    defaultRouteID,
-		DiscussionModelRouteID: discussionRouteID,
-		PlanModelRouteID:       planRouteID,
+		Configured:                 true,
+		BuiltInAgentEnabled:        settings.BuiltinAgentEnabled,
+		BuiltInAgentRuntimeEnabled: true,
+		Routes:                     routes,
+		APICredentials:             apiCredentialsToResponse(settings.APICredentials),
+		SystemInstructions:         settings.SystemInstructions,
+		SourceID:                   settings.SourceID.String(),
+		DefaultModelRouteID:        defaultRouteID,
+		DiscussionModelRouteID:     discussionRouteID,
+		PlanModelRouteID:           planRouteID,
 	}
 }
 

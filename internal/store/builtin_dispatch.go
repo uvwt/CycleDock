@@ -28,7 +28,8 @@ func (s *Store) ClaimNextBuiltInAttempt(
 	rows, err := s.pool.Query(ctx, `
 		SELECT cfg.workspace_id
 		FROM workspace_agent_settings cfg
-		WHERE EXISTS (
+		WHERE cfg.builtin_agent_enabled
+		AND EXISTS (
 			SELECT 1 FROM workspace_model_routes r
 			WHERE r.workspace_id=cfg.workspace_id AND r.enabled
 		)
@@ -103,7 +104,7 @@ func (s *Store) claimBuiltInWorkspaceAttempt(
 	var runnerSourceID uuid.UUID
 	err = tx.QueryRow(ctx, `
 		SELECT source_id FROM workspace_agent_settings
-		WHERE workspace_id=$1 FOR UPDATE SKIP LOCKED
+		WHERE workspace_id=$1 AND builtin_agent_enabled FOR UPDATE SKIP LOCKED
 	`, workspaceID).Scan(&runnerSourceID)
 	if errors.Is(err, sqldb.ErrNoRows) {
 		return nil, domain.ErrNotFound

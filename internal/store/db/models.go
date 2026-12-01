@@ -532,6 +532,7 @@ type WorkspaceAgentSetting struct {
 	ToolGuardModelRouteID   uuid.NullUUID     `json:"tool_guard_model_route_id"`
 	ToolGuardTimeoutSeconds int32             `json:"tool_guard_timeout_seconds"`
 	ToolGuardCustomRules    string            `json:"tool_guard_custom_rules"`
+	BuiltinAgentEnabled     bool              `json:"builtin_agent_enabled"`
 }
 
 type WorkspaceApiCredential struct {

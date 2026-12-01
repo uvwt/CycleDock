@@ -394,7 +394,7 @@ func (q *Queries) GetWorkspaceAPICredential(ctx context.Context, arg GetWorkspac
 }
 
 const getWorkspaceAgentSettings = `-- name: GetWorkspaceAgentSettings :one
-SELECT workspace_id, source_id, system_instructions, created_at, updated_at, default_model_route_id, discussion_model_route_id, plan_model_route_id, tool_guard_mode, tool_guard_model_route_id, tool_guard_timeout_seconds, tool_guard_custom_rules
+SELECT workspace_id, source_id, system_instructions, created_at, updated_at, default_model_route_id, discussion_model_route_id, plan_model_route_id, tool_guard_mode, tool_guard_model_route_id, tool_guard_timeout_seconds, tool_guard_custom_rules, builtin_agent_enabled
 FROM workspace_agent_settings
 WHERE workspace_id = $1
 `
@@ -415,6 +415,7 @@ func (q *Queries) GetWorkspaceAgentSettings(ctx context.Context, workspaceID uui
 		&i.ToolGuardModelRouteID,
 		&i.ToolGuardTimeoutSeconds,
 		&i.ToolGuardCustomRules,
+		&i.BuiltinAgentEnabled,
 	)
 	return i, err
 }
@@ -1320,19 +1321,22 @@ func (q *Queries) UpsertWorkspaceAPICredential(ctx context.Context, arg UpsertWo
 const upsertWorkspaceAgentSettings = `-- name: UpsertWorkspaceAgentSettings :one
 INSERT INTO workspace_agent_settings (
     workspace_id, source_id, system_instructions,
-    default_model_route_id, discussion_model_route_id, plan_model_route_id
+    default_model_route_id, discussion_model_route_id, plan_model_route_id,
+    builtin_agent_enabled
 )
 VALUES (
     $1, $2, $3,
-    $4, $5, $6
+    $4, $5, $6,
+    $7
 )
 ON CONFLICT (workspace_id) DO UPDATE
 SET system_instructions = EXCLUDED.system_instructions,
     default_model_route_id = EXCLUDED.default_model_route_id,
     discussion_model_route_id = EXCLUDED.discussion_model_route_id,
     plan_model_route_id = EXCLUDED.plan_model_route_id,
+    builtin_agent_enabled = EXCLUDED.builtin_agent_enabled,
     updated_at = now()
-RETURNING workspace_id, source_id, system_instructions, created_at, updated_at, default_model_route_id, discussion_model_route_id, plan_model_route_id, tool_guard_mode, tool_guard_model_route_id, tool_guard_timeout_seconds, tool_guard_custom_rules
+RETURNING workspace_id, source_id, system_instructions, created_at, updated_at, default_model_route_id, discussion_model_route_id, plan_model_route_id, tool_guard_mode, tool_guard_model_route_id, tool_guard_timeout_seconds, tool_guard_custom_rules, builtin_agent_enabled
 `
 
 type UpsertWorkspaceAgentSettingsParams struct {
@@ -1342,6 +1346,7 @@ type UpsertWorkspaceAgentSettingsParams struct {
 	DefaultModelRouteID    uuid.NullUUID `json:"default_model_route_id"`
 	DiscussionModelRouteID uuid.NullUUID `json:"discussion_model_route_id"`
 	PlanModelRouteID       uuid.NullUUID `json:"plan_model_route_id"`
+	BuiltinAgentEnabled    bool          `json:"builtin_agent_enabled"`
 }
 
 func (q *Queries) UpsertWorkspaceAgentSettings(ctx context.Context, arg UpsertWorkspaceAgentSettingsParams) (WorkspaceAgentSetting, error) {
@@ -1352,6 +1357,7 @@ func (q *Queries) UpsertWorkspaceAgentSettings(ctx context.Context, arg UpsertWo
 		arg.DefaultModelRouteID,
 		arg.DiscussionModelRouteID,
 		arg.PlanModelRouteID,
+		arg.BuiltinAgentEnabled,
 	)
 	var i WorkspaceAgentSetting
 	err := row.Scan(
@@ -1367,6 +1373,47 @@ func (q *Queries) UpsertWorkspaceAgentSettings(ctx context.Context, arg UpsertWo
 		&i.ToolGuardModelRouteID,
 		&i.ToolGuardTimeoutSeconds,
 		&i.ToolGuardCustomRules,
+		&i.BuiltinAgentEnabled,
+	)
+	return i, err
+}
+
+const upsertWorkspaceBuiltInAgentEnabled = `-- name: UpsertWorkspaceBuiltInAgentEnabled :one
+INSERT INTO workspace_agent_settings (
+    workspace_id, source_id, system_instructions, builtin_agent_enabled
+)
+VALUES (
+    $1, $2, '', $3
+)
+ON CONFLICT (workspace_id) DO UPDATE
+SET builtin_agent_enabled = EXCLUDED.builtin_agent_enabled,
+    updated_at = now()
+RETURNING workspace_id, source_id, system_instructions, created_at, updated_at, default_model_route_id, discussion_model_route_id, plan_model_route_id, tool_guard_mode, tool_guard_model_route_id, tool_guard_timeout_seconds, tool_guard_custom_rules, builtin_agent_enabled
+`
+
+type UpsertWorkspaceBuiltInAgentEnabledParams struct {
+	WorkspaceID         uuid.UUID `json:"workspace_id"`
+	SourceID            uuid.UUID `json:"source_id"`
+	BuiltinAgentEnabled bool      `json:"builtin_agent_enabled"`
+}
+
+func (q *Queries) UpsertWorkspaceBuiltInAgentEnabled(ctx context.Context, arg UpsertWorkspaceBuiltInAgentEnabledParams) (WorkspaceAgentSetting, error) {
+	row := q.db.QueryRow(ctx, upsertWorkspaceBuiltInAgentEnabled, arg.WorkspaceID, arg.SourceID, arg.BuiltinAgentEnabled)
+	var i WorkspaceAgentSetting
+	err := row.Scan(
+		&i.WorkspaceID,
+		&i.SourceID,
+		&i.SystemInstructions,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DefaultModelRouteID,
+		&i.DiscussionModelRouteID,
+		&i.PlanModelRouteID,
+		&i.ToolGuardMode,
+		&i.ToolGuardModelRouteID,
+		&i.ToolGuardTimeoutSeconds,
+		&i.ToolGuardCustomRules,
+		&i.BuiltinAgentEnabled,
 	)
 	return i, err
 }
@@ -1584,7 +1631,7 @@ SET tool_guard_mode = EXCLUDED.tool_guard_mode,
     tool_guard_timeout_seconds = EXCLUDED.tool_guard_timeout_seconds,
     tool_guard_custom_rules = EXCLUDED.tool_guard_custom_rules,
     updated_at = now()
-RETURNING workspace_id, source_id, system_instructions, created_at, updated_at, default_model_route_id, discussion_model_route_id, plan_model_route_id, tool_guard_mode, tool_guard_model_route_id, tool_guard_timeout_seconds, tool_guard_custom_rules
+RETURNING workspace_id, source_id, system_instructions, created_at, updated_at, default_model_route_id, discussion_model_route_id, plan_model_route_id, tool_guard_mode, tool_guard_model_route_id, tool_guard_timeout_seconds, tool_guard_custom_rules, builtin_agent_enabled
 `
 
 type UpsertWorkspaceToolGuardSettingsParams struct {
@@ -1619,6 +1666,7 @@ func (q *Queries) UpsertWorkspaceToolGuardSettings(ctx context.Context, arg Upse
 		&i.ToolGuardModelRouteID,
 		&i.ToolGuardTimeoutSeconds,
 		&i.ToolGuardCustomRules,
+		&i.BuiltinAgentEnabled,
 	)
 	return i, err
 }

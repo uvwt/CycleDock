@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { useTranslation } from "react-i18next";
 import {
+  AlertCircle,
   Bot,
   ExternalLink,
   GripVertical,
@@ -669,6 +671,7 @@ function SortableRouteEditor({
 }
 
 export function ModelsSettings() {
+  const { t } = useTranslation();
   const settings = useQuery({
     queryKey: keys.agent,
     queryFn: api.agentSettings,
@@ -1140,6 +1143,7 @@ export function ModelsSettings() {
         limits_source: r.limits_source,
       }));
       return api.saveAgent({
+        builtin_agent_enabled: draft.builtin_agent_enabled,
         routes,
         system_instructions: draft.system_instructions,
         default_model_route_id: draft.default_model_route_id,
@@ -1152,6 +1156,44 @@ export function ModelsSettings() {
       void queryClient.invalidateQueries({ queryKey: keys.agentStatus });
       setDraft(result);
       toast.success("配置已保存");
+    },
+    onError: (error) => toast.error(String(error)),
+  });
+
+  const toggleBuiltInAgent = useMutation({
+    mutationFn: (enabled: boolean) => api.setBuiltInAgentEnabled(enabled),
+    onSuccess: (result) => {
+      // 独立保存开关时只同步开关与元数据字段，保留用户可能正在编辑的路由/指令草稿。
+      queryClient.setQueryData<AgentSettings | undefined>(keys.agent, (old) =>
+        old
+          ? {
+              ...old,
+              configured: result.configured,
+              source_id: result.source_id,
+              builtin_agent_enabled: result.builtin_agent_enabled,
+              builtin_agent_runtime_enabled:
+                result.builtin_agent_runtime_enabled,
+            }
+          : result,
+      );
+      setDraft((prev) =>
+        prev
+          ? {
+              ...prev,
+              configured: result.configured,
+              source_id: result.source_id,
+              builtin_agent_enabled: result.builtin_agent_enabled,
+              builtin_agent_runtime_enabled:
+                result.builtin_agent_runtime_enabled,
+            }
+          : result,
+      );
+      void queryClient.invalidateQueries({ queryKey: keys.agentStatus });
+      toast.success(
+        result.builtin_agent_enabled
+          ? t("已开启内置 Cycle Agent")
+          : t("已关闭内置 Cycle Agent"),
+      );
     },
     onError: (error) => toast.error(String(error)),
   });
@@ -1371,9 +1413,99 @@ export function ModelsSettings() {
   };
 
   const routeIds = draft.routes.map((route, i) => route.id || String(i));
+  const workspaceBuiltInEnabled = draft.builtin_agent_enabled !== false;
+  const runtimeBuiltInEnabled = draft.builtin_agent_runtime_enabled !== false;
+  const effectiveBuiltInEnabled =
+    workspaceBuiltInEnabled && runtimeBuiltInEnabled;
+  const hasEnabledRoute = draft.routes.some((route) => route.enabled);
 
   return (
     <div className="min-w-0 space-y-5">
+      <Section
+        title={t("内置 Cycle Agent")}
+        description={t(
+          "控制是否启动内置 Cycle Agent 自动认领并执行工作区任务。关闭后仍可正常在卡片中发送消息、触发定时计划与监控，待处理 Turn 将留给外部 MCP 客户端认领。",
+        )}
+      >
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-line bg-canvas px-4 py-3.5">
+            <div className="flex min-w-0 flex-1 items-start gap-3">
+              <div
+                className={`mt-0.5 grid size-9 shrink-0 place-items-center rounded-lg ${
+                  effectiveBuiltInEnabled
+                    ? "bg-primary/10 text-primary"
+                    : "bg-muted text-muted-foreground"
+                }`}
+              >
+                <Bot className="size-4.5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-sm font-semibold text-foreground">
+                    {t("启动内置 Cycle Agent")}
+                  </p>
+                  <span
+                    className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                      !runtimeBuiltInEnabled
+                        ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                        : workspaceBuiltInEnabled
+                          ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                          : "bg-muted text-muted-foreground"
+                    }`}
+                  >
+                    {!runtimeBuiltInEnabled
+                      ? t("部署已禁用")
+                      : workspaceBuiltInEnabled
+                        ? t("已开启")
+                        : t("已关闭")}
+                  </span>
+                </div>
+                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                  {!runtimeBuiltInEnabled
+                    ? t(
+                        "当前服务端已通过环境变量关闭内置 Cycle Agent，所有待处理 Turn 仅由外部 MCP 客户端认领。",
+                      )
+                    : workspaceBuiltInEnabled
+                      ? hasEnabledRoute
+                        ? t(
+                            "开启后，内置 Cycle Agent 会自动认领新消息、定时任务与监控触发的待处理 Turn，并执行讨论标题生成和内置主动对话。",
+                          )
+                        : t(
+                            "开关已开启，但当前还没有已启用的模型路由；请在下方添加并启用至少一条路由。",
+                          )
+                      : t(
+                          "关闭后，内置 Cycle Agent 不会认领待处理 Turn，也不会生成内置主动对话或讨论摘要；定时计划、Watcher 与外部 MCP 客户端仍正常运行。",
+                        )}
+                </p>
+              </div>
+            </div>
+            <div className="shrink-0">
+              <Switch
+                aria-label={t("启动内置 Cycle Agent")}
+                checked={workspaceBuiltInEnabled}
+                disabled={
+                  !runtimeBuiltInEnabled || toggleBuiltInAgent.isPending
+                }
+                onCheckedChange={(checked) =>
+                  toggleBuiltInAgent.mutate(checked)
+                }
+              />
+            </div>
+          </div>
+
+          {!runtimeBuiltInEnabled && (
+            <div className="flex items-start gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-700 dark:text-amber-300">
+              <AlertCircle className="mt-0.5 size-4 shrink-0" />
+              <span>
+                {t(
+                  "当前部署已设置 CYCLEDOCK_BUILTIN_AGENT_ENABLED=false，如需启用内置 Cycle Agent，请先在服务端环境变量中将其设为 true 并重启服务。",
+                )}
+              </span>
+            </div>
+          )}
+        </div>
+      </Section>
+
       <Section
         title="模型账号与服务"
         description="支持 ChatGPT 与 Grok 订阅账号连接，也支持直接添加 OpenAI 兼容的自定义 API 服务。"

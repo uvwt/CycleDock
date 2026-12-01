@@ -52,6 +52,7 @@ type ModelRouteInput struct {
 }
 
 type AgentSettingsInput struct {
+	BuiltinAgentEnabled    *bool
 	SystemInstructions     string
 	Routes                 []ModelRouteInput
 	DefaultModelRouteID    *uuid.UUID
@@ -386,9 +387,11 @@ func (s *Store) SaveAgentSettings(
 	q := db.New(tx)
 	var sourceID uuid.UUID
 	existing, err := q.GetWorkspaceAgentSettings(ctx, workspaceID)
+	builtinAgentEnabled := true
 	switch {
 	case err == nil:
 		sourceID = existing.SourceID
+		builtinAgentEnabled = existing.BuiltinAgentEnabled
 		var kind string
 		if err := tx.QueryRow(ctx,
 			"SELECT kind FROM sources WHERE workspace_id=$1 AND id=$2",
@@ -400,16 +403,16 @@ func (s *Store) SaveAgentSettings(
 			return AgentSettings{}, fmt.Errorf("%w: configured agent source is not cycle_agent", domain.ErrConflict)
 		}
 	case errors.Is(err, sqldb.ErrNoRows):
-		source, err := q.CreateSource(ctx, db.CreateSourceParams{
-			ID: uuid.New(), WorkspaceID: workspaceID,
-			Kind: string(domain.SourceKindCycleAgent), Name: "Cycle Agent",
-		})
-		if err != nil {
-			return AgentSettings{}, err
+		resolvedSourceID, resolveErr := ensureWorkspaceCycleAgentSourceTx(ctx, tx, q, workspaceID)
+		if resolveErr != nil {
+			return AgentSettings{}, resolveErr
 		}
-		sourceID = source.ID
+		sourceID = resolvedSourceID
 	default:
 		return AgentSettings{}, err
+	}
+	if input.BuiltinAgentEnabled != nil {
+		builtinAgentEnabled = *input.BuiltinAgentEnabled
 	}
 
 	for _, route := range routes {
@@ -695,6 +698,7 @@ func (s *Store) SaveAgentSettings(
 		DefaultModelRouteID:    defaultRouteID,
 		DiscussionModelRouteID: discussionRouteID,
 		PlanModelRouteID:       planRouteID,
+		BuiltinAgentEnabled:    builtinAgentEnabled,
 	})
 	if err != nil {
 		return AgentSettings{}, mapConstraintError(err)
@@ -710,11 +714,119 @@ func (s *Store) SaveAgentSettings(
 	if err := tx.Commit(ctx); err != nil {
 		return AgentSettings{}, err
 	}
+	s.notifyWorkspaceChanged(workspaceID)
+	if settings.BuiltinAgentEnabled && hasEnabledModelRoute(storedRoutes) {
+		s.notifyWorkReady()
+	}
 	return AgentSettings{
 		WorkspaceAgentSetting: settings,
 		Routes:                storedRoutes,
 		APICredentials:        storedCreds,
 	}, nil
+}
+
+// SetBuiltInAgentEnabled 独立切换工作区是否启用内置 Cycle Agent，不触碰模型路由、默认模型、全局指令或工具守卫配置。
+// 重新开启且存在可用模型路由时，会立刻唤醒调度器处理已排队的待认领 Turn。
+func (s *Store) SetBuiltInAgentEnabled(
+	ctx context.Context,
+	workspaceID uuid.UUID,
+	enabled bool,
+) (AgentSettings, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return AgentSettings{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	var lockedWorkspace uuid.UUID
+	if err := tx.QueryRow(ctx, "SELECT id FROM workspaces WHERE id=$1 FOR UPDATE", workspaceID).Scan(&lockedWorkspace); err != nil {
+		if errors.Is(err, sqldb.ErrNoRows) {
+			return AgentSettings{}, domain.ErrNotFound
+		}
+		return AgentSettings{}, err
+	}
+
+	q := db.New(tx)
+	var sourceID uuid.UUID
+	existing, err := q.GetWorkspaceAgentSettings(ctx, workspaceID)
+	switch {
+	case err == nil:
+		sourceID = existing.SourceID
+	case errors.Is(err, sqldb.ErrNoRows):
+		resolvedSourceID, resolveErr := ensureWorkspaceCycleAgentSourceTx(ctx, tx, q, workspaceID)
+		if resolveErr != nil {
+			return AgentSettings{}, resolveErr
+		}
+		sourceID = resolvedSourceID
+	default:
+		return AgentSettings{}, err
+	}
+
+	settings, err := q.UpsertWorkspaceBuiltInAgentEnabled(ctx, db.UpsertWorkspaceBuiltInAgentEnabledParams{
+		WorkspaceID:         workspaceID,
+		SourceID:            sourceID,
+		BuiltinAgentEnabled: enabled,
+	})
+	if err != nil {
+		return AgentSettings{}, mapConstraintError(err)
+	}
+	storedRoutes, err := q.ListWorkspaceModelRoutes(ctx, workspaceID)
+	if err != nil {
+		return AgentSettings{}, err
+	}
+	storedCreds, err := q.ListWorkspaceAPICredentials(ctx, workspaceID)
+	if err != nil {
+		return AgentSettings{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return AgentSettings{}, err
+	}
+	s.notifyWorkspaceChanged(workspaceID)
+	if settings.BuiltinAgentEnabled && hasEnabledModelRoute(storedRoutes) {
+		s.notifyWorkReady()
+	}
+	return AgentSettings{
+		WorkspaceAgentSetting: settings,
+		Routes:                storedRoutes,
+		APICredentials:        storedCreds,
+	}, nil
+}
+
+func hasEnabledModelRoute(routes []ModelRoute) bool {
+	for _, route := range routes {
+		if route.Enabled {
+			return true
+		}
+	}
+	return false
+}
+
+func ensureWorkspaceCycleAgentSourceTx(
+	ctx context.Context,
+	tx *sqldb.Tx,
+	q *db.Queries,
+	workspaceID uuid.UUID,
+) (uuid.UUID, error) {
+	var existingSourceID uuid.UUID
+	findErr := tx.QueryRow(ctx,
+		"SELECT id FROM sources WHERE workspace_id=$1 AND kind=$2 ORDER BY created_at ASC LIMIT 1",
+		workspaceID, string(domain.SourceKindCycleAgent),
+	).Scan(&existingSourceID)
+	switch {
+	case findErr == nil:
+		return existingSourceID, nil
+	case errors.Is(findErr, sqldb.ErrNoRows):
+		source, createErr := q.CreateSource(ctx, db.CreateSourceParams{
+			ID: uuid.New(), WorkspaceID: workspaceID,
+			Kind: string(domain.SourceKindCycleAgent), Name: "Cycle Agent",
+		})
+		if createErr != nil {
+			return uuid.Nil, createErr
+		}
+		return source.ID, nil
+	default:
+		return uuid.Nil, findErr
+	}
 }
 
 // GetToolGuardSettings 读取工作区全局工具安全守卫配置；未初始化记录时返回安全默认值。
@@ -814,26 +926,11 @@ func (s *Store) SaveToolGuardSettings(
 		sourceID = existing.SourceID
 	case errors.Is(err, sqldb.ErrNoRows):
 		// 如果工作区尚未创建过 Cycle Agent Source，则一并创建，确保外键完整。
-		var existingSourceID uuid.UUID
-		findErr := tx.QueryRow(ctx,
-			"SELECT id FROM sources WHERE workspace_id=$1 AND kind=$2 ORDER BY created_at ASC LIMIT 1",
-			workspaceID, string(domain.SourceKindCycleAgent),
-		).Scan(&existingSourceID)
-		switch {
-		case findErr == nil:
-			sourceID = existingSourceID
-		case errors.Is(findErr, sqldb.ErrNoRows):
-			source, createErr := q.CreateSource(ctx, db.CreateSourceParams{
-				ID: uuid.New(), WorkspaceID: workspaceID,
-				Kind: string(domain.SourceKindCycleAgent), Name: "Cycle Agent",
-			})
-			if createErr != nil {
-				return ToolGuardSettings{}, createErr
-			}
-			sourceID = source.ID
-		default:
-			return ToolGuardSettings{}, findErr
+		resolvedSourceID, resolveErr := ensureWorkspaceCycleAgentSourceTx(ctx, tx, q, workspaceID)
+		if resolveErr != nil {
+			return ToolGuardSettings{}, resolveErr
 		}
+		sourceID = resolvedSourceID
 	default:
 		return ToolGuardSettings{}, err
 	}

@@ -1,6 +1,7 @@
 import { safeRandomUUID } from "../lib/utils";
 import type {
   AgentSettings,
+  AgentStatus,
   APICredential,
   APICredentialInput,
   AttachmentMeta,
@@ -442,11 +443,16 @@ export const api = {
     request<Schedule>(`/cards/${id}/schedules/${schedule}`, "PUT", input),
   deleteSchedule: (id: string, schedule: string) =>
     request<void>(`/cards/${id}/schedules/${schedule}`, "DELETE"),
-  agentStatus: () => request<{ model_configured: boolean }>("/agent/status"),
+  agentStatus: () => request<AgentStatus>("/agent/status"),
   agentSettings: () => request<AgentSettings>("/agent/settings"),
   saveAgent: (
-    x: Omit<AgentSettings, "configured" | "source_id" | "api_credentials">,
+    x: Omit<
+      AgentSettings,
+      "configured" | "source_id" | "api_credentials" | "builtin_agent_runtime_enabled"
+    >,
   ) => request<AgentSettings>("/agent/settings", "PUT", x),
+  setBuiltInAgentEnabled: (enabled: boolean) =>
+    request<AgentSettings>("/agent/builtin-agent", "PUT", { enabled }),
   toolGuard: () => request<ToolGuardSettings>("/agent/tool-guard"),
   saveToolGuard: (value: ToolGuardSettings) =>
     request<ToolGuardSettings>("/agent/tool-guard", "PUT", value),

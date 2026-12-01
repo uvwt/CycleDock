@@ -1,13 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../../shared/api/client";
+import type { AgentStatus } from "../../shared/api/types";
 import { keys } from "../../app/query";
+
+// 关闭内置 Cycle Agent 后，用户仍应能向卡片发送消息以排队等待外部 MCP 客户端认领。
+export function canSendWithAgentStatus(data?: AgentStatus): boolean {
+  if (!data) return false;
+  return data.model_configured === true || data.builtin_agent_enabled === false;
+}
 
 export function useAgentStatus() {
   return useQuery({
     queryKey: keys.agentStatus,
     queryFn: api.agentStatus,
-    // 未配置模型时轮询等待配置完成以自动解除发送限制；已配置后停止无意义的 5 秒高频轮询。
+    // 仅在启用内置 Agent 且尚未配置模型时轮询等待配置完成；关闭内置 Agent 或模型已就绪后停止轮询。
     refetchInterval: (query) =>
-      query.state.data?.model_configured ? false : 5000,
+      canSendWithAgentStatus(query.state.data) ? false : 5000,
   });
 }

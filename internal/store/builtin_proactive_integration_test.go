@@ -340,3 +340,47 @@ func TestProcessBuiltInProactiveTurns_活跃事项带CardID健康状态且异常
 		t.Fatalf("expected 12 active cards in proactive prompt, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
 }
+
+func TestBuiltInProactiveTurnsSkippedWhenBuiltInAgentDisabled(t *testing.T) {
+	s := requireIntegration(t)
+	f := newFixture(t, s, domain.CardKindDiscussion)
+	ctx := context.Background()
+
+	loc, err := time.LoadLocation(builtInProactiveTimezone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseDay := time.Date(2026, 11, 3, 7, 0, 0, 0, loc)
+	if _, err := s.pool.Exec(ctx, `UPDATE projects SET created_at = $3 WHERE workspace_id = $1 AND id = $2`,
+		f.WorkspaceID, f.ProjectID, baseDay.UTC()); err != nil {
+		t.Fatal(err)
+	}
+	disabled := false
+	if _, err := s.SaveAgentSettings(ctx, f.WorkspaceID, AgentSettingsInput{
+		BuiltinAgentEnabled: &disabled,
+		Routes: []ModelRouteInput{{
+			Enabled:         true,
+			ProviderType:    "openai_compatible",
+			ProviderBaseURL: "https://example.com/v1",
+			Model:           "gpt-test",
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateHumanTurn(ctx, f.WorkspaceID, f.CardID, f.HumanID, "hello", "proactive-disabled-seed", domain.DispatchModeEnqueue); err != nil {
+		t.Fatal(err)
+	}
+
+	slot := BuiltInProactiveSlots()[0]
+	triggerAt, _, _, err := BuiltInProactiveTriggerWindow(f.ProjectID, baseDay, slot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := s.ProcessBuiltInProactiveTurns(ctx, f.WorkspaceID, triggerAt.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(created) != 0 {
+		t.Fatalf("expected no proactive turns when built-in agent is disabled, got %v", created)
+	}
+}

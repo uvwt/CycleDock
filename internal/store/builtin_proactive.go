@@ -101,6 +101,7 @@ func (s *Store) ProcessBuiltInProactiveTurns(
 			  ON r.workspace_id = cfg.workspace_id
 			 AND r.enabled
 			WHERE cfg.workspace_id = $1
+			  AND cfg.builtin_agent_enabled
 		)
 	`, workspaceID).Scan(&runnable); err != nil {
 		return nil, err
