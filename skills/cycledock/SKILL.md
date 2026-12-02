@@ -49,7 +49,7 @@ External MCP deliberately has no interrupt tool. Human Web owns “interrupt now
 - Use `heartbeat_attempt` only to extend the lease.
 - Use `reply_message` for every user-visible bubble. One invocation creates one message, and you may invoke it repeatedly.
 - Set `end_turn=false` to continue working; use `end_turn=true` for the last bubble, including `type=choice` with `widget`. Questions complete the Attempt; the human answer starts a new Turn in the same Session.
-- On Ongoing Cards, use `check_in` for healthy / warning / critical.
+- On Ongoing Cards, use `check_in` for healthy / warning / critical: pass `attempt_id` during an owned running Attempt, or omit `attempt_id` and pass `card_id` to record a standalone external check-in on an active Ongoing Card without creating a Turn.
 - Every execution write must use the current `attempt_id`; foreign or stale Attempts reject writes.
 - Reuse the same `idempotency_key` when retrying the same logical Event write.
 

@@ -35,7 +35,7 @@ func registerTools(server *mcp.Server, dataStore *store.Store, sessionService *a
 	mcp.AddTool(server, &mcp.Tool{Name: "claim_attempt", Description: "Atomically claim/start the oldest pending Turn for this Card. Repeated claim by the same OAuth Source reuses its current Attempt."}, claimAttemptHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "heartbeat_attempt", Description: "Extend the lease of a running Attempt owned by this OAuth Source. Heartbeat never writes Timeline."}, heartbeatAttemptHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "reply_message", Description: "Publish one separate user-visible message bubble for the authenticated Attempt; may be called multiple times. To send images, use type=text with the images field (direct HTTPS image URLs, up to 8; content may be omitted for an image-only bubble)—never use Markdown ![alt](url) or type=attachment for images (attachment is only for non-image file downloads). end_turn finishes the Attempt, including choice messages; a human answer starts a new Turn."}, replyMessageHandler(dataStore))
-	mcp.AddTool(server, &mcp.Tool{Name: "check_in", Description: "Record healthy, warning, or critical status for an Ongoing Card through the current Attempt. Keep content concise (1-2 sentences of key takeaways or anomalies) and put detailed issues or full context in reply_message bubbles."}, checkInHandler(dataStore))
+	mcp.AddTool(server, &mcp.Tool{Name: "check_in", Description: "Record healthy, warning, or critical status for an active Ongoing Card. Pass attempt_id when reporting inside a claimed running Attempt, or omit attempt_id and pass card_id to record a standalone external check-in directly without creating a Turn. Keep content concise (1-2 sentences of key takeaways or anomalies) and put detailed issues or full context in reply_message or add_comment."}, checkInHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "finish_attempt", Description: "Finish the authenticated Source's current Attempt as completed or failed."}, finishAttemptHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "confirm_card", Description: "Confirm a Working Todo after verification. When required confirmations are reached, CycleDock moves it to Review; only a human can move Review to Done."}, confirmCardHandler(dataStore))
 }
@@ -408,22 +408,59 @@ func checkInHandler(dataStore *store.Store) mcp.ToolHandlerFor[CheckInInput, Eve
 		if err != nil {
 			return nil, EventOutput{}, err
 		}
-		attemptID, err := parseUUID(input.AttemptID, "attempt_id")
-		if err != nil {
-			return nil, EventOutput{}, err
-		}
-		attempt, err := dataStore.GetAttempt(ctx, actor.WorkspaceID, attemptID)
-		if err != nil {
-			return nil, EventOutput{}, stableToolError(err)
-		}
-		status := domain.CheckinStatus(input.Status)
+		status := domain.CheckinStatus(strings.TrimSpace(input.Status))
 		if status != domain.CheckinHealthy && status != domain.CheckinWarning && status != domain.CheckinCritical {
 			return nil, EventOutput{}, errors.New("INVALID_REQUEST: status must be healthy, warning, or critical")
 		}
-		eventID, reused, err := dataStore.AddAttemptEvent(ctx, store.AttemptEventParams{
-			WorkspaceID: actor.WorkspaceID, CardID: attempt.CardID,
-			AttemptID: attemptID, RunnerSourceID: actor.SourceID,
-			Type: domain.EventTypeCheckin, Content: input.Content, Checkin: &status,
+
+		attemptIDRaw := strings.TrimSpace(input.AttemptID)
+		cardIDRaw := strings.TrimSpace(input.CardID)
+		if attemptIDRaw == "" && cardIDRaw == "" {
+			return nil, EventOutput{}, errors.New("INVALID_REQUEST: either attempt_id or card_id is required")
+		}
+
+		if attemptIDRaw != "" {
+			attemptID, err := parseUUID(attemptIDRaw, "attempt_id")
+			if err != nil {
+				return nil, EventOutput{}, err
+			}
+			var expectedCardID uuid.UUID
+			if cardIDRaw != "" {
+				expectedCardID, err = parseUUID(cardIDRaw, "card_id")
+				if err != nil {
+					return nil, EventOutput{}, err
+				}
+			}
+			attempt, err := dataStore.GetAttempt(ctx, actor.WorkspaceID, attemptID)
+			if err != nil {
+				return nil, EventOutput{}, stableToolError(err)
+			}
+			// 同时传 attempt_id 和 card_id 时显式核对归属，避免写错卡片却静默成功。
+			if expectedCardID != uuid.Nil && attempt.CardID != expectedCardID {
+				return nil, EventOutput{}, errors.New("INVALID_REQUEST: card_id does not match attempt_id")
+			}
+			eventID, reused, err := dataStore.AddAttemptEvent(ctx, store.AttemptEventParams{
+				WorkspaceID: actor.WorkspaceID, CardID: attempt.CardID,
+				AttemptID: attemptID, RunnerSourceID: actor.SourceID,
+				Type: domain.EventTypeCheckin, Content: input.Content, Checkin: &status,
+				IdempotencyKey: input.IdempotencyKey,
+			})
+			if err != nil {
+				return nil, EventOutput{}, stableToolError(err)
+			}
+			return nil, EventOutput{EventID: eventID.String(), Reused: reused}, nil
+		}
+
+		cardID, err := parseUUID(cardIDRaw, "card_id")
+		if err != nil {
+			return nil, EventOutput{}, err
+		}
+		eventID, reused, err := dataStore.AddAgentCheckIn(ctx, store.AgentCheckInParams{
+			WorkspaceID:    actor.WorkspaceID,
+			CardID:         cardID,
+			SourceID:       actor.SourceID,
+			Status:         status,
+			Content:        input.Content,
 			IdempotencyKey: input.IdempotencyKey,
 		})
 		if err != nil {

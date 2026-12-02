@@ -57,7 +57,7 @@ Extends the lease of a running Attempt owned by this Source. No Timeline Event i
 Publishes one user-visible bubble for the owned Attempt. Required: `attempt_id`, `type` (`text`, `attachment`, `choice`), `idempotency_key`, and `end_turn`. Text requires `content`; attachment uses HTTPS `url` with optional `alt`; text/attachment may include `images` (HTTPS URLs); choice requires `widget.question` and 2–8 `widget.options` of `{value,label}`, plus `end_turn=true`. Every call is a distinct durable bubble. A terminal text or attachment ends the Attempt; terminal choice enters `waiting_human` and resumes after Human reply.
 
 ### check_in
-Writes healthy / warning / critical for an Ongoing Card through the owned current Attempt. Requires `idempotency_key`.
+Writes `healthy` / `warning` / `critical` for an active Ongoing Card. Pass `attempt_id` when reporting through the owned current Attempt, or omit `attempt_id` and pass `card_id` to record a standalone external check-in directly without creating a Turn (if both are provided, `card_id` must match the Attempt's Card). Keep `content` concise (1–2 sentences of key takeaways) and require a stable `idempotency_key`.
 
 ### finish_attempt
 Outcomes:
