@@ -52,6 +52,41 @@ func TestReplyMessageValidate(t *testing.T) {
 	}
 }
 
+func TestReplyMessageRejectsMarkdownImageInContent(t *testing.T) {
+	// 真实故障参数：模型或外部客户端把图片写进正文，而不是走 images 字段。
+	message := ReplyMessage{
+		Type: "text",
+		Content: "这是截图：\n\n![界面](https://example.com/shot.png)",
+	}
+	err := message.Validate()
+	if !errors.Is(err, domain.ErrConflict) || !strings.Contains(err.Error(), "images") {
+		t.Fatalf("markdown image in content must be rejected with an actionable error: %v", err)
+	}
+
+	// 同样的正文 + 规范 images 字段必须被接受，说明提示能直接指导调用方修正。
+	corrected := ReplyMessage{
+		Type:    "text",
+		Content: "这是截图：",
+		Images:  []string{"https://example.com/shot.png"},
+	}
+	if err := corrected.Validate(); err != nil {
+		t.Fatalf("corrected reply with images field must be accepted: %v", err)
+	}
+
+	// 普通 Markdown 链接与行内引用不应被误伤。
+	for name, content := range map[string]string{
+		"plain link":  "参考 [文档](https://example.com/doc)",
+		"inline code": "用 images 字段，不要用 ![alt](url)",
+	} {
+		t.Run(name, func(t *testing.T) {
+			msg := ReplyMessage{Type: "text", Content: content}
+			if err := msg.Validate(); err != nil {
+				t.Fatalf("harmless text must be accepted: %v", err)
+			}
+		})
+	}
+}
+
 func TestReplyMessageRejectsTextWidgetWithActionableError(t *testing.T) {
 	// 真实故障参数：正文已经完整，但文本消息错误地携带选择题。
 	message := ReplyMessage{

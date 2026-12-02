@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -61,6 +62,11 @@ func validReplyURL(raw string) bool {
 		u.User == nil && u.Fragment == "" && !strings.ContainsAny(raw, "\r\n")
 }
 
+// markdownImagePattern 匹配正文里真正的 Markdown 图片嵌入 ![alt](http... 或 ![alt](data:...)。
+// 图片必须走 images 字段，否则前端会把远程图片当普通 Markdown 渲染，绕过图片数量与来源约束。
+// 只匹配带 URL scheme 的形式，这样模型在正文里说明 "不要用 ![alt](url)" 不会被误伤。
+var markdownImagePattern = regexp.MustCompile(`(?i)!\[[^\]]*\]\(\s*(?:https?:|data:)`)
+
 func (m *ReplyMessage) Validate() error {
 	m.Type, _ = agentdata.NormalizeText(strings.TrimSpace(m.Type))
 	m.Content, _ = agentdata.NormalizeText(strings.TrimSpace(m.Content))
@@ -68,6 +74,9 @@ func (m *ReplyMessage) Validate() error {
 	m.Alt, _ = agentdata.NormalizeText(strings.TrimSpace(m.Alt))
 	if len(m.Content) > 20000 || len(m.Alt) > 500 || len(m.Images) > 8 {
 		return fmt.Errorf("%w: reply exceeds size limit", domain.ErrConflict)
+	}
+	if markdownImagePattern.MatchString(m.Content) {
+		return fmt.Errorf("%w: content must not embed Markdown images; put HTTPS image URLs in images and keep content as text", domain.ErrConflict)
 	}
 	for i := range m.Images {
 		m.Images[i], _ = agentdata.NormalizeText(strings.TrimSpace(m.Images[i]))

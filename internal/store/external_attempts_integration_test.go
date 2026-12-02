@@ -326,3 +326,118 @@ func TestExternalOAuthClaimsHumanReplyAndScheduleTurns(t *testing.T) {
 		t.Fatalf("expected error summary %q, got %q", "superseded by interrupting agent turn", supersededAttempt.ErrorSummary)
 	}
 }
+
+func TestClaimMetadataAndExternalClaimWorkspaceNotification(t *testing.T) {
+	s := requireIntegration(t)
+	f := newFixture(t, s, domain.CardKindTodo)
+	ctx := context.Background()
+
+	external, err := s.CreateSource(ctx, f.WorkspaceID, domain.SourceKindOAuthClient, "Google Antigravity")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateHumanTurn(
+		ctx, f.WorkspaceID, f.CardID, f.HumanID,
+		"请推进前端认领效果与认领时间", uuid.NewString(), domain.DispatchModeEnqueue,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var notified []uuid.UUID
+	s.SetWorkspaceChangedNotifier(func(wsID uuid.UUID) {
+		mu.Lock()
+		notified = append(notified, wsID)
+		mu.Unlock()
+	})
+	t.Cleanup(func() {
+		s.SetWorkspaceChangedNotifier(nil)
+	})
+
+	claimedAt := time.Date(2026, 12, 1, 13, 45, 12, 0, time.UTC)
+	claim, err := s.ClaimCardTurnAttempt(
+		ctx, f.WorkspaceID, f.CardID, external.ID, claimedAt, 2*time.Minute,
+	)
+	if err != nil {
+		t.Fatalf("claim external attempt: %v", err)
+	}
+	if claim.Reused {
+		t.Fatalf("expected fresh claim, got reused=%v", claim.Reused)
+	}
+
+	mu.Lock()
+	afterClaimCount := len(notified)
+	mu.Unlock()
+	if afterClaimCount != 1 || notified[0] != f.WorkspaceID {
+		t.Fatalf("workspace notifications after claim = %v, want 1 for %s", notified, f.WorkspaceID)
+	}
+
+	// 同一执行方重复认领已处于 running 状态的 Attempt，属于幂等复用，不应重复唤醒工作区 SSE。
+	reusedClaim, err := s.ClaimCardTurnAttempt(
+		ctx, f.WorkspaceID, f.CardID, external.ID, claimedAt.Add(5*time.Second), 2*time.Minute,
+	)
+	if err != nil || !reusedClaim.Reused || reusedClaim.Attempt.ID != claim.Attempt.ID {
+		t.Fatalf("reused claim = %+v err=%v", reusedClaim, err)
+	}
+	mu.Lock()
+	afterReuseCount := len(notified)
+	mu.Unlock()
+	if afterReuseCount != 1 {
+		t.Fatalf("reused running claim should not re-notify workspace, got %d notifications", afterReuseCount)
+	}
+
+	activeSummaries, err := s.ListProjectActiveCardSummaries(ctx, f.WorkspaceID, f.ProjectID, f.HumanID)
+	if err != nil {
+		t.Fatalf("list active summaries: %v", err)
+	}
+	var foundActive bool
+	for _, row := range activeSummaries {
+		if row.ID != f.CardID {
+			continue
+		}
+		foundActive = true
+		if !row.CurrentAttemptStatus.Valid || row.CurrentAttemptStatus.String != "running" {
+			t.Fatalf("active summary status = %+v, want running", row.CurrentAttemptStatus)
+		}
+		if !row.CurrentAttemptStartedAt.Valid || !row.CurrentAttemptStartedAt.Time.UTC().Equal(claimedAt) {
+			t.Fatalf("active summary started_at = %+v, want %v", row.CurrentAttemptStartedAt, claimedAt)
+		}
+		if !row.CurrentAttemptRunnerName.Valid || row.CurrentAttemptRunnerName.String != "Google Antigravity" {
+			t.Fatalf("active summary runner_name = %+v, want Google Antigravity", row.CurrentAttemptRunnerName)
+		}
+		if !row.CurrentAttemptRunnerKind.Valid || row.CurrentAttemptRunnerKind.String != string(domain.SourceKindOAuthClient) {
+			t.Fatalf("active summary runner_kind = %+v, want oauth_client", row.CurrentAttemptRunnerKind)
+		}
+	}
+	if !foundActive {
+		t.Fatalf("card %s not found in active summaries", f.CardID)
+	}
+
+	currentView, err := s.CurrentAttemptView(ctx, f.WorkspaceID, f.CardID)
+	if err != nil || currentView == nil {
+		t.Fatalf("current attempt view = %+v err=%v", currentView, err)
+	}
+	if currentView.RunnerName != "Google Antigravity" || currentView.RunnerKind != domain.SourceKindOAuthClient {
+		t.Fatalf("current attempt runner = %q (%q), want Google Antigravity (oauth_client)", currentView.RunnerName, currentView.RunnerKind)
+	}
+	if currentView.StartedAt == nil || !currentView.StartedAt.UTC().Equal(claimedAt) {
+		t.Fatalf("current attempt started_at = %v, want %v", currentView.StartedAt, claimedAt)
+	}
+
+	if err := s.CompleteAttempt(ctx, f.WorkspaceID, f.CardID, claim.Attempt.ID, external.ID, claimedAt.Add(time.Minute)); err != nil {
+		t.Fatalf("complete attempt: %v", err)
+	}
+	afterDoneSummaries, err := s.ListProjectActiveCardSummaries(ctx, f.WorkspaceID, f.ProjectID, f.HumanID)
+	if err != nil {
+		t.Fatalf("list summaries after complete: %v", err)
+	}
+	for _, row := range afterDoneSummaries {
+		if row.ID != f.CardID {
+			continue
+		}
+		if row.CurrentAttemptStatus.Valid || row.CurrentAttemptStartedAt.Valid || row.CurrentAttemptRunnerName.Valid || row.CurrentAttemptRunnerKind.Valid {
+			t.Fatalf("expected claim fields cleared after completion, got status=%+v started=%+v runner=%+v kind=%+v",
+				row.CurrentAttemptStatus, row.CurrentAttemptStartedAt, row.CurrentAttemptRunnerName, row.CurrentAttemptRunnerKind)
+		}
+	}
+}

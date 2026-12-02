@@ -44,6 +44,11 @@ import { useUnreadDividerSession } from "../timeline/useUnreadDividerSession";
 import { ConversationSkeleton } from "../timeline/ConversationSkeleton";
 import { CardHeaderInfoCard } from "./CardHeaderInfoCard";
 import { CardStatusSwitch } from "./CardStatusSwitch";
+import { CardStatusDot } from "../../shared/ui/CardStatusDot";
+import {
+  formatClaimSummary,
+  getCardClaim,
+} from "../../shared/lib/card-claim";
 import { OngoingHealthBadge } from "../../shared/ui/OngoingHealthBadge";
 import { PendingTurnQueue } from "./PendingTurnQueue";
 import { ConversationComposer } from "./ConversationComposer";
@@ -879,6 +884,11 @@ function CardPageContent({
     liveTask?.completed_step_count || 0,
     liveTaskTotal || liveTask?.completed_step_count || 0,
   );
+  const activeClaim =
+    activeAttemptStatus === "completed" ? null : getCardClaim(card);
+  const headerTitle = activeClaim
+    ? `${card.title || t("任务详情")} · ${formatClaimSummary(activeClaim, t)}`
+    : card.title || t("任务详情");
   const titleStatusDotClass =
     card.kind === "todo"
       ? card.todo_state === "working"
@@ -936,19 +946,25 @@ function CardPageContent({
               aria-expanded={infoOpen}
               aria-label={t("任务详情")}
               onClick={() => setInfoOpen((prev) => !prev)}
-              title={card.title || t("任务详情")}
+              title={headerTitle}
               className={`pointer-events-auto inline-flex h-8 min-w-0 max-w-[64vw] items-center gap-1.5 rounded-lg border px-2.5 text-xs shadow-xs transition ${
                 infoOpen
                   ? "border-primary/40 bg-primary/10 text-primary font-semibold"
                   : "border-line bg-surface text-foreground hover:bg-muted"
               }`}
             >
-              {titleStatusDotClass && (
+              {activeClaim ? (
+                <CardStatusDot
+                  status="answering"
+                  claim={card}
+                  className="size-2"
+                />
+              ) : titleStatusDotClass ? (
                 <span
                   aria-hidden="true"
                   className={`size-1.5 shrink-0 rounded-full ${titleStatusDotClass}`}
                 />
-              )}
+              ) : null}
               <span className="truncate font-medium">
                 {card.title ||
                   (isDiscussion
@@ -1192,15 +1208,21 @@ function CardPageContent({
             <button
               type="button"
               onClick={() => setInfoOpen((prev) => !prev)}
-              title={card.title || t("任务详情")}
+              title={headerTitle}
               className="inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg border border-line/80 bg-surface/90 px-3 text-xs font-medium text-foreground shadow-xs backdrop-blur-xs transition hover:bg-muted"
             >
-              {titleStatusDotClass && (
+              {activeClaim ? (
+                <CardStatusDot
+                  status="answering"
+                  claim={card}
+                  className="size-2"
+                />
+              ) : titleStatusDotClass ? (
                 <span
                   aria-hidden="true"
                   className={`size-1.5 shrink-0 rounded-full ${titleStatusDotClass}`}
                 />
-              )}
+              ) : null}
               <span className="truncate">
                 {card.title ||
                   (isDiscussion

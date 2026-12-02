@@ -562,6 +562,9 @@ SELECT
         LIMIT 1
     ), 'unknown')::text AS health,
     current_attempt.status AS current_attempt_status,
+    current_attempt.started_at AS current_attempt_started_at,
+    current_attempt_runner.name AS current_attempt_runner_name,
+    current_attempt_runner.kind AS current_attempt_runner_kind,
     COALESCE((
         SELECT a.status
         FROM turn_attempts a
@@ -610,6 +613,9 @@ LEFT JOIN turn_attempts current_attempt
   ON current_attempt.workspace_id = c.workspace_id
  AND current_attempt.card_id = c.id
  AND current_attempt.status IN ('queued', 'running')
+LEFT JOIN sources current_attempt_runner
+  ON current_attempt_runner.workspace_id = current_attempt.workspace_id
+ AND current_attempt_runner.id = current_attempt.runner_source_id
 LEFT JOIN card_read_cursors read_cursor
   ON read_cursor.workspace_id = c.workspace_id
  AND read_cursor.card_id = c.id
@@ -650,6 +656,9 @@ type ListProjectActiveCardSummariesRow struct {
 	BuiltinAgentEnabled      bool              `json:"builtin_agent_enabled"`
 	Health                   string            `json:"health"`
 	CurrentAttemptStatus     sqldb.Text        `json:"current_attempt_status"`
+	CurrentAttemptStartedAt  sqldb.Timestamptz `json:"current_attempt_started_at"`
+	CurrentAttemptRunnerName sqldb.Text        `json:"current_attempt_runner_name"`
+	CurrentAttemptRunnerKind sqldb.Text        `json:"current_attempt_runner_kind"`
 	LatestAttemptStatus      string            `json:"latest_attempt_status"`
 	LatestMessageSequence    int64             `json:"latest_message_sequence"`
 	LastReadMessageSequence  int64             `json:"last_read_message_sequence"`
@@ -692,6 +701,9 @@ func (q *Queries) ListProjectActiveCardSummaries(ctx context.Context, arg ListPr
 			&i.BuiltinAgentEnabled,
 			&i.Health,
 			&i.CurrentAttemptStatus,
+			&i.CurrentAttemptStartedAt,
+			&i.CurrentAttemptRunnerName,
+			&i.CurrentAttemptRunnerKind,
 			&i.LatestAttemptStatus,
 			&i.LatestMessageSequence,
 			&i.LastReadMessageSequence,
@@ -881,6 +893,9 @@ SELECT
         LIMIT 1
     ), 'unknown')::text AS health,
     current_attempt.status AS current_attempt_status,
+    current_attempt.started_at AS current_attempt_started_at,
+    current_attempt_runner.name AS current_attempt_runner_name,
+    current_attempt_runner.kind AS current_attempt_runner_kind,
     COALESCE((
         SELECT a.status
         FROM turn_attempts a
@@ -929,6 +944,9 @@ LEFT JOIN turn_attempts current_attempt
   ON current_attempt.workspace_id = c.workspace_id
  AND current_attempt.card_id = c.id
  AND current_attempt.status IN ('queued', 'running')
+LEFT JOIN sources current_attempt_runner
+  ON current_attempt_runner.workspace_id = current_attempt.workspace_id
+ AND current_attempt_runner.id = current_attempt.runner_source_id
 LEFT JOIN card_read_cursors read_cursor
   ON read_cursor.workspace_id = c.workspace_id
  AND read_cursor.card_id = c.id
@@ -968,6 +986,9 @@ type ListProjectCardSummariesRow struct {
 	BuiltinAgentEnabled      bool              `json:"builtin_agent_enabled"`
 	Health                   string            `json:"health"`
 	CurrentAttemptStatus     sqldb.Text        `json:"current_attempt_status"`
+	CurrentAttemptStartedAt  sqldb.Timestamptz `json:"current_attempt_started_at"`
+	CurrentAttemptRunnerName sqldb.Text        `json:"current_attempt_runner_name"`
+	CurrentAttemptRunnerKind sqldb.Text        `json:"current_attempt_runner_kind"`
 	LatestAttemptStatus      string            `json:"latest_attempt_status"`
 	LatestMessageSequence    int64             `json:"latest_message_sequence"`
 	LastReadMessageSequence  int64             `json:"last_read_message_sequence"`
@@ -1010,6 +1031,9 @@ func (q *Queries) ListProjectCardSummaries(ctx context.Context, arg ListProjectC
 			&i.BuiltinAgentEnabled,
 			&i.Health,
 			&i.CurrentAttemptStatus,
+			&i.CurrentAttemptStartedAt,
+			&i.CurrentAttemptRunnerName,
+			&i.CurrentAttemptRunnerKind,
 			&i.LatestAttemptStatus,
 			&i.LatestMessageSequence,
 			&i.LastReadMessageSequence,
@@ -1106,6 +1130,9 @@ SELECT
         LIMIT 1
     ), 'unknown')::text AS health,
     current_attempt.status AS current_attempt_status,
+    current_attempt.started_at AS current_attempt_started_at,
+    current_attempt_runner.name AS current_attempt_runner_name,
+    current_attempt_runner.kind AS current_attempt_runner_kind,
     COALESCE((
         SELECT a.status
         FROM turn_attempts a
@@ -1154,6 +1181,9 @@ LEFT JOIN turn_attempts current_attempt
   ON current_attempt.workspace_id = c.workspace_id
  AND current_attempt.card_id = c.id
  AND current_attempt.status IN ('queued', 'running')
+LEFT JOIN sources current_attempt_runner
+  ON current_attempt_runner.workspace_id = current_attempt.workspace_id
+ AND current_attempt_runner.id = current_attempt.runner_source_id
 LEFT JOIN card_read_cursors read_cursor
   ON read_cursor.workspace_id = c.workspace_id
  AND read_cursor.card_id = c.id
@@ -1198,6 +1228,9 @@ type ListProjectDoneCardsPagedRow struct {
 	BuiltinAgentEnabled      bool              `json:"builtin_agent_enabled"`
 	Health                   string            `json:"health"`
 	CurrentAttemptStatus     sqldb.Text        `json:"current_attempt_status"`
+	CurrentAttemptStartedAt  sqldb.Timestamptz `json:"current_attempt_started_at"`
+	CurrentAttemptRunnerName sqldb.Text        `json:"current_attempt_runner_name"`
+	CurrentAttemptRunnerKind sqldb.Text        `json:"current_attempt_runner_kind"`
 	LatestAttemptStatus      string            `json:"latest_attempt_status"`
 	LatestMessageSequence    int64             `json:"latest_message_sequence"`
 	LastReadMessageSequence  int64             `json:"last_read_message_sequence"`
@@ -1246,6 +1279,9 @@ func (q *Queries) ListProjectDoneCardsPaged(ctx context.Context, arg ListProject
 			&i.BuiltinAgentEnabled,
 			&i.Health,
 			&i.CurrentAttemptStatus,
+			&i.CurrentAttemptStartedAt,
+			&i.CurrentAttemptRunnerName,
+			&i.CurrentAttemptRunnerKind,
 			&i.LatestAttemptStatus,
 			&i.LatestMessageSequence,
 			&i.LastReadMessageSequence,

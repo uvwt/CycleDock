@@ -382,6 +382,9 @@ const cards = [
     description: "重点检查最近24小时的 Docker 和系统错误日志",
     todo_state: "working",
     current_attempt_status: "running",
+    current_attempt_started_at: new Date(Date.now() - 8 * 60 * 1000).toISOString(),
+    current_attempt_runner_name: "Cycle Agent",
+    current_attempt_runner_kind: "cycle_agent",
     pending_tool_approval_count: 1,
     created_at: now(),
     updated_at: now(),
@@ -459,7 +462,8 @@ const events = {
       content: "检查一下 RN 最近的错误日志。",
       actor_kind: "human",
       actor_name: "测试用户",
-      created_at: now(),
+      // 触发 attempt-running（8 分钟前开始）的人类提问，时间需早于认领开始时间以保证因果顺序。
+      created_at: hoursAgo(0.15),
     },
     {
       id: "event-4",
@@ -497,7 +501,8 @@ const events = {
       actor_kind: "cycle_agent",
       actor_name: "Cycle Agent",
       attempt_id: "attempt-completed",
-      created_at: now(),
+      // 归属上一轮 attempt-completed（hoursAgo(1) ~ hoursAgo(0.9)），与 finished_at 对齐避免压到当前轮之后。
+      created_at: hoursAgo(0.9),
     },
     {
       id: "event-tool-approval-1",
@@ -676,7 +681,9 @@ function details(id) {
           status: card.current_attempt_status,
           current_stage: "分析错误日志",
           created_at: now(),
-          started_at: new Date(Date.now() - 32000).toISOString(),
+          started_at:
+            card.current_attempt_started_at ||
+            new Date(Date.now() - 32000).toISOString(),
         }
       : null,
     pending_turns: cardPendingTurns[id] || [],

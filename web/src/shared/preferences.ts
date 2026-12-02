@@ -264,6 +264,10 @@ const en = {
   工作空间权限由服务端维护: "Workspace permissions are enforced by the server",
   "登录 CycleDock": "Sign in to CycleDock",
   跨卡片委派: "Delegated",
+  外部评论: "External comment",
+  来源卡片: "Source card",
+  未命名卡片: "Untitled card",
+  "查看来源会话: {{title}}": "View source session: {{title}}",
   继续进入你的工作空间: "Continue to your workspace",
   使用: "Continue with",
   登录: "Sign in",
@@ -1014,7 +1018,7 @@ const en = {
   "展开全部 ({{count}})": "Show all ({{count}})",
   展开全部: "Show all",
   收起: "Collapse",
-  "内置 Cycle Agent": "Built-in Cycle Agent",
+  "管理内置 Agent 开关": "Manage built-in Agent switch",
   "启动内置 Cycle Agent": "Enable built-in Cycle Agent",
   "控制是否启动内置 Cycle Agent 自动认领并执行工作区任务。关闭后仍可正常在卡片中发送消息、触发定时计划与监控，待处理 Turn 将留给外部 MCP 客户端认领。":
     "Control whether the built-in Cycle Agent automatically claims and executes turns in this workspace. When off, you can still send messages, run schedules, and trigger watchers for external MCP clients to claim.",
@@ -1035,7 +1039,6 @@ const en = {
     "The built-in Cycle Agent is disabled on this deployment. New messages stay in the pending queue for external MCP clients to claim.",
   "内置 Cycle Agent 已关闭，新消息将保留在待处理队列，等待外部 MCP 客户端认领。":
     "Built-in Cycle Agent is turned off. New messages stay in the pending queue for external MCP clients to claim.",
-  "管理内置 Agent 开关": "Manage built-in Agent switch",
   "已开启本卡内置 Cycle Agent": "Built-in Cycle Agent enabled for this card",
   "已关闭本卡内置 Cycle Agent": "Built-in Cycle Agent disabled for this card",
   "内置 Agent 开关更新失败": "Failed to update built-in Agent switch",
@@ -1057,8 +1060,21 @@ const en = {
   "已关闭内置 Cycle Agent，仅外部认领":
     "Built-in Cycle Agent is off; external claim only",
   仅外部认领: "External only",
-  外部认领: "External",
+  外部认领: "External claim",
   外部: "Ext",
+  已认领: "Claimed",
+  "{{name}} 已认领": "Claimed by {{name}}",
+  "认领于 {{time}}": "Claimed {{time}}",
+  "认领时间：{{time}}": "Claimed at {{time}}",
+  "已持续 {{duration}}": "Elapsed {{duration}}",
+  认领状态: "Claim status",
+  认领者: "Claimed by",
+  认领时间: "Claimed at",
+  持续时长: "Elapsed",
+  外部客户端: "External client",
+  刚刚: "Just now",
+  "内置 Cycle": "Built-in Cycle",
+  "Agent 正在回答…": "Agent is responding…",
 } as const;
 
 void i18n.use(initReactI18next).init({

@@ -411,7 +411,7 @@ button:disabled {
   border-radius: 1rem;
   animation: quote-jump-flash 1.6s ease-out;
 }
-/* 减少动态效果模式下限制动画仅执行 1 次，保留 0.01ms 时长以兼容 Radix UI 等依赖 animationend 的卸载逻辑，同时避免 infinite 动画高频闪烁与错峰相位归零 */
+/* 减少动态效果模式下限制通用动画仅执行 1 次，保留 0.01ms 时长以兼容 Radix UI 等依赖 animationend 的卸载逻辑，同时避免装饰性 infinite 动画高频闪烁 */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -420,6 +420,12 @@ button:disabled {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+
+  /* 聊天气泡等待三点属于核心运行态进度反馈：在 Windows 关闭系统动画 / RDP 触发 reduce 时仍保留错峰跳动，避免界面看似卡死 */
+  .chat-loading-dot {
+    animation-duration: 1s !important;
+    animation-iteration-count: infinite !important;
   }
 }
 

@@ -9,6 +9,12 @@ import { keys, queryClient } from "../../app/query";
 import type { Card, CardDetail } from "../../shared/api/types";
 import { patchCachedCard } from "../../shared/lib/card-cache";
 import { useCardBuiltInAgentToggle } from "../../shared/lib/useCardBuiltInAgentToggle";
+import {
+  EXTERNAL_CLAIM_SOLID_CLASS,
+  EXTERNAL_CLAIM_TEXT_CLASS,
+  formatClaimSummary,
+  getCardClaim,
+} from "../../shared/lib/card-claim";
 import { useCardNotificationMute } from "../../shared/lib/useCardNotificationMute";
 import { useAgentStatus } from "../models/useAgentStatus";
 import type { TaskProgress } from "../../shared/realtime/cardStreamState";
@@ -245,6 +251,12 @@ export function CardHeaderInfoCard({
   const globalBuiltInDisabled =
     agentStatus.data?.builtin_agent_enabled === false;
   const cardBuiltInEnabled = card.builtin_agent_enabled !== false;
+  // 卡片详情若已拿到 current_attempt 快照，以其实时状态为准，避免流式结束后残留旧认领信息。
+  const claim = detail
+    ? detail.current_attempt?.status === "running"
+      ? getCardClaim(card)
+      : null
+    : getCardClaim(card);
 
   const showDistinctTaskTitle = Boolean(
     task?.title?.trim() && task.title.trim() !== card.title.trim(),
@@ -288,6 +300,24 @@ export function CardHeaderInfoCard({
         <h2 className="text-sm font-semibold leading-snug text-foreground break-words">
           {card.title}
         </h2>
+        {claim && (
+          // 认领来源与时间沿用元信息小字，不额外加徽章；颜色与状态点保持一致（内置绿 / 外部紫）。
+          <div
+            className={`flex items-center gap-1.5 text-[11px] tabular-nums ${
+              claim.external
+                ? EXTERNAL_CLAIM_TEXT_CLASS
+                : "text-emerald-600 dark:text-emerald-400"
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className={`size-1.5 shrink-0 rounded-full ${
+                claim.external ? EXTERNAL_CLAIM_SOLID_CLASS : "bg-emerald-500"
+              }`}
+            />
+            <span>{formatClaimSummary(claim, t)}</span>
+          </div>
+        )}
       </div>
 
       {/* 详细描述 */}
