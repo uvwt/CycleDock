@@ -25,10 +25,9 @@ import { keys } from "../../app/query";
 import { ErrorView, Sheet, Skeleton } from "../../shared/ui/components";
 import { ContextSidebarSkeleton } from "../../shared/ui/ContextSidebar";
 import { CardStatusDot } from "../../shared/ui/CardStatusDot";
-import { CardClaimBadge } from "../../shared/ui/CardClaimBadge";
 import {
-  getCardClaimInfo,
-  useClaimTimeTick,
+  formatClaimSummary,
+  getCardClaim,
 } from "../../shared/lib/card-claim";
 import {
   buildFocusSummary,
@@ -107,14 +106,6 @@ export default function ChatHome() {
     () => buildFocusSummary(cards.data || []),
     [cards.data],
   );
-  const hasClaimedFocusCard = useMemo(
-    () =>
-      focusSummary.cards.some(
-        (card) => !card.notifications_muted && getCardClaimInfo(card).claimed,
-      ),
-    [focusSummary.cards],
-  );
-  const claimNowMs = useClaimTimeTick(hasClaimedFocusCard);
 
   function selectDiscussion(card: Card) {
     setMobileListOpen(false);
@@ -308,9 +299,7 @@ export default function ChatHome() {
                       {focusSummary.cards.slice(0, 6).map((card, index) => {
                         const visualStatus = getFocusCardVisualStatus(card);
                         const reason = getCardFocusReason(card);
-                        const claim = card.notifications_muted
-                          ? getCardClaimInfo(undefined, null)
-                          : getCardClaimInfo(card);
+                        const claim = getCardClaim(card);
                         const kindLabel =
                           card.kind === "discussion"
                             ? t("讨论")
@@ -321,22 +310,18 @@ export default function ChatHome() {
                           <button
                             key={card.id}
                             type="button"
-                            data-claimed={claim.claimed ? "true" : undefined}
                             onClick={() => openFocusCard(card)}
                             // 手机端最多展示前 3 条，避免挤压输入框与软键盘空间；平板/桌面端展示最多 6 条
                             className={`${
                               index >= 3 ? "hidden sm:flex" : "flex"
-                            } group items-center justify-between gap-2.5 rounded-xl border px-3 py-2.5 text-left shadow-2xs transition active:scale-[0.99] ${
-                              claim.claimed
-                                ? "claimed-card-shimmer border-emerald-500/40 bg-emerald-500/[0.04] hover:border-emerald-500/65 hover:bg-emerald-500/[0.08] dark:border-emerald-400/35 dark:bg-emerald-500/[0.07]"
-                                : "border-line/80 bg-canvas/70 hover:border-line hover:bg-muted/60"
-                            }`}
+                            } group items-center justify-between gap-2.5 rounded-xl border border-line/80 bg-canvas/70 px-3 py-2.5 text-left shadow-2xs transition hover:border-line hover:bg-muted/60 active:scale-[0.99]`}
                           >
                             <div className="flex min-w-0 flex-1 items-center gap-2">
                               {visualStatus !== "idle" ? (
                                 <CardStatusDot
                                   status={visualStatus}
                                   className="size-2.5"
+                                  claim={card}
                                 />
                               ) : card.kind === "discussion" ? (
                                 <MessageSquare className="size-3.5 shrink-0 text-indigo-500" />
@@ -392,19 +377,22 @@ export default function ChatHome() {
                                   {t("需留意")}
                                 </span>
                               )}
-                              {reason === "answering" &&
-                                (claim.claimed ? (
-                                  <CardClaimBadge
-                                    claim={claim}
-                                    nowMs={claimNowMs}
-                                    variant="pill"
-                                    showRunner={false}
-                                  />
-                                ) : (
-                                  <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
-                                    {t("运行中")}
-                                  </span>
-                                ))}
+                              {reason === "answering" && (
+                                <span
+                                  title={
+                                    claim
+                                      ? formatClaimSummary(claim, t)
+                                      : undefined
+                                  }
+                                  className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                                    claim?.external
+                                      ? "bg-violet-500/10 text-violet-700 dark:text-violet-300"
+                                      : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                                  }`}
+                                >
+                                  {t("运行中")}
+                                </span>
+                              )}
                               {reason === "unread" && (
                                 <span className="rounded-full bg-sky-500/10 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
                                   {t("新消息")}

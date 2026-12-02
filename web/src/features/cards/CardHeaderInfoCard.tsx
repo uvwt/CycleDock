@@ -1,6 +1,6 @@
 import { Suspense, lazy, useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Link2, ListChecks, Calendar, Activity, Bell, BellOff, Check, CheckCircle2, Clock, AlertCircle, X, ChevronDown, ChevronUp, Sparkles } from "lucide-react";
+import { Link2, ListChecks, Calendar, Activity, Bell, BellOff, Check, CheckCircle2, Clock, AlertCircle, X, ChevronDown, ChevronUp } from "lucide-react";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
@@ -8,13 +8,7 @@ import { api } from "../../shared/api/client";
 import { keys, queryClient } from "../../app/query";
 import type { Card, CardDetail } from "../../shared/api/types";
 import { patchCachedCard } from "../../shared/lib/card-cache";
-import {
-  formatClaimElapsed,
-  formatClaimFullTime,
-  getCardClaimInfo,
-  useClaimTimeTick,
-  type CardClaimInfo,
-} from "../../shared/lib/card-claim";
+import { formatClaimSummary, getCardClaim } from "../../shared/lib/card-claim";
 import { useCardNotificationMute } from "../../shared/lib/useCardNotificationMute";
 import type { TaskProgress } from "../../shared/realtime/cardStreamState";
 import { Badge } from "../../shared/ui/badge";
@@ -174,7 +168,6 @@ export function CardHeaderInfoCard({
   detail,
   projectCards = [],
   task,
-  claim: claimProp,
   variant = "popover",
   onSync,
   onClose,
@@ -183,7 +176,6 @@ export function CardHeaderInfoCard({
   detail?: CardDetail;
   projectCards?: Card[];
   task?: TaskProgress;
-  claim?: CardClaimInfo;
   variant?: "popover" | "sheet";
   onSync?: () => Promise<void>;
   onClose?: () => void;
@@ -247,18 +239,12 @@ export function CardHeaderInfoCard({
   );
   const toggleMute = useCardNotificationMute(card);
   const isMuted = Boolean(card.notifications_muted);
-  const claim = useMemo(
-    () =>
-      claimProp ??
-      getCardClaimInfo(
-        card,
-        detail ? detail.current_attempt : undefined,
-      ),
-    [claimProp, card, detail],
-  );
-  const claimNowMs = useClaimTimeTick(claim.claimed);
-  const claimFullTime = formatClaimFullTime(claim.claimedAt);
-  const claimElapsed = formatClaimElapsed(claim.claimedAt, claimNowMs, t);
+  // 卡片详情若已拿到 current_attempt 快照，以其实时状态为准，避免流式结束后残留旧认领信息。
+  const claim = detail
+    ? detail.current_attempt?.status === "running"
+      ? getCardClaim(card)
+      : null
+    : getCardClaim(card);
 
   const showDistinctTaskTitle = Boolean(
     task?.title?.trim() && task.title.trim() !== card.title.trim(),
@@ -302,62 +288,25 @@ export function CardHeaderInfoCard({
         <h2 className="text-sm font-semibold leading-snug text-foreground break-words">
           {card.title}
         </h2>
+        {claim && (
+          // 认领来源与时间沿用元信息小字，不额外加徽章；颜色与状态点保持一致（内置绿 / 外部紫）。
+          <div
+            className={`flex items-center gap-1.5 text-[11px] tabular-nums ${
+              claim.external
+                ? "text-violet-600 dark:text-violet-400"
+                : "text-emerald-600 dark:text-emerald-400"
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className={`size-1.5 shrink-0 rounded-full ${
+                claim.external ? "bg-violet-500" : "bg-emerald-500"
+              }`}
+            />
+            <span>{formatClaimSummary(claim, t)}</span>
+          </div>
+        )}
       </div>
-
-      {/* 当前认领状态与认领时间（仅在存在运行中 Attempt 时展示） */}
-      {claim.claimed && (
-        <div
-          data-testid="card-claim-info"
-          className="claimed-card-shimmer rounded-xl border border-emerald-500/35 bg-emerald-500/[0.05] px-3 py-2.5 space-y-2 dark:border-emerald-400/30 dark:bg-emerald-500/[0.08]"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-              <span className="relative flex size-2 shrink-0">
-                <span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-                <span className="relative inline-flex size-2 rounded-full bg-emerald-500" />
-              </span>
-              <span>{t("认领状态")}</span>
-            </span>
-            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
-              <Sparkles className="size-2.5 shrink-0" />
-              <span>
-                {claim.isExternal
-                  ? t("外部客户端")
-                  : claim.runnerKind === "cycle_agent"
-                    ? t("内置 Agent")
-                    : t("已认领")}
-              </span>
-            </span>
-          </div>
-          <div className="space-y-1 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-muted-foreground">{t("认领者")}</span>
-              <span className="truncate font-medium text-foreground">
-                {claim.runnerName || t("已认领")}
-              </span>
-            </div>
-            {claimFullTime && (
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted-foreground">{t("认领时间")}</span>
-                <span
-                  data-claimed-time="true"
-                  className="font-mono text-[11px] tabular-nums text-foreground"
-                >
-                  {claimFullTime}
-                </span>
-              </div>
-            )}
-            {claimElapsed && (
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted-foreground">{t("持续时长")}</span>
-                <span className="tabular-nums font-medium text-emerald-700 dark:text-emerald-300">
-                  {claimElapsed}
-                </span>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
 
       {/* 详细描述 */}
       {card.description?.trim() ? (

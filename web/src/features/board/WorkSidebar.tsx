@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Clock,
   ListChecks,
   Loader2,
   Pin,
@@ -44,12 +43,6 @@ import {
   CardStatusDot,
   getCardVisualStatus,
 } from "../../shared/ui/CardStatusDot";
-import {
-  buildClaimTooltip,
-  formatClaimCompactSubtitle,
-  getCardClaimInfo,
-  useClaimTimeTick,
-} from "../../shared/lib/card-claim";
 import { CardActions } from "../cards/CardActions";
 import { CardRowActionSheet } from "../cards/CardRowActionSheet";
 import { buildCardSwipeActions } from "../cards/card-swipe-actions";
@@ -89,11 +82,6 @@ export function WorkSidebar({
         .sort((a, b) => b.updated_at.localeCompare(a.updated_at)),
     [cards],
   );
-  const hasClaimed = useMemo(
-    () => workCards.some((card) => getCardClaimInfo(card).claimed),
-    [workCards],
-  );
-  const claimNowMs = useClaimTimeTick(hasClaimed);
   const activeCard = useMemo(
     () => workCards.find((card) => card.id === activeCardID),
     [activeCardID, workCards],
@@ -391,22 +379,6 @@ export function WorkSidebar({
                       const isMuted = Boolean(card.notifications_muted);
                       const isSelectedInBatch =
                         showReviewBatch && effectiveSelectedIDs.has(card.id);
-                      const claim = getCardClaimInfo(
-                        card,
-                        active && activeAttemptStatus !== undefined
-                          ? {
-                              status: activeAttemptStatus,
-                              started_at: card.current_attempt_started_at,
-                              runner_name: card.current_attempt_runner_name,
-                              runner_kind: card.current_attempt_runner_kind,
-                            }
-                          : undefined,
-                      );
-                      const claimSubtitleText = formatClaimCompactSubtitle(
-                        claim,
-                        claimNowMs,
-                        t,
-                      );
                       const swipeActions = buildCardSwipeActions({
                         card,
                         isActive: active,
@@ -444,23 +416,6 @@ export function WorkSidebar({
                           active={showReviewBatch ? isSelectedInBatch : active}
                           pinned={Boolean(card.pinned_at)}
                           muted={isMuted}
-                          claimed={!showReviewBatch && claim.claimed}
-                          subtitleTitle={
-                            !showReviewBatch && claim.claimed
-                              ? buildClaimTooltip(claim, claimNowMs, t)
-                              : undefined
-                          }
-                          subtitle={
-                            !showReviewBatch && claim.claimed && claimSubtitleText ? (
-                              <span
-                                data-claimed-time="true"
-                                className="inline-flex items-center gap-1 text-emerald-700/90 dark:text-emerald-300/90"
-                              >
-                                <Clock className="size-2.5 shrink-0" />
-                                <span className="truncate">{claimSubtitleText}</span>
-                              </span>
-                            ) : undefined
-                          }
                           onClick={() => {
                             if (showReviewBatch) {
                               setSelectedReviewIDs((prev) =>
@@ -497,6 +452,7 @@ export function WorkSidebar({
                                   activeAttemptStatus,
                                 )}
                                 muted={isMuted}
+                                claim={card}
                               />
                             )
                           }

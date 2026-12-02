@@ -26,10 +26,9 @@ import {
   CardStatusDot,
   getCardVisualStatus,
 } from "../../shared/ui/CardStatusDot";
-import { CardClaimBadge } from "../../shared/ui/CardClaimBadge";
 import {
-  getCardClaimInfo,
-  useClaimTimeTick,
+  formatClaimSummary,
+  getCardClaim,
 } from "../../shared/lib/card-claim";
 import { OngoingHealthBadge } from "../../shared/ui/OngoingHealthBadge";
 import {
@@ -92,11 +91,6 @@ export default function PlanPage() {
 
   // 复用侧边栏同一套分组与排序规则：需关注 -> 运行中 -> 免打扰（默认折叠）-> 已暂停 / 已归档。
   const groups = useMemo(() => buildPlanSidebarGroups(items), [items]);
-  const hasClaimedPlan = useMemo(
-    () => items.some((card) => getCardClaimInfo(card).claimed),
-    [items],
-  );
-  const claimNowMs = useClaimTimeTick(hasClaimedPlan);
   const showGroupHeaders =
     groups.length > 1 || groups.some((group) => group.key === "muted");
 
@@ -156,7 +150,7 @@ export default function PlanPage() {
     const active = card.ongoing_state === "active";
     const isMuted = Boolean(card.notifications_muted);
     const visualStatus = getCardVisualStatus(card);
-    const claim = getCardClaimInfo(card);
+    const claim = getCardClaim(card);
     const cardSchedules = schedulesByCard.get(card.id) || [];
     const summary = summarizePlanSchedules(cardSchedules, {
       ongoingState: card.ongoing_state || "active",
@@ -166,13 +160,8 @@ export default function PlanPage() {
       <button
         key={card.id}
         type="button"
-        data-claimed={claim.claimed ? "true" : undefined}
         onClick={() => navigate(`/plans/${projectID}/${card.id}`)}
-        className={`relative flex w-full items-start gap-3 border-b border-divider px-4 py-3.5 text-left transition last:border-b-0 md:gap-4 md:px-5 md:py-4 ${
-          claim.claimed
-            ? "claimed-card-shimmer bg-emerald-500/[0.04] hover:bg-emerald-500/[0.08] dark:bg-emerald-500/[0.07] dark:hover:bg-emerald-500/[0.11]"
-            : "hover:bg-canvas"
-        }`}
+        className="flex w-full items-start gap-3 border-b border-divider px-4 py-3.5 text-left transition last:border-b-0 hover:bg-canvas md:gap-4 md:px-5 md:py-4"
       >
         <span className="relative mt-0.5 grid size-9 shrink-0 place-items-center rounded-xl bg-muted text-foreground">
           {active ? (
@@ -181,8 +170,8 @@ export default function PlanPage() {
             <CirclePause className="size-[18px]" />
           )}
           {visualStatus !== "idle" && (
-            <span className="pointer-events-none absolute -top-0.5 -right-0.5 rounded-full bg-surface p-0.5">
-              <CardStatusDot status={visualStatus} muted={isMuted} />
+            <span className="absolute -top-0.5 -right-0.5 rounded-full bg-surface p-0.5">
+              <CardStatusDot status={visualStatus} muted={isMuted} claim={card} />
             </span>
           )}
         </span>
@@ -207,17 +196,18 @@ export default function PlanPage() {
               )}
             </span>
             <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
-              {claim.claimed ? (
-                <CardClaimBadge
-                  claim={claim}
-                  nowMs={claimNowMs}
-                  variant="pill"
-                />
-              ) : visualStatus === "answering" ? (
-                <span className="shrink-0 whitespace-nowrap rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+              {visualStatus === "answering" && (
+                <span
+                  title={claim ? formatClaimSummary(claim, t) : undefined}
+                  className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                    claim?.external
+                      ? "bg-violet-500/10 text-violet-700 dark:text-violet-300"
+                      : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                  }`}
+                >
                   {t("正在执行")}
                 </span>
-              ) : null}
+              )}
               {visualStatus === "unread" &&
                 (isMuted ? (
                   <span

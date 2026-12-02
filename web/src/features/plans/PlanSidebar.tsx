@@ -46,12 +46,6 @@ import {
   CardStatusDot,
   getCardVisualStatus,
 } from "../../shared/ui/CardStatusDot";
-import {
-  buildClaimTooltip,
-  formatClaimClockTime,
-  getCardClaimInfo,
-  useClaimTimeTick,
-} from "../../shared/lib/card-claim";
 import { OngoingHealthBadge } from "../../shared/ui/OngoingHealthBadge";
 import { CardActions } from "../cards/CardActions";
 import { CardRowActionSheet } from "../cards/CardRowActionSheet";
@@ -96,11 +90,6 @@ export function PlanSidebar({
     () => cards.filter((card) => card.kind === "ongoing"),
     [cards],
   );
-  const hasClaimedOngoing = useMemo(
-    () => ongoingCards.some((card) => getCardClaimInfo(card).claimed),
-    [ongoingCards],
-  );
-  const claimNowMs = useClaimTimeTick(hasClaimedOngoing);
   const resolvedProjectID = projectID || ongoingCards[0]?.project_id || "";
 
   // 复用项目排程缓存，不在侧边栏引入新接口。
@@ -443,21 +432,6 @@ export function PlanSidebar({
                         isActive,
                         activeAttemptStatus,
                       );
-                      const claim = getCardClaimInfo(
-                        card,
-                        isActive && activeAttemptStatus !== undefined
-                          ? {
-                              status: activeAttemptStatus,
-                              started_at: card.current_attempt_started_at,
-                              runner_name: card.current_attempt_runner_name,
-                              runner_kind: card.current_attempt_runner_kind,
-                            }
-                          : undefined,
-                      );
-                      const claimClock = formatClaimClockTime(
-                        claim.claimedAt,
-                        claimNowMs,
-                      );
 
                       const cardSchedules = schedulesByCard.get(card.id) || [];
                       const subtitleInfo =
@@ -474,18 +448,10 @@ export function PlanSidebar({
                         : undefined;
 
                       // 胶囊降噪：仅「需关注」展示醒目健康徽章，「已暂停/已归档」展示轻量状态标签；
-                      // 当定时任务正在被认领执行时展示紧凑认领时刻，其余正常卡片把横向空间还给标题。
+                      // 「运行中」正常卡片不放右侧胶囊，把横向空间还给标题。
                       const itemMeta =
                         group.key === "attention" ? (
                           <OngoingHealthBadge health={card.health} size="xs" />
-                        ) : claim.claimed ? (
-                          <span
-                            data-claimed-time="true"
-                            title={buildClaimTooltip(claim, claimNowMs, t)}
-                            className="inline-flex items-center rounded-full border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium leading-none tabular-nums text-emerald-700 dark:border-emerald-400/25 dark:bg-emerald-500/15 dark:text-emerald-300"
-                          >
-                            {claimClock || t("已认领")}
-                          </span>
                         ) : isInactive ? (
                           <span className="inline-flex items-center rounded-full bg-muted/80 px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
                             {card.ongoing_state === "archived"
@@ -496,12 +462,16 @@ export function PlanSidebar({
 
                       const itemIcon = isInactive ? (
                         visualStatus === "answering" ? (
-                          <CardStatusDot status="answering" />
+                          <CardStatusDot status="answering" claim={card} />
                         ) : (
                           <CirclePause className="size-4 text-faint" />
                         )
                       ) : visualStatus !== "idle" ? (
-                        <CardStatusDot status={visualStatus} muted={isMuted} />
+                        <CardStatusDot
+                          status={visualStatus}
+                          muted={isMuted}
+                          claim={card}
+                        />
                       ) : (
                         <CalendarClock className="size-4 text-faint" />
                       );
@@ -512,7 +482,6 @@ export function PlanSidebar({
                           active={isActive}
                           pinned={Boolean(card.pinned_at)}
                           muted={isMuted}
-                          claimed={claim.claimed}
                           onClick={() => handleSelect(card)}
                           onLongPress={() => setSheetTargetID(card.id)}
                           swipeActions={swipeActions}

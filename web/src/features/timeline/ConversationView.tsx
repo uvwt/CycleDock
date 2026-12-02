@@ -47,6 +47,7 @@ import type {
 } from "../../shared/api/types";
 import type { LiveReply } from "../../shared/realtime/cardStreamState";
 import type { LiveAttempt } from "../../shared/realtime/useCardStream";
+import { getCardClaim } from "../../shared/lib/card-claim";
 import {
   ChatBubble,
   ChatBubbleAction,
@@ -1754,15 +1755,20 @@ export function ConversationView({
   const latestCheckinID = displayEvents.findLast(
     (event) => event.type === "checkin",
   )?.id;
-  // 运行圆点是当前 Attempt 的下一条气泡。紧挨着本轮 Cycle 回复时不再重复头像和名称。
-  // 必须是同一 Attempt：新的一轮即使发送者仍是 Cycle，也要重新带头像。
+  const currentClaim = getCardClaim(card);
+  const runningSenderName = currentClaim?.external
+    ? currentClaim.runnerName || t("外部认领")
+    : "Cycle";
+  // 运行圆点是当前 Attempt 的下一条气泡。紧挨着本轮同一执行方回复时不再重复头像和名称。
+  // 必须是同一 Attempt：新的一轮即使发送者相同，也要重新带发送者头。
   const runningContinues = Boolean(
     running &&
       lastEvent &&
       !systemTypes.has(lastEvent.type) &&
       lastEvent.actor_kind !== "human" &&
       lastEvent.attempt_id === running.value.id &&
-      senderLabel(lastEvent.actor_kind, lastEvent.actor_name) === "Cycle",
+      senderLabel(lastEvent.actor_kind, lastEvent.actor_name) ===
+        runningSenderName,
   );
 
   // 当运行状态紧接着本轮气泡时，将正在执行的时长挂载到当前组首气泡，气泡下方圆点不重复展示孤立时间
@@ -2429,6 +2435,7 @@ export function ConversationView({
             <ExecutionStatus
               attempts={[running]}
               live={displayLive}
+              claim={currentClaim}
               showSender={!runningContinues}
               cardKind={cardKind}
               cardPreferredRouteID={card?.preferred_model_route_id}

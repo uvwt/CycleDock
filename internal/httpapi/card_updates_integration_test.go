@@ -527,7 +527,7 @@ func TestCardListAndDetailExposeClaimMetadataAndSSEWake(t *testing.T) {
 	if detail.Card.CurrentAttemptRunnerName != "Google Antigravity" || detail.Card.CurrentAttemptRunnerKind != "oauth_client" {
 		t.Fatalf("detail.card runner=%q (%q)", detail.Card.CurrentAttemptRunnerName, detail.Card.CurrentAttemptRunnerKind)
 	}
-	if detail.CurrentAttempt == nil || detail.CurrentAttempt.RunnerName != "Google Antigravity" || detail.CurrentAttempt.RunnerKind != "oauth_client" {
+	if detail.CurrentAttempt == nil || detail.CurrentAttempt.Status != "running" {
 		t.Fatalf("detail.current_attempt=%+v", detail.CurrentAttempt)
 	}
 

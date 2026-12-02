@@ -661,8 +661,6 @@ function details(id) {
           attempt_number: 1,
           reason: "initial",
           status: card.current_attempt_status,
-          runner_name: card.current_attempt_runner_name || "Cycle Agent",
-          runner_kind: card.current_attempt_runner_kind || "cycle_agent",
           current_stage: "分析错误日志",
           created_at: now(),
           started_at:

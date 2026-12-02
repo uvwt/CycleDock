@@ -411,76 +411,6 @@ button:disabled {
   border-radius: 1rem;
   animation: quote-jump-flash 1.6s ease-out;
 }
-/* 已认领任务卡视觉动效：顶部细流光扫影 + 柔和翡翠绿呼吸光晕；亮暗主题均保持克制高可读。 */
-@keyframes claimed-card-beam {
-  0% {
-    transform: translateX(-100%);
-  }
-  100% {
-    transform: translateX(220%);
-  }
-}
-@keyframes claimed-card-breathe {
-  0%,
-  100% {
-    box-shadow:
-      0 1px 2px rgba(15, 23, 42, 0.04),
-      0 0 0 1px rgba(16, 185, 129, 0.14),
-      0 0 12px -4px rgba(16, 185, 129, 0.22);
-  }
-  50% {
-    box-shadow:
-      0 2px 6px rgba(15, 23, 42, 0.06),
-      0 0 0 1px rgba(16, 185, 129, 0.34),
-      0 0 18px -2px rgba(16, 185, 129, 0.36);
-  }
-}
-.claimed-card-surface {
-  animation: claimed-card-breathe 2.8s ease-in-out infinite;
-}
-.claimed-card-shimmer {
-  position: relative;
-  overflow: hidden;
-}
-.claimed-card-shimmer::before {
-  content: "";
-  position: absolute;
-  inset: 0 0 auto 0;
-  height: 2px;
-  background: linear-gradient(
-    90deg,
-    rgba(16, 185, 129, 0.14),
-    rgba(16, 185, 129, 0.28),
-    rgba(16, 185, 129, 0.14)
-  );
-  pointer-events: none;
-}
-.claimed-card-shimmer::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 46%;
-  height: 2px;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    rgba(16, 185, 129, 0.92),
-    rgba(56, 189, 248, 0.72),
-    transparent
-  );
-  animation: claimed-card-beam 2.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-  pointer-events: none;
-}
-html[data-theme="dark"] .claimed-card-shimmer::after {
-  background: linear-gradient(
-    90deg,
-    transparent,
-    rgba(52, 211, 153, 0.95),
-    rgba(125, 211, 252, 0.78),
-    transparent
-  );
-}
 /* 减少动态效果模式下限制动画仅执行 1 次，保留 0.01ms 时长以兼容 Radix UI 等依赖 animationend 的卸载逻辑，同时避免 infinite 动画高频闪烁与错峰相位归零 */
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -490,21 +420,6 @@ html[data-theme="dark"] .claimed-card-shimmer::after {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
-  }
-  .claimed-card-surface {
-    animation: none !important;
-    box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.26);
-  }
-  .claimed-card-shimmer::before {
-    background: linear-gradient(
-      90deg,
-      rgba(16, 185, 129, 0.3),
-      rgba(16, 185, 129, 0.75),
-      rgba(16, 185, 129, 0.3)
-    );
-  }
-  .claimed-card-shimmer::after {
-    display: none;
   }
 }
 

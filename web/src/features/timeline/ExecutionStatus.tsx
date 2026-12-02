@@ -9,9 +9,8 @@ import { RichText } from "./RichText";
 import { ChatBubbleMessage, MessageLoading } from "../../shared/ui/chat";
 import { Button, HintTooltip } from "../../shared/ui/components";
 import {
-  formatClaimClockTime,
-  formatClaimFullTime,
-  formatClaimRunnerName,
+  formatClaimTime,
+  type CardClaim,
 } from "../../shared/lib/card-claim";
 
 const attemptLabels: Record<string, string> = {
@@ -170,6 +169,7 @@ export function AttemptMetadata({
 function AgentAttempt({
   attempt,
   live,
+  claim,
   showSender = true,
   cardKind,
   cardPreferredRouteID,
@@ -179,6 +179,7 @@ function AgentAttempt({
 }: {
   attempt: ExecutionAttempt;
   live?: LiveAttempt | null;
+  claim?: CardClaim | null;
   showSender?: boolean;
   cardKind?: CardKind;
   cardPreferredRouteID?: string | null;
@@ -209,11 +210,12 @@ function AgentAttempt({
   );
   const runningStartedAt =
     execution?.started_at || (sameLiveAttempt ? live?.startedAt : undefined);
-  const runningRunnerLabel =
-    formatClaimRunnerName(execution?.runner_name, execution?.runner_kind) ||
-    "Cycle";
-  const runningClaimClock = formatClaimClockTime(runningStartedAt);
-  const runningClaimFullTime = formatClaimFullTime(runningStartedAt);
+  const runningClaim = attempt.kind === "current" ? claim : null;
+  const isExternalClaim = Boolean(runningClaim?.external);
+  const runningSenderName = isExternalClaim
+    ? runningClaim?.runnerName || t("外部认领")
+    : "Cycle";
+  const runningClaimTime = formatClaimTime(runningStartedAt);
   const showRunningDevice = Boolean(
     status === "running" &&
     sameLiveAttempt &&
@@ -229,28 +231,28 @@ function AgentAttempt({
         <div className="min-w-0 flex-1">
           {showRunningHeader && (
             <div className="flex flex-wrap items-center gap-x-2 text-xs font-medium text-sky-700">
-              <span className="font-semibold text-muted-foreground">
-                {runningRunnerLabel}
+              <span
+                className={
+                  isExternalClaim
+                    ? "font-semibold text-violet-600 dark:text-violet-400"
+                    : "font-semibold text-muted-foreground"
+                }
+              >
+                {runningSenderName}
               </span>
               <span className="select-none text-[10px] text-muted-foreground/40">
                 •
               </span>
               {retried ? <span> · {t("重试")}</span> : null}
-              {runningClaimClock && (
-                <span
-                  data-claimed-time="true"
-                  title={
-                    runningClaimFullTime
-                      ? t("认领时间：{{time}}", { time: runningClaimFullTime })
-                      : undefined
-                  }
-                  className="inline-flex items-center gap-1 text-[11px] font-normal tabular-nums text-emerald-700/85 dark:text-emerald-300/85"
-                >
-                  <Clock className="size-3 shrink-0 opacity-80" />
-                  <span>{t("认领于 {{time}}", { time: runningClaimClock })}</span>
-                </span>
-              )}
               <span className="inline-flex items-center gap-1.5 text-[11px] font-normal text-faint">
+                {runningClaimTime && (
+                  <>
+                    <span className="tabular-nums">{runningClaimTime}</span>
+                    <span aria-hidden="true" className="opacity-45">
+                      ·
+                    </span>
+                  </>
+                )}
                 <RunDuration
                   startedAt={runningStartedAt}
                   finishedAt={execution?.finished_at}
@@ -412,6 +414,7 @@ function AgentAttempt({
 
 type ExecutionActions = {
   live?: LiveAttempt | null;
+  claim?: CardClaim | null;
   cardKind?: CardKind;
   cardPreferredRouteID?: string | null;
   retryingAttemptID?: string;

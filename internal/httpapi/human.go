@@ -217,8 +217,6 @@ type attemptResponse struct {
 	DeviceNodeID     string     `json:"device_node_id,omitempty"`
 	DeviceName       string     `json:"device_name,omitempty"`
 	Model            string     `json:"model,omitempty"`
-	RunnerName       string     `json:"runner_name,omitempty"`
-	RunnerKind       string     `json:"runner_kind,omitempty"`
 	ID               string     `json:"id"`
 	TurnID           string     `json:"turn_id"`
 	SourceEventID    string     `json:"source_event_id,omitempty"`
@@ -2199,8 +2197,6 @@ func attemptToResponse(item store.SessionAttemptView) attemptResponse {
 	response := attemptResponse{
 		DeviceNodeID: item.DeviceNodeID, DeviceName: item.DeviceName,
 		Model:           item.Model,
-		RunnerName:      item.RunnerName,
-		RunnerKind:      string(item.RunnerKind),
 		ID:              item.ID.String(),
 		TurnID:          item.TurnID.String(),
 		AttemptNumber:   item.AttemptNumber,

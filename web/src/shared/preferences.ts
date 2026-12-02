@@ -1014,6 +1014,7 @@ const en = {
   "展开全部 ({{count}})": "Show all ({{count}})",
   展开全部: "Show all",
   收起: "Collapse",
+<<<<<<< HEAD
   "管理内置 Agent 开关": "Manage built-in Agent switch",
   已认领: "Claimed",
   "启动内置 Cycle Agent": "Enable built-in Cycle Agent",
@@ -1048,6 +1049,9 @@ const en = {
   持续时长: "Elapsed",
   外部客户端: "External client",
   刚刚: "Just now",
+  外部认领: "External claim",
+  "内置 Cycle": "Built-in Cycle",
+  "Agent 正在回答…": "Agent is responding…",
 } as const;
 
 void i18n.use(initReactI18next).init({

@@ -330,6 +330,7 @@ export const ChatActionCard = React.forwardRef<
                       <CardStatusDot
                         status={visualStatus}
                         className="size-1.5"
+                        claim={card}
                       />
                     )}
                   </>

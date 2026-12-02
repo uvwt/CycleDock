@@ -180,8 +180,6 @@ export type Attempt = {
   device_node_id?: string;
   device_name?: string;
   model?: string;
-  runner_name?: string;
-  runner_kind?: string;
   id: string;
   turn_id: string;
   source_event_id?: string;

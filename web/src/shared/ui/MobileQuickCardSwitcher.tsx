@@ -36,10 +36,9 @@ import {
   getCardVisualStatus,
   type CardVisualStatus,
 } from "./CardStatusDot";
-import { CardClaimBadge } from "./CardClaimBadge";
 import {
-  getCardClaimInfo,
-  useClaimTimeTick,
+  formatClaimSummary,
+  getCardClaim,
 } from "../lib/card-claim";
 import {
   buildFocusSummary,
@@ -199,11 +198,6 @@ export function QuickCardSwitcherModal({
   });
 
   const cards: Card[] = useMemo(() => cardsQuery.data || [], [cardsQuery.data]);
-  const hasClaimedCard = useMemo(
-    () => open && cards.some((card) => getCardClaimInfo(card).claimed),
-    [open, cards],
-  );
-  const claimNowMs = useClaimTimeTick(hasClaimedCard);
 
   // 分组统计与列表
   const {
@@ -1142,20 +1136,7 @@ export function QuickCardSwitcherModal({
                 isActive,
                 attemptStatus,
               );
-              const suppressMutedFocusClaim = activeTab === "focus" && isMuted;
-              const claim = suppressMutedFocusClaim
-                ? getCardClaimInfo(undefined, null)
-                : getCardClaimInfo(
-                    card,
-                    isActive && attemptStatus !== undefined
-                      ? {
-                          status: attemptStatus,
-                          started_at: card.current_attempt_started_at,
-                          runner_name: card.current_attempt_runner_name,
-                          runner_kind: card.current_attempt_runner_kind,
-                        }
-                      : undefined,
-                  );
+              const claim = getCardClaim(card);
                 const kindLabel =
                   card.kind === "discussion"
                     ? t("讨论")
@@ -1235,7 +1216,6 @@ export function QuickCardSwitcherModal({
                       aria-checked={isBatchMode ? isSelectedInBatch : undefined}
                       data-switcher-card-row={card.id}
                       data-highlighted={isHighlighted ? "true" : "false"}
-                      data-claimed={claim.claimed ? "true" : undefined}
                       tabIndex={0}
                       onFocus={() => {
                         if (
@@ -1323,16 +1303,12 @@ export function QuickCardSwitcherModal({
                             ? cn(
                                 isActive
                                   ? "border-primary/40 bg-primary/5 text-foreground ring-1 ring-primary/25 shadow-xs"
-                                  : claim.claimed
-                                  ? "claimed-card-shimmer border-emerald-500/40 bg-emerald-500/[0.045] hover:border-emerald-500/65 hover:bg-emerald-500/[0.08] dark:border-emerald-400/35 dark:bg-emerald-500/[0.07]"
                                   : "border-line/60 bg-canvas/70 hover:border-line hover:bg-muted/70",
                                 "md:border-primary/55 md:bg-primary/[0.08] md:text-foreground md:ring-1 md:ring-primary/35 md:shadow-xs md:hover:border-primary/55 md:hover:bg-primary/[0.08] dark:md:border-sky-400/55 dark:md:bg-sky-400/12 dark:md:ring-sky-400/35 dark:md:hover:border-sky-400/55 dark:md:hover:bg-sky-400/12",
                               )
                             : isActive
                               ? "border-primary/40 bg-primary/5 text-foreground ring-1 ring-primary/25 shadow-xs md:ring-0 md:border-primary/30 md:bg-primary/[0.04] dark:md:border-sky-400/30 dark:md:bg-sky-400/[0.06]"
-                              : claim.claimed
-                                ? "claimed-card-shimmer border-emerald-500/40 bg-emerald-500/[0.045] hover:border-emerald-500/65 hover:bg-emerald-500/[0.08] dark:border-emerald-400/35 dark:bg-emerald-500/[0.07]"
-                                : "border-line/60 bg-canvas/70 hover:border-line hover:bg-muted/70",
+                              : "border-line/60 bg-canvas/70 hover:border-line hover:bg-muted/70",
                       )}
                     >
                       <div className="flex min-w-0 flex-1 items-center gap-2.5">
@@ -1355,6 +1331,7 @@ export function QuickCardSwitcherModal({
                               status={visualStatus}
                               muted={isMuted}
                               className="size-2.5"
+                              claim={card}
                             />
                           ) : card.kind === "discussion" ? (
                             <MessageSquare className="size-3.5 text-indigo-500" />
@@ -1445,28 +1422,19 @@ export function QuickCardSwitcherModal({
                             {t("需留意")}
                           </span>
                         )}
-                        {focusReason === "answering" ? (
-                          claim.claimed ? (
-                            <CardClaimBadge
-                              claim={claim}
-                              nowMs={claimNowMs}
-                              variant="pill"
-                              showRunner={false}
-                            />
-                          ) : (
-                            <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
-                              {t("运行中")}
-                            </span>
-                          )
-                        ) : (
-                          claim.claimed && (
-                            <CardClaimBadge
-                              claim={claim}
-                              nowMs={claimNowMs}
-                              variant="pill"
-                              showRunner={false}
-                            />
-                          )
+                        {focusReason === "answering" && (
+                          <span
+                            title={
+                              claim ? formatClaimSummary(claim, t) : undefined
+                            }
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                              claim?.external
+                                ? "bg-violet-500/10 text-violet-700 dark:text-violet-300"
+                                : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                            }`}
+                          >
+                            {t("运行中")}
+                          </span>
                         )}
                         {focusReason === "unread" && (
                           <span className="rounded-full bg-sky-500/10 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">

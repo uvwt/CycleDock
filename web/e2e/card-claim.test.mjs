@@ -12,23 +12,16 @@ const server = await createServer({
 });
 after(() => server.close());
 
-// 初始化 i18next 实例，确保 SSR 测试中 t("{{name}} 已认领", ...) 与真实浏览器一致执行插值。
+// 初始化 i18next，保证 SSR 中 t() 与真实浏览器使用同一份文案。
 await server.ssrLoadModule("/src/shared/preferences.ts");
 
-const {
-  buildClaimTooltip,
-  formatClaimClockTime,
-  formatClaimCompactSubtitle,
-  formatClaimElapsed,
-  formatClaimFullTime,
-  formatClaimRunnerName,
-  getCardClaimInfo,
-} = await server.ssrLoadModule("/src/shared/lib/card-claim.ts");
+const { formatClaimSummary, formatClaimTime, getCardClaim } =
+  await server.ssrLoadModule("/src/shared/lib/card-claim.ts");
+const { CardStatusDot } = await server.ssrLoadModule(
+  "/src/shared/ui/CardStatusDot.tsx",
+);
 const { default: BoardPage } = await server.ssrLoadModule(
   "/src/features/board/BoardPage.tsx",
-);
-const { WorkSidebar } = await server.ssrLoadModule(
-  "/src/features/board/WorkSidebar.tsx",
 );
 const { CardHeaderInfoCard } = await server.ssrLoadModule(
   "/src/features/cards/CardHeaderInfoCard.tsx",
@@ -84,173 +77,159 @@ function renderApp(element, cards = []) {
   );
 }
 
-test("getCardClaimInfo 区分 running 已认领、queued 排队中与外部/内置认领者", () => {
-  const externalClaim = getCardClaimInfo({
-    current_attempt_status: "running",
-    current_attempt_started_at: "2026-12-01T13:45:00Z",
-    current_attempt_runner_name: "Google Antigravity",
-    current_attempt_runner_kind: "oauth_client",
-  });
-  assert.deepEqual(externalClaim, {
-    claimed: true,
-    runnerName: "Google Antigravity",
-    runnerKind: "oauth_client",
-    isExternal: true,
-    claimedAt: "2026-12-01T13:45:00Z",
-  });
+// 用本地时间构造认领时刻，避免断言依赖运行机器的时区。
+const claimedDate = new Date(2026, 11, 2, 19, 20, 30);
+const claimedAt = claimedDate.toISOString();
+const claimedTime = "2026-12-02 19:20";
 
-  const builtinClaim = getCardClaimInfo({
-    current_attempt_status: "running",
-    current_attempt_started_at: "2026-12-01T13:45:00Z",
-    current_attempt_runner_name: "Cycle Agent",
-    current_attempt_runner_kind: "cycle_agent",
-  });
-  assert.equal(builtinClaim.claimed, true);
-  assert.equal(builtinClaim.runnerName, "Cycle");
-  assert.equal(builtinClaim.isExternal, false);
+const externalClaimFields = {
+  current_attempt_status: "running",
+  current_attempt_started_at: claimedAt,
+  current_attempt_runner_name: "Google Antigravity",
+  current_attempt_runner_kind: "oauth_client",
+};
+const builtinClaimFields = {
+  current_attempt_status: "running",
+  current_attempt_started_at: claimedAt,
+  current_attempt_runner_name: "Cycle Agent",
+  current_attempt_runner_kind: "cycle_agent",
+};
 
-  const queued = getCardClaimInfo({
-    current_attempt_status: "queued",
-    current_attempt_runner_name: "Cycle Agent",
-    current_attempt_runner_kind: "cycle_agent",
-  });
-  assert.equal(queued.claimed, false);
-
-  const clearedByLive = getCardClaimInfo(
-    {
-      current_attempt_status: "running",
-      current_attempt_started_at: "2026-12-01T13:45:00Z",
-      current_attempt_runner_name: "Google Antigravity",
-      current_attempt_runner_kind: "oauth_client",
-    },
-    { status: "running", finished: true },
-  );
-  assert.equal(clearedByLive.claimed, false);
-
-  assert.equal(formatClaimRunnerName("Cycle Agent", "cycle_agent"), "Cycle");
-  assert.equal(formatClaimRunnerName("", "cycle_agent"), "Cycle");
-  assert.equal(formatClaimRunnerName("Claude Code", "oauth_client"), "Claude Code");
-});
-
-test("认领时间格式化覆盖当日、同年跨日、跨年、持续时长与悬停文案", () => {
-  const nowDate = new Date(2026, 11, 1, 21, 50, 0);
-  const nowMs = nowDate.getTime();
-
-  const sameDay = new Date(2026, 11, 1, 21, 45, 12).toISOString();
-  assert.equal(formatClaimClockTime(sameDay, nowMs), "21:45");
-  assert.equal(formatClaimFullTime(sameDay), "2026-12-01 21:45:12");
-  assert.equal(formatClaimElapsed(sameDay, nowMs), "4m");
-
-  const justNow = new Date(2026, 11, 1, 21, 49, 30).toISOString();
-  assert.equal(formatClaimElapsed(justNow, nowMs), "刚刚");
-
-  const yesterday = new Date(2026, 10, 30, 9, 5, 0).toISOString();
-  assert.equal(formatClaimClockTime(yesterday, nowMs), "11/30 09:05");
-  assert.equal(formatClaimElapsed(yesterday, nowMs), "1d 12h");
-
-  const lastYear = new Date(2025, 4, 8, 8, 3, 0).toISOString();
-  assert.equal(formatClaimClockTime(lastYear, nowMs), "2025/05/08 08:03");
-
-  assert.equal(formatClaimClockTime("", nowMs), "");
-  assert.equal(formatClaimClockTime("not-a-date", nowMs), "");
-
-  const claim = getCardClaimInfo({
-    current_attempt_status: "running",
-    current_attempt_started_at: sameDay,
-    current_attempt_runner_name: "Google Antigravity",
-    current_attempt_runner_kind: "oauth_client",
-  });
-  assert.equal(
-    formatClaimCompactSubtitle(claim, nowMs),
-    "Google Antigravity · 21:45",
-  );
-  const tooltip = buildClaimTooltip(claim, nowMs);
-  assert.match(tooltip, /Google Antigravity 已认领/);
-  assert.match(tooltip, /认领时间：2026-12-01 21:45:12/);
-  assert.match(tooltip, /已持续 4m/);
-});
-
-test("BoardPage、WorkSidebar、CardHeaderInfoCard、ExecutionStatus 与 PlanPage 正确渲染认领效果与认领时间", () => {
-  const claimedAt = new Date(Date.now() - 5 * 60 * 1000).toISOString();
-  const claimedTodo = {
-    id: "todo-claimed",
+function todoCard(id, title, fields = {}) {
+  return {
+    id,
     project_id: "proj-1",
     kind: "todo",
-    title: "已认领的前端任务",
-    description: "验证流光效果和认领时间",
+    title,
+    description: "",
     todo_state: "working",
-    current_attempt_status: "running",
-    current_attempt_started_at: claimedAt,
-    current_attempt_runner_name: "Google Antigravity",
-    current_attempt_runner_kind: "oauth_client",
     created_at: claimedAt,
     updated_at: claimedAt,
+    ...fields,
   };
-  const idleTodo = {
-    id: "todo-idle",
-    project_id: "proj-1",
-    kind: "todo",
-    title: "未认领的待办任务",
-    description: "",
-    todo_state: "todo",
-    created_at: claimedAt,
-    updated_at: claimedAt,
-  };
-  const claimedOngoing = {
-    id: "ongoing-claimed",
-    project_id: "proj-1",
-    kind: "ongoing",
-    title: "定时巡检任务",
-    description: "",
-    ongoing_state: "active",
-    health: "healthy",
-    current_attempt_status: "running",
-    current_attempt_started_at: claimedAt,
-    current_attempt_runner_name: "Cycle Agent",
-    current_attempt_runner_kind: "cycle_agent",
-    created_at: claimedAt,
-    updated_at: claimedAt,
-  };
+}
 
-  // 1. 看板视图
-  const boardHtml = renderApp(createElement(BoardPage), [claimedTodo, idleTodo]);
-  assert.match(boardHtml, /data-claimed="true"/);
-  assert.match(boardHtml, /claimed-card-shimmer/);
-  assert.match(boardHtml, /claimed-card-surface/);
-  assert.match(boardHtml, /Google Antigravity 已认领/);
-  assert.match(boardHtml, /data-claimed-time="true"/);
-  assert.match(boardHtml, /认领于/);
-  assert.equal((boardHtml.match(/data-claimed="true"/g) || []).length, 1);
+test("只有 running 且带认领来源的 Attempt 才算已认领，并区分外部与内置", () => {
+  const external = getCardClaim(externalClaimFields);
+  assert.equal(external.external, true);
+  assert.equal(external.runnerName, "Google Antigravity");
+  assert.equal(external.startedAt, claimedAt);
 
-  // 2. 任务侧边栏（激活进行中任务，展开进行中分组后展示已认领标识与紧凑认领时刻）
-  const sidebarHtml = renderApp(
-    createElement(WorkSidebar, {
-      cards: [claimedTodo, idleTodo],
-      activeCardID: "todo-claimed",
-      onSelect() {},
-    }),
-    [claimedTodo, idleTodo],
+  assert.equal(getCardClaim(builtinClaimFields).external, false);
+  assert.equal(
+    getCardClaim({ ...externalClaimFields, current_attempt_status: "queued" }),
+    null,
   );
-  assert.equal((sidebarHtml.match(/data-claimed="true"/g) || []).length, 1);
-  assert.match(sidebarHtml, /Google Antigravity ·/);
+  assert.equal(
+    getCardClaim({
+      current_attempt_status: "running",
+      current_attempt_started_at: claimedAt,
+    }),
+    null,
+  );
+  assert.equal(getCardClaim(undefined), null);
+});
 
-  // 3. 卡片详情信息卡
-  const infoHtml = renderApp(
+test("认领摘要包含来源与本地认领时间，时间缺失时只展示来源", () => {
+  const identity = (key) => key;
+  assert.equal(formatClaimTime(claimedAt), claimedTime);
+  assert.equal(formatClaimTime("not-a-date"), "");
+
+  assert.equal(
+    formatClaimSummary(getCardClaim(externalClaimFields), identity),
+    `外部认领 · Google Antigravity · ${claimedTime}`,
+  );
+  assert.equal(
+    formatClaimSummary(getCardClaim(builtinClaimFields), identity),
+    `内置 Cycle · ${claimedTime}`,
+  );
+  assert.equal(
+    formatClaimSummary(
+      getCardClaim({ ...externalClaimFields, current_attempt_started_at: "" }),
+      identity,
+    ),
+    "外部认领 · Google Antigravity",
+  );
+});
+
+test("状态点：内置 Cycle 保持绿色，外部认领换紫色，悬停提示认领来源与时间", () => {
+  const builtinHtml = renderApp(
+    createElement(CardStatusDot, {
+      status: "answering",
+      claim: builtinClaimFields,
+    }),
+  );
+  assert.match(builtinHtml, /bg-emerald-500/);
+  assert.doesNotMatch(builtinHtml, /violet/);
+  assert.match(builtinHtml, new RegExp(`title="内置 Cycle · ${claimedTime}"`));
+
+  const externalHtml = renderApp(
+    createElement(CardStatusDot, {
+      status: "answering",
+      claim: externalClaimFields,
+    }),
+  );
+  assert.match(externalHtml, /bg-violet-500/);
+  assert.doesNotMatch(externalHtml, /emerald/);
+  assert.match(
+    externalHtml,
+    new RegExp(`title="外部认领 · Google Antigravity · ${claimedTime}"`),
+  );
+
+  // 排队中或旧快照没有认领来源时，保持原有绿色与默认提示。
+  const queuedHtml = renderApp(
+    createElement(CardStatusDot, {
+      status: "answering",
+      claim: { ...externalClaimFields, current_attempt_status: "queued" },
+    }),
+  );
+  assert.match(queuedHtml, /bg-emerald-500/);
+  assert.match(queuedHtml, /title="Agent 正在回答…"/);
+});
+
+test("看板卡片只通过状态点颜色区分认领来源，不新增徽章与动效", () => {
+  const html = renderApp(createElement(BoardPage), [
+    todoCard("todo-external", "外部认领任务", externalClaimFields),
+    todoCard("todo-builtin", "内置执行任务", builtinClaimFields),
+    todoCard("todo-idle", "未执行任务", { todo_state: "todo" }),
+  ]);
+  assert.equal((html.match(/bg-violet-500/g) || []).length, 1);
+  assert.equal((html.match(/bg-emerald-500 shadow/g) || []).length, 1);
+  assert.match(
+    html,
+    new RegExp(`title="外部认领 · Google Antigravity · ${claimedTime}"`),
+  );
+  assert.match(html, new RegExp(`title="内置 Cycle · ${claimedTime}"`));
+  assert.doesNotMatch(html, /claimed-card|data-claimed/);
+});
+
+test("卡片详情信息卡用元信息小字展示认领来源与时间，并在执行结束后隐藏", () => {
+  const externalCard = todoCard("todo-external", "外部认领任务", externalClaimFields);
+  const externalHtml = renderApp(
+    createElement(CardHeaderInfoCard, { card: externalCard }),
+    [externalCard],
+  );
+  assert.match(
+    externalHtml,
+    new RegExp(`外部认领 · Google Antigravity · ${claimedTime}`),
+  );
+  assert.match(externalHtml, /text-violet-600/);
+
+  const builtinCard = todoCard("todo-builtin", "内置执行任务", builtinClaimFields);
+  const builtinHtml = renderApp(
+    createElement(CardHeaderInfoCard, { card: builtinCard }),
+    [builtinCard],
+  );
+  assert.match(builtinHtml, new RegExp(`内置 Cycle · ${claimedTime}`));
+  assert.match(builtinHtml, /text-emerald-600/);
+
+  // 详情快照已无 running Attempt 时不再残留认领信息。
+  const finishedHtml = renderApp(
     createElement(CardHeaderInfoCard, {
-      card: claimedTodo,
+      card: externalCard,
       detail: {
-        card: claimedTodo,
-        current_attempt: {
-          id: "att-1",
-          turn_id: "turn-1",
-          attempt_number: 1,
-          reason: "initial",
-          status: "running",
-          runner_name: "Google Antigravity",
-          runner_kind: "oauth_client",
-          created_at: claimedAt,
-          started_at: claimedAt,
-        },
+        card: externalCard,
+        current_attempt: null,
         timeline: [],
         pending_turns: [],
         attempt_history: [],
@@ -259,17 +238,33 @@ test("BoardPage、WorkSidebar、CardHeaderInfoCard、ExecutionStatus 与 PlanPag
         last_checkin: null,
       },
     }),
-    [claimedTodo],
+    [externalCard],
   );
-  assert.match(infoHtml, /data-testid="card-claim-info"/);
-  assert.match(infoHtml, /认领状态/);
-  assert.match(infoHtml, /外部客户端/);
-  assert.match(infoHtml, /Google Antigravity/);
-  assert.match(infoHtml, /认领时间/);
+  assert.doesNotMatch(finishedHtml, /Google Antigravity|内置 Cycle/);
 
-  // 4. 对话时间线运行中气泡显示外部认领者名称与认领时刻
-  const timelineHtml = renderApp(
+  const idleCard = todoCard("todo-idle", "未执行任务", { todo_state: "todo" });
+  const idleHtml = renderApp(
+    createElement(CardHeaderInfoCard, { card: idleCard }),
+    [idleCard],
+  );
+  assert.doesNotMatch(idleHtml, /外部认领|内置 Cycle/);
+});
+
+test("时间线运行中气泡按认领来源展示真实执行方与认领时间", () => {
+  const externalCard = todoCard("todo-external", "外部认领任务", externalClaimFields);
+  const runningAttempt = {
+    id: "att-ext",
+    turn_id: "turn-1",
+    source_event_id: "ev-1",
+    attempt_number: 1,
+    reason: "initial",
+    status: "running",
+    created_at: claimedAt,
+    started_at: claimedAt,
+  };
+  const externalHtml = renderApp(
     createElement(ConversationView, {
+      card: externalCard,
       events: [
         {
           id: "ev-1",
@@ -283,29 +278,65 @@ test("BoardPage、WorkSidebar、CardHeaderInfoCard、ExecutionStatus 与 PlanPag
       ],
       cardKind: "todo",
       pendingTurns: [],
-      currentAttempt: {
-        id: "att-ext",
-        turn_id: "turn-1",
-        source_event_id: "ev-1",
-        attempt_number: 1,
-        reason: "initial",
-        status: "running",
-        runner_name: "Google Antigravity",
-        runner_kind: "oauth_client",
-        created_at: claimedAt,
-        started_at: claimedAt,
-      },
+      currentAttempt: runningAttempt,
       attemptHistory: [],
       onRetryAttempt() {},
     }),
-    [claimedTodo],
+    [externalCard],
   );
-  assert.match(timelineHtml, />Google Antigravity</);
-  assert.match(timelineHtml, /认领于/);
+  assert.match(externalHtml, /text-violet-600[^>]*>Google Antigravity</);
+  assert.match(externalHtml, new RegExp(claimedTime));
 
-  // 5. 定时任务总览页展示认领视觉与认领胶囊
-  const planHtml = renderApp(createElement(PlanPage), [claimedOngoing]);
-  assert.match(planHtml, /data-claimed="true"/);
-  assert.match(planHtml, /Cycle 已认领/);
-  assert.match(planHtml, /data-claimed-time="true"/);
+  const builtinCard = todoCard("todo-builtin", "内置执行任务", builtinClaimFields);
+  const builtinHtml = renderApp(
+    createElement(ConversationView, {
+      card: builtinCard,
+      events: [],
+      cardKind: "todo",
+      pendingTurns: [],
+      currentAttempt: runningAttempt,
+      attemptHistory: [],
+      onRetryAttempt() {},
+    }),
+    [builtinCard],
+  );
+  assert.match(builtinHtml, />Cycle</);
+  assert.match(builtinHtml, new RegExp(claimedTime));
+});
+
+test("定时任务总览页的既有「正在执行」状态色与悬停提示区分外部与内置认领", () => {
+  const externalOngoing = {
+    id: "ongoing-ext",
+    project_id: "proj-1",
+    kind: "ongoing",
+    title: "外部认领巡检",
+    description: "",
+    ongoing_state: "active",
+    health: "healthy",
+    created_at: claimedAt,
+    updated_at: claimedAt,
+    ...externalClaimFields,
+  };
+  const builtinOngoing = {
+    id: "ongoing-builtin",
+    project_id: "proj-1",
+    kind: "ongoing",
+    title: "内置定时巡检",
+    description: "",
+    ongoing_state: "active",
+    health: "healthy",
+    created_at: claimedAt,
+    updated_at: claimedAt,
+    ...builtinClaimFields,
+  };
+  const html = renderApp(createElement(PlanPage), [
+    externalOngoing,
+    builtinOngoing,
+  ]);
+  assert.match(html, /bg-violet-500\/10 text-violet-700[^>]*>正在执行</);
+  assert.match(html, /bg-emerald-500\/10 text-emerald-700[^>]*>正在执行</);
+  assert.match(
+    html,
+    new RegExp(`title="外部认领 · Google Antigravity · ${claimedTime}"`),
+  );
 });

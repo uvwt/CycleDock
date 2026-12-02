@@ -42,12 +42,10 @@ import { useUnreadDividerSession } from "../timeline/useUnreadDividerSession";
 import { ConversationSkeleton } from "../timeline/ConversationSkeleton";
 import { CardHeaderInfoCard } from "./CardHeaderInfoCard";
 import { CardStatusSwitch } from "./CardStatusSwitch";
-import { CardHeaderClaimPill } from "../../shared/ui/CardClaimBadge";
+import { CardStatusDot } from "../../shared/ui/CardStatusDot";
 import {
-  buildClaimTooltip,
-  formatClaimClockTime,
-  getCardClaimInfo,
-  useClaimTimeTick,
+  formatClaimSummary,
+  getCardClaim,
 } from "../../shared/lib/card-claim";
 import { OngoingHealthBadge } from "../../shared/ui/OngoingHealthBadge";
 import { PendingTurnQueue } from "./PendingTurnQueue";
@@ -325,35 +323,6 @@ function CardPageContent({
   const hasCurrent =
     Boolean(current) &&
     ["queued", "running"].includes(current?.status || "");
-  const activeClaim = useMemo(() => {
-    if (!card) {
-      return getCardClaimInfo(undefined, null);
-    }
-    if (stream.live) {
-      const sameAttempt = Boolean(
-        current && stream.live.attemptID === current.id,
-      );
-      return getCardClaimInfo(card, {
-        status:
-          stream.live.finished || stream.live.replied ? "completed" : "running",
-        // REST current_attempt.started_at 是数据库持久认领时刻的事实源，SSE startedAt 仅在新轮次尚未同步时兜底。
-        started_at:
-          (sameAttempt ? current?.started_at : undefined) ||
-          stream.live.startedAt ||
-          current?.started_at,
-        runner_name: current?.runner_name || card.current_attempt_runner_name,
-        runner_kind: current?.runner_kind || card.current_attempt_runner_kind,
-        finished: stream.live.finished,
-        replied: stream.live.replied,
-      });
-    }
-    return getCardClaimInfo(card, current ?? null);
-  }, [card, current, stream.live]);
-  const claimNowMs = useClaimTimeTick(activeClaim.claimed);
-  const mobileClaimClock = formatClaimClockTime(
-    activeClaim.claimedAt,
-    claimNowMs,
-  );
 
   const [infoOpen, setInfoOpen] = useState(false);
   const [comment, setComment] = useState("");
@@ -908,6 +877,11 @@ function CardPageContent({
     liveTask?.completed_step_count || 0,
     liveTaskTotal || liveTask?.completed_step_count || 0,
   );
+  const activeClaim =
+    activeAttemptStatus === "completed" ? null : getCardClaim(card);
+  const headerTitle = activeClaim
+    ? `${card.title || t("任务详情")} · ${formatClaimSummary(activeClaim, t)}`
+    : card.title || t("任务详情");
   const titleStatusDotClass =
     card.kind === "todo"
       ? card.todo_state === "working"
@@ -964,26 +938,20 @@ function CardPageContent({
               type="button"
               aria-expanded={infoOpen}
               aria-label={t("任务详情")}
-              data-claimed={activeClaim.claimed ? "true" : undefined}
               onClick={() => setInfoOpen((prev) => !prev)}
-              title={
-                activeClaim.claimed
-                  ? buildClaimTooltip(activeClaim, claimNowMs, t)
-                  : card.title || t("任务详情")
-              }
+              title={headerTitle}
               className={`pointer-events-auto inline-flex h-8 min-w-0 max-w-[64vw] items-center gap-1.5 rounded-lg border px-2.5 text-xs shadow-xs transition ${
                 infoOpen
                   ? "border-primary/40 bg-primary/10 text-primary font-semibold"
-                  : activeClaim.claimed
-                    ? "claimed-card-surface border-emerald-500/45 bg-emerald-500/[0.06] text-foreground hover:bg-emerald-500/[0.11] dark:border-emerald-400/40 dark:bg-emerald-500/[0.10]"
-                    : "border-line bg-surface text-foreground hover:bg-muted"
+                  : "border-line bg-surface text-foreground hover:bg-muted"
               }`}
             >
-              {activeClaim.claimed ? (
-                <span className="relative flex size-2 shrink-0">
-                  <span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-                  <span className="relative inline-flex size-2 rounded-full bg-emerald-500" />
-                </span>
+              {activeClaim ? (
+                <CardStatusDot
+                  status="answering"
+                  claim={card}
+                  className="size-2"
+                />
               ) : titleStatusDotClass ? (
                 <span
                   aria-hidden="true"
@@ -998,14 +966,6 @@ function CardPageContent({
                       ? t("未命名定时任务")
                       : t("未命名卡片"))}
               </span>
-              {activeClaim.claimed && mobileClaimClock && (
-                <span
-                  data-claimed-time="true"
-                  className="shrink-0 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-emerald-700 dark:text-emerald-300"
-                >
-                  {mobileClaimClock}
-                </span>
-              )}
               {card.notifications_muted && (
                 <BellOff
                   aria-label={t("通知已静音")}
@@ -1141,7 +1101,6 @@ function CardPageContent({
                   detail={detail.data}
                   projectCards={projectCards}
                   task={stream.live?.task}
-                  claim={activeClaim}
                   variant="sheet"
                   onSync={sync}
                 />
@@ -1150,7 +1109,7 @@ function CardPageContent({
           )}
 
           {/* 平板/桌面端：左上角悬浮当前卡片标题胶囊与侧栏切换 */}
-          <div className="hidden md:flex absolute top-3 left-3 z-20 max-w-[52%] items-center gap-1.5 sm:left-4">
+          <div className="hidden md:flex absolute top-3 left-3 z-20 max-w-[42%] items-center gap-1.5 sm:left-4">
             <button
               type="button"
               title={
@@ -1175,15 +1134,21 @@ function CardPageContent({
             <button
               type="button"
               onClick={() => setInfoOpen((prev) => !prev)}
-              title={card.title || t("任务详情")}
+              title={headerTitle}
               className="inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg border border-line/80 bg-surface/90 px-3 text-xs font-medium text-foreground shadow-xs backdrop-blur-xs transition hover:bg-muted"
             >
-              {titleStatusDotClass && (
+              {activeClaim ? (
+                <CardStatusDot
+                  status="answering"
+                  claim={card}
+                  className="size-2"
+                />
+              ) : titleStatusDotClass ? (
                 <span
                   aria-hidden="true"
                   className={`size-1.5 shrink-0 rounded-full ${titleStatusDotClass}`}
                 />
-              )}
+              ) : null}
               <span className="truncate">
                 {card.title ||
                   (isDiscussion
@@ -1199,13 +1164,6 @@ function CardPageContent({
                 />
               )}
             </button>
-            {activeClaim.claimed && (
-              <CardHeaderClaimPill
-                claim={activeClaim}
-                nowMs={claimNowMs}
-                onClick={() => setInfoOpen((prev) => !prev)}
-              />
-            )}
             {isOngoing && (
               <OngoingHealthBadge
                 health={detail.data.health ?? card.health}
@@ -1454,7 +1412,6 @@ function CardPageContent({
                   detail={detail.data}
                   projectCards={projectCards}
                   task={stream.live?.task}
-                  claim={activeClaim}
                   onSync={sync}
                   onClose={() => setInfoOpen(false)}
                 />
