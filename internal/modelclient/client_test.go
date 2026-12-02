@@ -301,3 +301,113 @@ func TestCompleteParsesResponseModel(t *testing.T) {
 	})
 }
 
+func TestChatCompletionsReasoningPassthroughAndUnsupportedFallback(t *testing.T) {
+	t.Run("parses and echoes reasoning_content and tool thought_signature", func(t *testing.T) {
+		var capturedReq []byte
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			capturedReq, _ = readBounded(r.Body, r.ContentLength, maxResponseBytes)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"choices":[{
+					"message":{
+						"role":"assistant",
+						"reasoning":"next step reasoning",
+						"content":"",
+						"tool_calls":[{
+							"id":"call_2",
+							"type":"function",
+							"function":{"name":"verify","arguments":"{}"},
+							"extra_content":{"google":{"thought_signature":"sig-2"}}
+						}]
+					}
+				}]
+			}`))
+		}))
+		defer server.Close()
+
+		got, err := New().Complete(context.Background(), Config{
+			BaseURL: server.URL,
+			Model:   "reasoning-model",
+		}, []Message{
+			{Role: "user", Content: "check"},
+			{
+				Role:      "assistant",
+				Reasoning: &MessageReasoning{Text: "first step thought", Field: ReasoningFieldContent},
+				ToolCalls: []ToolCall{{
+					ID:               "call_1",
+					Type:             "function",
+					Function:         ToolFunction{Name: "inspect", Arguments: `{}`},
+					ThoughtSignature: "sig-1",
+				}},
+			},
+			{Role: "tool", ToolCallID: "call_1", Content: `{"ok":true}`},
+		}, nil)
+		if err != nil {
+			t.Fatalf("Complete failed: %v", err)
+		}
+		if got.Reasoning == nil || got.Reasoning.Field != ReasoningFieldText || got.Reasoning.Text != "next step reasoning" {
+			t.Fatalf("unexpected parsed reasoning: %+v", got.Reasoning)
+		}
+		if len(got.ToolCalls) != 1 || got.ToolCalls[0].ThoughtSignature != "sig-2" {
+			t.Fatalf("unexpected parsed tool calls: %+v", got.ToolCalls)
+		}
+
+		var wire struct {
+			Messages []map[string]any `json:"messages"`
+		}
+		if err := json.Unmarshal(capturedReq, &wire); err != nil {
+			t.Fatalf("decode captured request: %v", err)
+		}
+		if wire.Messages[1]["reasoning_content"] != "first step thought" {
+			t.Fatalf("expected reasoning_content on assistant message, got %+v", wire.Messages[1])
+		}
+		if _, hasAlt := wire.Messages[1]["reasoning"]; hasAlt {
+			t.Fatalf("unexpected duplicate reasoning field: %+v", wire.Messages[1])
+		}
+		if !strings.Contains(string(capturedReq), `"thought_signature":"sig-1"`) {
+			t.Fatalf("expected extra_content.google.thought_signature in wire request: %s", string(capturedReq))
+		}
+	})
+
+	t.Run("strips reasoning input on 400 rejection and caches unsupported model", func(t *testing.T) {
+		var sawReasoning []bool
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := readBounded(r.Body, r.ContentLength, maxResponseBytes)
+			hasReasoning := strings.Contains(string(raw), `"reasoning_content"`) || strings.Contains(string(raw), `"thought_signature"`)
+			sawReasoning = append(sawReasoning, hasReasoning)
+			if hasReasoning {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"Unsupported field: reasoning_content is not accepted"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"recovered"}}]}`))
+		}))
+		defer server.Close()
+
+		client := NewWithHTTPClient(server.Client())
+		msgs := []Message{
+			{Role: "user", Content: "hi"},
+			{
+				Role:      "assistant",
+				Reasoning: &MessageReasoning{Text: "internal step", Field: ReasoningFieldContent},
+				ToolCalls: []ToolCall{{
+					ID: "call_1", Type: "function",
+					Function:         ToolFunction{Name: "inspect", Arguments: `{}`},
+					ThoughtSignature: "sig-1",
+				}},
+			},
+			{Role: "tool", ToolCallID: "call_1", Content: `{"ok":true}`},
+		}
+		cfg := Config{BaseURL: server.URL, Model: "strict-model"}
+		if _, err := client.Complete(context.Background(), cfg, msgs, nil); err != nil {
+			t.Fatalf("first call failed: %v", err)
+		}
+		if _, err := client.Complete(context.Background(), cfg, msgs, nil); err != nil {
+			t.Fatalf("second call failed: %v", err)
+		}
+		if len(sawReasoning) != 3 || !sawReasoning[0] || sawReasoning[1] || sawReasoning[2] {
+			t.Fatalf("sawReasoning=%v, want [true false false]", sawReasoning)
+		}
+	})
+}

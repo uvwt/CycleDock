@@ -27,9 +27,8 @@ const (
 	truncatedSuffix                = "... [truncated]"
 
 	// full 模式单字段与整体响应的字符预算（按 Unicode rune 计），
-	// 防止单次大工具输出或长思考文本撑爆第三方 MCP 客户端上下文窗口。
+	// 防止单次大工具输出撑爆第三方 MCP 客户端上下文窗口；超预算时结合 next_before_sequence 向前翻页。
 	maxFullTextRunes       = 4000
-	maxFullThinkingRunes   = 4000
 	maxFullToolCallRunes   = 2000
 	maxFullToolResultRunes = 4000
 	maxFullTotalRunes      = 60000
@@ -37,7 +36,6 @@ const (
 
 type fullSessionLimits struct {
 	maxTextRunes       int
-	maxThinkingRunes   int
 	maxToolCallRunes   int
 	maxToolResultRunes int
 	maxTotalRunes      int
@@ -45,16 +43,18 @@ type fullSessionLimits struct {
 
 var defaultFullSessionLimits = fullSessionLimits{
 	maxTextRunes:       maxFullTextRunes,
-	maxThinkingRunes:   maxFullThinkingRunes,
 	maxToolCallRunes:   maxFullToolCallRunes,
 	maxToolResultRunes: maxFullToolResultRunes,
 	maxTotalRunes:      maxFullTotalRunes,
 }
 
 type GetCardSessionInput struct {
-	CardID string `json:"card_id" jsonschema:"CycleDock card UUID (supports discussion, todo, and ongoing cards)"`
-	Mode   string `json:"mode,omitempty" jsonschema:"Session detail mode: simple (default, clean human-agent conversation bubbles) or full (raw execution rounds with thinking, tool_calls, and tool_results)"`
-	Limit  int    `json:"limit,omitempty" jsonschema:"Maximum bubbles or execution rounds to return, 1-200; default 50"`
+	CardID         string `json:"card_id" jsonschema:"CycleDock card UUID (supports discussion, todo, and ongoing cards)"`
+	Mode           string `json:"mode,omitempty" jsonschema:"Session detail mode: simple (default, clean human-agent conversation bubbles) or full (persisted execution rounds with text, tool_calls, and tool_results; chain-of-thought is never persisted)"`
+	Limit          int    `json:"limit,omitempty" jsonschema:"Maximum bubbles or execution rounds to return, 1-200; default 50"`
+	BeforeSequence int64  `json:"before_sequence,omitempty" jsonschema:"Full mode only: return older execution rounds strictly before this sequence cursor (pass next_before_sequence from the previous response to page backward)"`
+	AttemptID      string `json:"attempt_id,omitempty" jsonschema:"Full mode only: filter execution rounds to one Attempt UUID on this Card (from get_card attempt_history or current_attempt)"`
+	InvocationID   string `json:"invocation_id,omitempty" jsonschema:"Full mode only: filter execution rounds to one ADK invocation_id (from search_card_session or a prior full response)"`
 }
 
 type SessionBubbleView struct {
@@ -65,27 +65,29 @@ type SessionBubbleView struct {
 }
 
 type SessionRoundView struct {
+	Sequence     int64            `json:"sequence"`
 	EventID      string           `json:"event_id"`
 	InvocationID string           `json:"invocation_id,omitempty"`
 	OccurredAt   string           `json:"occurred_at"`
 	Author       string           `json:"author"`
 	Role         string           `json:"role,omitempty"`
 	Text         string           `json:"text,omitempty"`
-	Thinking     string           `json:"thinking,omitempty"`
 	ToolCalls    []map[string]any `json:"tool_calls,omitempty"`
 	ToolResults  []map[string]any `json:"tool_results,omitempty"`
 }
 
 type GetCardSessionOutput struct {
-	CardID    string              `json:"card_id"`
-	CardTitle string              `json:"card_title"`
-	CardKind  string              `json:"card_kind"`
-	Mode      string              `json:"mode"`
-	Count     int                 `json:"count"`
-	Truncated bool                `json:"truncated"`
-	Note      string              `json:"note,omitempty"`
-	Bubbles   []SessionBubbleView `json:"bubbles,omitempty"`
-	Rounds    []SessionRoundView  `json:"rounds,omitempty"`
+	CardID             string              `json:"card_id"`
+	CardTitle          string              `json:"card_title"`
+	CardKind           string              `json:"card_kind"`
+	Mode               string              `json:"mode"`
+	Count              int                 `json:"count"`
+	Truncated          bool                `json:"truncated"`
+	HasMore            bool                `json:"has_more,omitempty"`
+	NextBeforeSequence int64               `json:"next_before_sequence,omitempty"`
+	Note               string              `json:"note,omitempty"`
+	Bubbles            []SessionBubbleView `json:"bubbles,omitempty"`
+	Rounds             []SessionRoundView  `json:"rounds,omitempty"`
 }
 
 type SearchCardSessionInput struct {
@@ -139,6 +141,15 @@ func getCardSessionHandler(
 			return nil, GetCardSessionOutput{}, fmt.Errorf("INVALID_REQUEST: limit must be between 1 and %d", maxCardSessionLimit)
 		}
 
+		attemptIDRaw := strings.TrimSpace(input.AttemptID)
+		invocationID := strings.TrimSpace(input.InvocationID)
+		if mode == "simple" && (input.BeforeSequence != 0 || attemptIDRaw != "" || invocationID != "") {
+			return nil, GetCardSessionOutput{}, errors.New("INVALID_REQUEST: before_sequence, attempt_id, and invocation_id are only supported in mode=full")
+		}
+		if input.BeforeSequence < 0 {
+			return nil, GetCardSessionOutput{}, errors.New("INVALID_REQUEST: before_sequence must be positive")
+		}
+
 		// 任何模式均先按认证 Workspace 校验卡片存在性与归属，保持严格多租户隔离。
 		card, err := dataStore.GetCard(ctx, actor.WorkspaceID, cardID)
 		if err != nil {
@@ -149,24 +160,81 @@ func getCardSessionHandler(
 			if sessionService == nil {
 				return nil, GetCardSessionOutput{}, errors.New("UNAVAILABLE: session service is not configured for full session inspection")
 			}
-			rounds, err := sessionService.InspectFullSession(ctx, actor.WorkspaceID, cardID, limit)
+			if attemptIDRaw != "" {
+				attemptID, err := parseUUID(attemptIDRaw, "attempt_id")
+				if err != nil {
+					return nil, GetCardSessionOutput{}, err
+				}
+				attempt, err := dataStore.GetAttemptWithCard(ctx, actor.WorkspaceID, cardID, attemptID)
+				if err != nil {
+					return nil, GetCardSessionOutput{}, stableToolError(err)
+				}
+				if attempt.InvocationID == "" {
+					if invocationID != "" {
+						return nil, GetCardSessionOutput{}, errors.New("INVALID_REQUEST: attempt_id has no built-in invocation_id matching the provided invocation_id")
+					}
+					return nil, GetCardSessionOutput{
+						CardID:    card.ID.String(),
+						CardTitle: card.Title,
+						CardKind:  card.Kind,
+						Mode:      "full",
+						Count:     0,
+						Truncated: false,
+						Note:      `No persisted built-in execution rounds found for this attempt (it may be an external attempt or ended before recording session events); use mode="simple" to inspect durable conversation bubbles.`,
+					}, nil
+				}
+				if invocationID != "" && invocationID != attempt.InvocationID {
+					return nil, GetCardSessionOutput{}, errors.New("INVALID_REQUEST: attempt_id and invocation_id refer to different executions")
+				}
+				invocationID = attempt.InvocationID
+			}
+
+			page, err := sessionService.InspectFullSession(ctx, actor.WorkspaceID, cardID, agentsession.FullSessionQuery{
+				Limit:          limit,
+				BeforeSequence: input.BeforeSequence,
+				InvocationID:   invocationID,
+			})
 			if err != nil {
 				return nil, GetCardSessionOutput{}, stableToolError(err)
 			}
-			formatted, truncated := formatFullSessionRounds(rounds, defaultFullSessionLimits)
+			formatted, fieldTruncated, budgetDropped := formatFullSessionRounds(page.Rounds, defaultFullSessionLimits)
+			truncated := fieldTruncated || budgetDropped
+			hasMore := page.HasMore || budgetDropped
+			var nextBeforeSequence int64
+			if hasMore && len(formatted) > 0 {
+				// 当 60k 总字符预算丢弃了本页较早轮次时，游标必须回退到实际返回的最旧 sequence，
+				// 确保下一次 before_sequence 翻页无缝衔接、不跳漏也不重复。
+				nextBeforeSequence = formatted[0].Sequence
+			}
 			output := GetCardSessionOutput{
-				CardID:    card.ID.String(),
-				CardTitle: card.Title,
-				CardKind:  card.Kind,
-				Mode:      "full",
-				Count:     len(formatted),
-				Truncated: truncated,
-				Rounds:    formatted,
+				CardID:             card.ID.String(),
+				CardTitle:          card.Title,
+				CardKind:           card.Kind,
+				Mode:               "full",
+				Count:              len(formatted),
+				Truncated:          truncated,
+				HasMore:            hasMore,
+				NextBeforeSequence: nextBeforeSequence,
+				Rounds:             formatted,
 			}
 			if len(formatted) == 0 {
-				output.Note = `No retained execution rounds found for this card (it may not have executed yet, or older process events were cleaned up past retention); use mode="simple" to inspect durable conversation bubbles.`
+				if input.BeforeSequence > 0 || attemptIDRaw != "" || invocationID != "" {
+					output.Note = `No matching retained execution rounds found for the requested cursor or filter; older process events may have been cleaned up past retention, or try mode="simple" for durable conversation bubbles.`
+				} else {
+					output.Note = `No retained execution rounds found for this card (it may not have executed yet, or older process events were cleaned up past retention); use mode="simple" to inspect durable conversation bubbles.`
+				}
+			} else if hasMore && truncated {
+				output.Note = fmt.Sprintf(
+					"Output was truncated to stay within client context limits; pass before_sequence=%d to page backward through older rounds, filter by attempt_id/invocation_id, or use search_card_session for specific historical evidence.",
+					nextBeforeSequence,
+				)
+			} else if hasMore {
+				output.Note = fmt.Sprintf(
+					"More older execution rounds are available; pass before_sequence=%d to continue paging backward, or filter by attempt_id/invocation_id.",
+					nextBeforeSequence,
+				)
 			} else if truncated {
-				output.Note = "Output was truncated to stay within client context limits; narrow limit or use search_card_session for specific historical evidence."
+				output.Note = "Some oversized text, tool arguments, or tool results were truncated to stay within client context limits; use search_card_session for specific historical evidence."
 			}
 			return nil, output, nil
 		}
@@ -265,43 +333,44 @@ func searchCardSessionHandler(
 }
 
 // formatFullSessionRounds 对底层执行轮次执行两级截断保护：
-// 1. 先按字段预算截断单条 text / thinking / tool_calls / tool_results，并保留图片脱敏占位；
+// 1. 先按字段预算截断单条 text / tool_calls / tool_results，并保留图片脱敏占位；
 // 2. 再按整体响应字符预算从最新轮次向前保留，确保第三方 MCP 客户端优先拿到最近状态且不撑爆上下文。
-func formatFullSessionRounds(rounds []agentsession.SessionRound, limits fullSessionLimits) ([]SessionRoundView, bool) {
+// 返回值区分字段级截断（fieldTruncated）与整体预算丢弃旧轮次（budgetDropped），供调用方准确计算 has_more 与翻页游标。
+func formatFullSessionRounds(rounds []agentsession.SessionRound, limits fullSessionLimits) ([]SessionRoundView, bool, bool) {
 	if len(rounds) == 0 {
-		return nil, false
+		return nil, false, false
 	}
 
-	truncated := false
+	fieldTruncated := false
 	candidates := make([]SessionRoundView, 0, len(rounds))
 	for _, round := range rounds {
 		text, textTrunc := truncateRunes(round.Text, limits.maxTextRunes)
-		thinking, thinkTrunc := truncateRunes(round.Thinking, limits.maxThinkingRunes)
 		toolCalls, callsTrunc := truncateToolEntries(round.ToolCalls, "args", limits.maxToolCallRunes)
 		toolResults, resultsTrunc := truncateToolEntries(round.ToolResults, "response", limits.maxToolResultRunes)
-		if textTrunc || thinkTrunc || callsTrunc || resultsTrunc {
-			truncated = true
+		if textTrunc || callsTrunc || resultsTrunc {
+			fieldTruncated = true
 		}
 
 		candidates = append(candidates, SessionRoundView{
+			Sequence:     round.Sequence,
 			EventID:      round.EventID,
 			InvocationID: round.InvocationID,
 			OccurredAt:   round.OccurredAt.UTC().Format(time.RFC3339Nano),
 			Author:       round.Author,
 			Role:         round.Role,
 			Text:         text,
-			Thinking:     thinking,
 			ToolCalls:    toolCalls,
 			ToolResults:  toolResults,
 		})
 	}
 
 	if limits.maxTotalRunes <= 0 {
-		return candidates, truncated
+		return candidates, fieldTruncated, false
 	}
 
 	keptReverse := make([]SessionRoundView, 0, len(candidates))
 	usedRunes := 0
+	budgetDropped := false
 	for i := len(candidates) - 1; i >= 0; i-- {
 		size := jsonRuneCount(candidates[i])
 		if usedRunes+size <= limits.maxTotalRunes {
@@ -309,15 +378,20 @@ func formatFullSessionRounds(rounds []agentsession.SessionRound, limits fullSess
 			usedRunes += size
 			continue
 		}
-		truncated = true
 		if len(keptReverse) == 0 {
 			// 即使单条最新轮次本身包含过多工具输出，也强制压缩到预算内并保留这一条，避免返回空结果。
 			keptReverse = append(keptReverse, compactSingleRound(candidates[i], limits.maxTotalRunes))
+			fieldTruncated = true
+			if i > 0 {
+				budgetDropped = true
+			}
+		} else {
+			budgetDropped = true
 		}
 		break
 	}
 	slices.Reverse(keptReverse)
-	return keptReverse, truncated
+	return keptReverse, fieldTruncated, budgetDropped
 }
 
 func truncateToolEntries(entries []map[string]any, payloadKey string, maxEntryRunes int) ([]map[string]any, bool) {
@@ -451,14 +525,12 @@ func compactSingleRound(round SessionRoundView, maxRunes int) SessionRoundView {
 	if jsonRuneCount(round) > maxRunes {
 		fieldBudget := max(128, maxRunes/4)
 		round.Text, _ = truncateRunes(round.Text, fieldBudget)
-		round.Thinking, _ = truncateRunes(round.Thinking, fieldBudget)
 		round.ToolCalls, _ = truncateToolEntries(round.ToolCalls, "args", fieldBudget)
 		round.ToolResults, _ = truncateToolEntries(round.ToolResults, "response", fieldBudget)
 	}
 	if jsonRuneCount(round) > maxRunes {
 		round.ToolResults = nil
 		round.ToolCalls = nil
-		round.Thinking, _ = truncateRunes(round.Thinking, max(64, maxRunes/3))
 		round.Text, _ = truncateRunes(round.Text, max(64, maxRunes/3))
 	}
 	return round

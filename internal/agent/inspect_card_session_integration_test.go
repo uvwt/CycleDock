@@ -9,6 +9,9 @@ import (
 
 	"github.com/google/uuid"
 	adkagent "google.golang.org/adk/v2/agent"
+	"google.golang.org/adk/v2/model"
+	"google.golang.org/adk/v2/session"
+	"google.golang.org/genai"
 
 	"github.com/uvwt/CycleDock/internal/agentsession"
 	"github.com/uvwt/CycleDock/internal/domain"
@@ -233,16 +236,87 @@ func TestInspectCardSessionTool(t *testing.T) {
 		}
 	})
 
-	t.Run("full mode calls history service", func(t *testing.T) {
+	t.Run("full mode supports backward sequence pagination and invocation/attempt filtering", func(t *testing.T) {
+		appName, userID, sessionID := agentsession.Identity(workspace.ID, todoCard.ID)
+		created, err := historySvc.Create(ctx, &session.CreateRequest{
+			AppName: appName, UserID: userID, SessionID: sessionID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := time.Now().UTC().Add(-10 * time.Second).Truncate(time.Millisecond)
+		for _, ev := range []*session.Event{
+			{
+				ID: "inspect-e1", InvocationID: "inv-inspect-1", Author: "cycle_agent", Timestamp: base,
+				LLMResponse: model.LLMResponse{Content: genai.NewContentFromParts([]*genai.Part{
+					genai.NewPartFromFunctionCall("check", map[string]any{"step": 1}),
+				}, genai.RoleModel)},
+			},
+			{
+				ID: "inspect-e2", InvocationID: "inv-inspect-1", Author: "cycle_agent", Timestamp: base.Add(time.Second),
+				LLMResponse: model.LLMResponse{Content: genai.NewContentFromParts([]*genai.Part{
+					genai.NewPartFromFunctionResponse("check", map[string]any{"ok": true}),
+				}, genai.RoleUser)},
+			},
+			{
+				ID: "inspect-e3", InvocationID: "inv-inspect-2", Author: "cycle_agent", Timestamp: base.Add(2 * time.Second),
+				LLMResponse: model.LLMResponse{Content: genai.NewContentFromParts([]*genai.Part{
+					genai.NewPartFromText("second invocation result"),
+				}, genai.RoleModel)},
+			},
+		} {
+			if err := historySvc.AppendEvent(ctx, created.Session, ev); err != nil {
+				t.Fatalf("append event %s: %v", ev.ID, err)
+			}
+		}
+
 		resMap, err := handler(&toolCtx, map[string]any{
 			"card_id": todoCard.ID.String(),
 			"mode":    "full",
+			"limit":   2,
 		})
 		if err != nil {
 			t.Fatalf("unexpected error in full mode: %v", err)
 		}
-		if resMap["mode"] != "full" {
-			t.Errorf("expected mode full, got %v", resMap["mode"])
+		if resMap["mode"] != "full" || resMap["count"] != 2 || resMap["has_more"] != true {
+			t.Fatalf("unexpected full page 1: %+v", resMap)
+		}
+		nextSeq, ok := resMap["next_before_sequence"].(int64)
+		if !ok || nextSeq <= 0 {
+			t.Fatalf("expected positive next_before_sequence, got %#v", resMap["next_before_sequence"])
+		}
+
+		resPage2, err := handler(&toolCtx, map[string]any{
+			"card_id":         todoCard.ID.String(),
+			"mode":            "full",
+			"limit":           2,
+			"before_sequence": float64(nextSeq),
+		})
+		if err != nil {
+			t.Fatalf("unexpected error on full page 2: %v", err)
+		}
+		if resPage2["count"] != 1 || resPage2["has_more"] != false {
+			t.Fatalf("unexpected full page 2: %+v", resPage2)
+		}
+
+		resByInv, err := handler(&toolCtx, map[string]any{
+			"card_id":       todoCard.ID.String(),
+			"mode":          "full",
+			"invocation_id": "inv-inspect-1",
+		})
+		if err != nil {
+			t.Fatalf("filter by invocation_id failed: %v", err)
+		}
+		if resByInv["count"] != 2 || resByInv["has_more"] != false {
+			t.Fatalf("unexpected invocation_id filter result: %+v", resByInv)
+		}
+
+		if _, err := handler(&toolCtx, map[string]any{
+			"card_id":         todoCard.ID.String(),
+			"mode":            "simple",
+			"before_sequence": float64(nextSeq),
+		}); err == nil {
+			t.Fatal("expected error using before_sequence in simple mode")
 		}
 	})
 

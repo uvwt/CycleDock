@@ -238,13 +238,13 @@ func internalToolDefinitions() []modelclient.ToolDefinition {
 			Type: "function",
 			Function: modelclient.ToolDefinitionFunc{
 				Name:        "cycledock_inspect_card_session",
-				Description: "Inspect the conversation history/session of a non-discussion Card (todo or ongoing) within the current Workspace. Exclusively available to Discussion cards. Supports 'simple' mode (visible user messages and reply bubbles, matching what users see) and 'full' mode (detailed turns including thinking/reasoning and tool calls/results).",
+				Description: "Inspect the conversation history/session of a non-discussion Card (todo or ongoing) within the current Workspace. Exclusively available to Discussion cards. Supports 'simple' mode (visible user messages and reply bubbles, matching what users see) and 'full' mode (persisted execution rounds with text, tool calls, and tool results; chain-of-thought is never persisted, with backward sequence pagination and optional attempt_id/invocation_id filtering).",
 				Parameters: object(map[string]any{
 					"card_id": stringField("Target Card UUID. Defaults to the current Card if omitted."),
 					"mode": map[string]any{
 						"type":        "string",
 						"enum":        []string{"simple", "full"},
-						"description": "Inspection mode: 'simple' for user-visible conversation bubbles, 'full' for complete turns with thinking and tool executions. Defaults to 'simple'.",
+						"description": "Inspection mode: 'simple' for user-visible conversation bubbles, 'full' for persisted execution rounds with text and tool calls/results (chain-of-thought is never persisted). Defaults to 'simple'.",
 					},
 					"limit": map[string]any{
 						"type":        "integer",
@@ -252,6 +252,13 @@ func internalToolDefinitions() []modelclient.ToolDefinition {
 						"maximum":     200,
 						"description": "Maximum number of bubbles or events to return (1-200). Defaults to 50.",
 					},
+					"before_sequence": map[string]any{
+						"type":        "integer",
+						"minimum":     1,
+						"description": "Full mode only: return older execution rounds strictly before this sequence cursor (use next_before_sequence from the previous response to page backward).",
+					},
+					"attempt_id":    stringField("Full mode only: filter execution rounds to one Attempt UUID on the target Card."),
+					"invocation_id": stringField("Full mode only: filter execution rounds to one ADK invocation_id."),
 				}),
 			},
 		},

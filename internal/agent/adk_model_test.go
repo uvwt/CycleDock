@@ -953,3 +953,332 @@ func TestADKRequestToModelClientSupportsDirectImagePartsAndGracefulFallback(t *t
 		t.Fatalf("unexpected fallback placeholder: %q", messages[0].Parts[2].Text)
 	}
 }
+
+func TestADKRouteModelIntraTurnReasoningPassthroughFailoverAndIsolation(t *testing.T) {
+	t.Run("replays reasoning and thought_signature within same route without leaking to ADK parts", func(t *testing.T) {
+		var capturedRequests [][]modelclient.Message
+		call := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			call++
+			var req struct {
+				Messages []modelclient.Message `json:"messages"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Errorf("decode request: %v", err)
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			capturedRequests = append(capturedRequests, req.Messages)
+			w.Header().Set("Content-Type", "application/json")
+			if call == 1 {
+				_, _ = w.Write([]byte(`{
+					"choices":[{
+						"message":{
+							"role":"assistant",
+							"reasoning_content":"step 1 internal reasoning",
+							"tool_calls":[{
+								"id":"call-step-1",
+								"type":"function",
+								"function":{"name":"inspect","arguments":"{\"id\":1}"},
+								"extra_content":{"google":{"thought_signature":"sig-step-1"}}
+							}]
+						}
+					}]
+				}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","reasoning_content":"final thought","content":"verified"}}]}`))
+		}))
+		defer server.Close()
+
+		routeID := uuid.New()
+		llm, err := newADKRouteModel(modelclient.New(), nil, nil, uuid.New(), []store.ModelRoute{
+			{ID: routeID, Enabled: true, ProviderType: "openai_compatible", ProviderBaseUrl: server.URL, Model: "gemini-thinking"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		req := &model.LLMRequest{Contents: []*genai.Content{genai.NewContentFromText("inspect item 1", genai.RoleUser)}}
+		var firstResp *model.LLMResponse
+		for resp, err := range llm.GenerateContent(context.Background(), req, false) {
+			if err != nil {
+				t.Fatalf("step 1 failed: %v", err)
+			}
+			if !resp.Partial {
+				firstResp = resp
+			}
+		}
+		if firstResp == nil || firstResp.Content == nil {
+			t.Fatal("missing step 1 response")
+		}
+		// 严格验证 ADK LLMResponse 中绝不混入 Thought 或 ThoughtSignature，确保不会进入持久化会话或压缩摘要。
+		for _, p := range firstResp.Content.Parts {
+			if p.Thought || len(p.ThoughtSignature) > 0 {
+				t.Fatalf("reasoning leaked into ADK response part: %+v", p)
+			}
+		}
+
+		// 模拟 ADK 工具执行后发起本 Turn 第二步调用。
+		req.Contents = append(req.Contents,
+			firstResp.Content,
+			genai.NewContentFromParts([]*genai.Part{{
+				FunctionResponse: &genai.FunctionResponse{
+					ID: "call-step-1", Name: "inspect", Response: map[string]any{"status": "ok"},
+				},
+			}}, genai.RoleUser),
+		)
+		var secondResp *model.LLMResponse
+		for resp, err := range llm.GenerateContent(context.Background(), req, false) {
+			if err != nil {
+				t.Fatalf("step 2 failed: %v", err)
+			}
+			if !resp.Partial {
+				secondResp = resp
+			}
+		}
+		if secondResp == nil || textFromADKContent(secondResp.Content) != "verified" {
+			t.Fatalf("unexpected step 2 response: %+v", secondResp)
+		}
+		if len(capturedRequests) != 2 || len(capturedRequests[1]) != 3 {
+			t.Fatalf("capturedRequests=%+v", capturedRequests)
+		}
+		assistantMsg := capturedRequests[1][1]
+		if assistantMsg.Reasoning == nil || assistantMsg.Reasoning.Text != "step 1 internal reasoning" {
+			t.Fatalf("step 2 assistant message missing replayed reasoning: %+v", assistantMsg)
+		}
+		if len(assistantMsg.ToolCalls) != 1 || assistantMsg.ToolCalls[0].ThoughtSignature != "sig-step-1" {
+			t.Fatalf("step 2 assistant tool_call missing replayed thought_signature: %+v", assistantMsg.ToolCalls)
+		}
+
+		// 验证跨 Turn 隔离：新 Turn 创建新的 adkRouteModel 实例，即使历史中含上一 Turn 工具调用，也不会回填任何思考。
+		nextTurnLLM, err := newADKRouteModel(modelclient.New(), nil, nil, uuid.New(), []store.ModelRoute{
+			{ID: routeID, Enabled: true, ProviderType: "openai_compatible", ProviderBaseUrl: server.URL, Model: "gemini-thinking"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		nextReq := &model.LLMRequest{
+			Contents: append(req.Contents,
+				secondResp.Content,
+				genai.NewContentFromText("follow up turn", genai.RoleUser),
+			),
+		}
+		for _, err := range nextTurnLLM.GenerateContent(context.Background(), nextReq, false) {
+			if err != nil {
+				t.Fatalf("next turn failed: %v", err)
+			}
+		}
+		if len(capturedRequests) != 3 {
+			t.Fatalf("expected 3 server calls, got %d", len(capturedRequests))
+		}
+		prevTurnAssistant := capturedRequests[2][1]
+		if prevTurnAssistant.Reasoning != nil || (len(prevTurnAssistant.ToolCalls) > 0 && prevTurnAssistant.ToolCalls[0].ThoughtSignature != "") {
+			t.Fatalf("new turn leaked prior turn reasoning: %+v", prevTurnAssistant)
+		}
+	})
+
+	t.Run("drops foreign route reasoning on mid-turn failover and preserves new route reasoning", func(t *testing.T) {
+		var primaryCalls atomic.Int32
+		primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if primaryCalls.Add(1) == 1 {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{
+					"choices":[{
+						"message":{
+							"role":"assistant",
+							"reasoning_content":"primary route private thought",
+							"tool_calls":[{
+								"id":"call-primary-1",
+								"type":"function",
+								"function":{"name":"step_a","arguments":"{}"},
+								"extra_content":{"google":{"thought_signature":"sig-primary-1"}}
+							}]
+						}
+					}]
+				}`))
+				return
+			}
+			http.Error(w, "primary down", http.StatusServiceUnavailable)
+		}))
+		defer primary.Close()
+
+		var backupReqs [][]modelclient.Message
+		backupCalls := 0
+		backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			backupCalls++
+			var req struct {
+				Messages []modelclient.Message `json:"messages"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Errorf("decode backup request: %v", err)
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			backupReqs = append(backupReqs, req.Messages)
+			w.Header().Set("Content-Type", "application/json")
+			if backupCalls == 1 {
+				_, _ = w.Write([]byte(`{
+					"choices":[{
+						"message":{
+							"role":"assistant",
+							"reasoning_content":"backup route step 2 thought",
+							"tool_calls":[{
+								"id":"call-backup-2",
+								"type":"function",
+								"function":{"name":"step_b","arguments":"{}"}
+							}]
+						}
+					}]
+				}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"backup finished"}}]}`))
+		}))
+		defer backup.Close()
+
+		llm, err := newADKRouteModel(modelclient.New(), nil, nil, uuid.New(), []store.ModelRoute{
+			{ID: uuid.New(), Enabled: true, ProviderType: "openai_compatible", ProviderBaseUrl: primary.URL, Model: "primary-model"},
+			{ID: uuid.New(), Enabled: true, ProviderType: "openai_compatible", ProviderBaseUrl: backup.URL, Model: "backup-model"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		req := &model.LLMRequest{Contents: []*genai.Content{genai.NewContentFromText("run workflow", genai.RoleUser)}}
+		stepCall := func() *genai.Content {
+			t.Helper()
+			var out *genai.Content
+			for resp, err := range llm.GenerateContent(context.Background(), req, false) {
+				if err != nil {
+					t.Fatalf("GenerateContent failed: %v", err)
+				}
+				if !resp.Partial {
+					out = resp.Content
+				}
+			}
+			return out
+		}
+
+		// Step 1: 命中 Primary
+		c1 := stepCall()
+		req.Contents = append(req.Contents, c1, genai.NewContentFromParts([]*genai.Part{{
+			FunctionResponse: &genai.FunctionResponse{ID: "call-primary-1", Name: "step_a", Response: map[string]any{"ok": true}},
+		}}, genai.RoleUser))
+
+		// Step 2: Primary 故障，切换到 Backup；发往 Backup 的请求不能带 Primary 的思考或签名。
+		c2 := stepCall()
+		if len(backupReqs) != 1 {
+			t.Fatalf("expected 1 backup call on step 2, got %d", len(backupReqs))
+		}
+		primaryAssistantOnBackup := backupReqs[0][1]
+		if primaryAssistantOnBackup.Reasoning != nil || primaryAssistantOnBackup.ToolCalls[0].ThoughtSignature != "" {
+			t.Fatalf("failover leaked primary reasoning/signature to backup route: %+v", primaryAssistantOnBackup)
+		}
+
+		// Step 3: 继续停留在 Backup；Backup 自己的 Step 2 思考应当回传，Primary 的 Step 1 仍保持剥离。
+		req.Contents = append(req.Contents, c2, genai.NewContentFromParts([]*genai.Part{{
+			FunctionResponse: &genai.FunctionResponse{ID: "call-backup-2", Name: "step_b", Response: map[string]any{"ok": true}},
+		}}, genai.RoleUser))
+		c3 := stepCall()
+		if textFromADKContent(c3) != "backup finished" {
+			t.Fatalf("unexpected step 3 answer: %q", textFromADKContent(c3))
+		}
+		if len(backupReqs) != 2 || len(backupReqs[1]) != 5 {
+			t.Fatalf("unexpected backupReqs on step 3: %+v", backupReqs)
+		}
+		if backupReqs[1][1].Reasoning != nil {
+			t.Fatalf("step 3 leaked primary reasoning: %+v", backupReqs[1][1])
+		}
+		if backupReqs[1][3].Reasoning == nil || backupReqs[1][3].Reasoning.Text != "backup route step 2 thought" {
+			t.Fatalf("step 3 missing backup route own reasoning: %+v", backupReqs[1][3])
+		}
+	})
+
+	t.Run("drops optional reasoning instead of failing route when base prompt fits capacity", func(t *testing.T) {
+		var sawReasoning []bool
+		call := 0
+		hugeThought := strings.Repeat("长思考内容", 4000)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			call++
+			var req struct {
+				Messages []modelclient.Message `json:"messages"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Errorf("decode request: %v", err)
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			hasReasoning := false
+			for _, m := range req.Messages {
+				if m.Reasoning != nil && m.Reasoning.Text != "" {
+					hasReasoning = true
+				}
+			}
+			sawReasoning = append(sawReasoning, hasReasoning)
+			w.Header().Set("Content-Type", "application/json")
+			if call == 1 {
+				payload, _ := json.Marshal(map[string]any{
+					"choices": []map[string]any{{
+						"message": map[string]any{
+							"role":              "assistant",
+							"reasoning_content": hugeThought,
+							"tool_calls": []map[string]any{{
+								"id":       "call-cap-1",
+								"type":     "function",
+								"function": map[string]any{"name": "inspect", "arguments": `{}`},
+							}},
+						},
+					}},
+				})
+				_, _ = w.Write(payload)
+				return
+			}
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"completed within budget"}}]}`))
+		}))
+		defer server.Close()
+
+		llm, err := newADKRouteModel(modelclient.New(), nil, nil, uuid.New(), []store.ModelRoute{{
+			ID:                  uuid.New(),
+			Enabled:             true,
+			ProviderType:        "openai_compatible",
+			ProviderBaseUrl:     server.URL,
+			Model:               "tight-window-model",
+			ContextWindowTokens: sqldb.Int4{Int32: 4096, Valid: true},
+			MaxInputTokens:      sqldb.Int4{Int32: 2000, Valid: true},
+			LimitsSource:        "user",
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		req := &model.LLMRequest{Contents: []*genai.Content{genai.NewContentFromText("short prompt", genai.RoleUser)}}
+		var first *genai.Content
+		for resp, err := range llm.GenerateContent(context.Background(), req, false) {
+			if err != nil {
+				t.Fatalf("step 1 failed: %v", err)
+			}
+			if !resp.Partial {
+				first = resp.Content
+			}
+		}
+		req.Contents = append(req.Contents, first, genai.NewContentFromParts([]*genai.Part{{
+			FunctionResponse: &genai.FunctionResponse{ID: "call-cap-1", Name: "inspect", Response: map[string]any{"ok": true}},
+		}}, genai.RoleUser))
+		var second *genai.Content
+		for resp, err := range llm.GenerateContent(context.Background(), req, false) {
+			if err != nil {
+				t.Fatalf("step 2 should drop huge optional reasoning instead of failing capacity check: %v", err)
+			}
+			if !resp.Partial {
+				second = resp.Content
+			}
+		}
+		if textFromADKContent(second) != "completed within budget" {
+			t.Fatalf("unexpected step 2 output: %q", textFromADKContent(second))
+		}
+		if len(sawReasoning) != 2 || sawReasoning[0] || sawReasoning[1] {
+			t.Fatalf("expected reasoning omitted on step 2 due to tight capacity, sawReasoning=%v", sawReasoning)
+		}
+	})
+}

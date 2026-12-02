@@ -474,4 +474,144 @@ func TestResponsesReasoningEffortSerializationAndFallback(t *testing.T) {
 	})
 }
 
+func TestResponsesEncryptedReasoningPassthroughAndFallbacks(t *testing.T) {
+	toolDefs := []ToolDefinition{{
+		Type: "function",
+		Function: ToolDefinitionFunc{
+			Name:       "inspect",
+			Parameters: map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+	}}
 
+	t.Run("requests encrypted_content with tools, parses reasoning item, and replays before function_call", func(t *testing.T) {
+		var capturedRequests []map[string]any
+		call := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			call++
+			var raw map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+				t.Errorf("decode request: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			capturedRequests = append(capturedRequests, raw)
+			w.Header().Set("Content-Type", "text/event-stream")
+			if call == 1 {
+				// 同时覆盖无 encrypted_content 的条目（必须忽略，防止 store=false 下一轮报 not found）
+				// 与携带 encrypted_content 的条目（必须在 output_item.done 与 completed 之间去重保留）。
+				fmt.Fprintln(w, `data: {"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_no_enc","summary":[{"type":"summary_text","text":"unencrypted"}]}}`)
+				fmt.Fprintln(w, `data: {"type":"response.output_item.done","output_index":1,"item":{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"step 1"}],"encrypted_content":"enc-payload-1"}}`)
+				fmt.Fprintln(w, `data: {"type":"response.output_item.done","output_index":2,"item":{"type":"function_call","call_id":"call_1","name":"inspect","arguments":"{}"}}`)
+				fmt.Fprintln(w, `data: {"type":"response.completed","response":{"output":[{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"step 1 complete"}],"encrypted_content":"enc-payload-1"},{"type":"function_call","call_id":"call_1","name":"inspect","arguments":"{}"}]}}`)
+				return
+			}
+			fmt.Fprintln(w, `data: {"type":"response.output_text.delta","delta":"done"}`)
+			fmt.Fprintln(w, `data: {"type":"response.completed","response":{"output":[]}}`)
+		}))
+		defer server.Close()
+
+		client := NewWithHTTPClient(server.Client())
+		cfg := Config{BaseURL: server.URL + "/v1", Model: "gpt-5.4", Transport: TransportResponses}
+		first, err := client.Complete(context.Background(), cfg, []Message{{Role: "user", Content: "check"}}, toolDefs)
+		if err != nil {
+			t.Fatalf("first Complete: %v", err)
+		}
+		if first.Reasoning == nil || len(first.Reasoning.ResponsesItems) != 1 {
+			t.Fatalf("expected 1 encrypted reasoning item, got %+v", first.Reasoning)
+		}
+		if first.Reasoning.ResponsesItems[0].ID != "rs_1" || first.Reasoning.ResponsesItems[0].EncryptedContent != "enc-payload-1" {
+			t.Fatalf("unexpected reasoning item: %+v", first.Reasoning.ResponsesItems[0])
+		}
+		includeList, _ := capturedRequests[0]["include"].([]any)
+		if len(includeList) != 1 || includeList[0] != "reasoning.encrypted_content" {
+			t.Fatalf("expected include=[reasoning.encrypted_content], got %#v", capturedRequests[0]["include"])
+		}
+
+		_, err = client.Complete(context.Background(), cfg, []Message{
+			{Role: "user", Content: "check"},
+			{Role: "assistant", Reasoning: first.Reasoning, ToolCalls: first.ToolCalls},
+			{Role: "tool", ToolCallID: "call_1", Content: `{"ok":true}`},
+		}, toolDefs)
+		if err != nil {
+			t.Fatalf("second Complete: %v", err)
+		}
+		inputItems, _ := capturedRequests[1]["input"].([]any)
+		if len(inputItems) != 4 {
+			t.Fatalf("second input len=%d, want 4 (user, reasoning, function_call, function_call_output): %#v", len(inputItems), inputItems)
+		}
+		reasoningItem, _ := inputItems[1].(map[string]any)
+		fnItem, _ := inputItems[2].(map[string]any)
+		if reasoningItem["type"] != "reasoning" || reasoningItem["encrypted_content"] != "enc-payload-1" {
+			t.Fatalf("expected reasoning item before function_call, got %#v", reasoningItem)
+		}
+		if fnItem["type"] != "function_call" || fnItem["call_id"] != "call_1" {
+			t.Fatalf("expected function_call after reasoning item, got %#v", fnItem)
+		}
+	})
+
+	t.Run("falls back cleanly when upstream rejects include or reasoning input items", func(t *testing.T) {
+		var sawInclude []bool
+		var sawReasoningItem []bool
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var raw map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+				t.Errorf("decode request: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, hasInclude := raw["include"]
+			sawInclude = append(sawInclude, hasInclude)
+			hasReasoningInput := false
+			if items, ok := raw["input"].([]any); ok {
+				for _, item := range items {
+					if m, ok := item.(map[string]any); ok && m["type"] == "reasoning" {
+						hasReasoningInput = true
+					}
+				}
+			}
+			sawReasoningItem = append(sawReasoningItem, hasReasoningInput)
+			if hasInclude {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"Unsupported parameter: include"}}`))
+				return
+			}
+			if hasReasoningInput {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"Invalid reasoning encrypted_content item in input"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintln(w, `data: {"type":"response.output_text.delta","delta":"ok"}`)
+			fmt.Fprintln(w, `data: {"type":"response.completed","response":{"output":[]}}`)
+		}))
+		defer server.Close()
+
+		client := NewWithHTTPClient(server.Client())
+		cfg := Config{BaseURL: server.URL + "/v1", Model: "proxy-responses", Transport: TransportResponses}
+		msgs := []Message{
+			{Role: "user", Content: "check"},
+			{
+				Role: "assistant",
+				Reasoning: &MessageReasoning{
+					ResponsesItems: []ResponsesReasoningItem{{ID: "rs_1", EncryptedContent: "enc-1"}},
+				},
+				ToolCalls: []ToolCall{{ID: "call_1", Type: "function", Function: ToolFunction{Name: "inspect", Arguments: `{}`}}},
+			},
+			{Role: "tool", ToolCallID: "call_1", Content: `{"ok":true}`},
+		}
+		if _, err := client.Complete(context.Background(), cfg, msgs, toolDefs); err != nil {
+			t.Fatalf("first Complete failed: %v", err)
+		}
+		if _, err := client.Complete(context.Background(), cfg, msgs, toolDefs); err != nil {
+			t.Fatalf("second Complete failed: %v", err)
+		}
+		// 请求 1：带 include -> 400 降级；请求 2：去 include 但带 reasoning item -> 400 降级；
+		// 请求 3：成功；请求 4（第二次调用）：命中缓存直接跳过 include 和 reasoning item。
+		if len(sawInclude) != 4 || !sawInclude[0] || sawInclude[1] || sawInclude[2] || sawInclude[3] {
+			t.Fatalf("sawInclude=%v, want [true false false false]", sawInclude)
+		}
+		if len(sawReasoningItem) != 4 || !sawReasoningItem[0] || !sawReasoningItem[1] || sawReasoningItem[2] || sawReasoningItem[3] {
+			t.Fatalf("sawReasoningItem=%v, want [true true false false]", sawReasoningItem)
+		}
+	})
+}

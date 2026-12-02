@@ -34,13 +34,16 @@ type responsesReasoning struct {
 }
 
 type responsesItem struct {
-	Type      string `json:"type,omitempty"`
-	Role      string `json:"role,omitempty"`
-	Content   any    `json:"content,omitempty"`
-	CallID    string `json:"call_id,omitempty"`
-	Name      string `json:"name,omitempty"`
-	Arguments string `json:"arguments,omitempty"`
-	Output    string `json:"output,omitempty"`
+	Type             string          `json:"type,omitempty"`
+	ID               string          `json:"id,omitempty"`
+	Role             string          `json:"role,omitempty"`
+	Content          any             `json:"content,omitempty"`
+	Summary          json.RawMessage `json:"summary,omitempty"`
+	EncryptedContent string          `json:"encrypted_content,omitempty"`
+	CallID           string          `json:"call_id,omitempty"`
+	Name             string          `json:"name,omitempty"`
+	Arguments        string          `json:"arguments,omitempty"`
+	Output           string          `json:"output,omitempty"`
 }
 
 type responsesContentPart struct {
@@ -51,15 +54,14 @@ type responsesContentPart struct {
 }
 
 type responseOutputItem struct {
-	Type      string `json:"type"`
-	ID        string `json:"id"`
-	CallID    string `json:"call_id"`
-	Name      string `json:"name"`
-	Arguments string `json:"arguments"`
-	Content   []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	} `json:"content"`
+	Type             string          `json:"type"`
+	ID               string          `json:"id"`
+	CallID           string          `json:"call_id"`
+	Name             string          `json:"name"`
+	Arguments        string          `json:"arguments"`
+	Summary          json.RawMessage `json:"summary"`
+	Content          json.RawMessage `json:"content"`
+	EncryptedContent string          `json:"encrypted_content"`
 }
 
 type responsesEvent struct {
@@ -90,7 +92,14 @@ func (c *Client) completeResponses(
 	requestCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	instructions, input, err := buildResponsesInput(messages)
+	activeMessages := messages
+	sentReasoning := messagesHaveResponsesReasoning(activeMessages)
+	if sentReasoning && c.reasoningInputUnsupported(config.BaseURL, config.Model) {
+		activeMessages = stripMessagesReasoning(activeMessages)
+		sentReasoning = false
+	}
+
+	instructions, input, err := buildResponsesInput(activeMessages)
 	if err != nil {
 		return Completion{}, fmt.Errorf("encode Responses request: %w", err)
 	}
@@ -106,6 +115,9 @@ func (c *Client) completeResponses(
 	}
 	reasoningEffort := strings.TrimSpace(config.ReasoningEffort)
 	includeReasoning := reasoningEffort != "" && !c.reasoningUnsupported(config.BaseURL, config.Model)
+	// store=false 下仅在存在工具定义（可能进入同轮多步工具循环）时请求 encrypted_content，
+	// 以便同轮下一步无状态回传 reasoning；单轮纯文本调用不额外请求。
+	includeEncryptedReasoning := len(tools) > 0 && !c.reasoningIncludeUnsupported(config.BaseURL, config.Model)
 	endpoint := strings.TrimRight(strings.TrimSpace(config.BaseURL), "/") + "/responses"
 
 	for {
@@ -114,6 +126,7 @@ func (c *Client) completeResponses(
 			Instructions string              `json:"instructions,omitempty"`
 			Input        []responsesItem     `json:"input"`
 			Tools        []responsesTool     `json:"tools,omitempty"`
+			Include      []string            `json:"include,omitempty"`
 			Store        bool                `json:"store"`
 			Stream       bool                `json:"stream"`
 			Reasoning    *responsesReasoning `json:"reasoning,omitempty"`
@@ -121,6 +134,9 @@ func (c *Client) completeResponses(
 		}{
 			Model: strings.TrimSpace(config.Model), Instructions: instructions,
 			Input: input, Tools: responseTools, Store: false, Stream: true,
+		}
+		if includeEncryptedReasoning {
+			body.Include = []string{"reasoning.encrypted_content"}
 		}
 		if includeReasoning {
 			body.Reasoning = &responsesReasoning{Effort: reasoningEffort}
@@ -157,6 +173,23 @@ func (c *Client) completeResponses(
 			response.Body.Close()
 			if readErr != nil {
 				return Completion{}, readErr
+			}
+			// 部分代理不支持 include=["reasoning.encrypted_content"]，遇到明确报错时降级并记住该模型。
+			if includeEncryptedReasoning && isUnsupportedReasoningIncludeError(response.StatusCode, responseBody) {
+				c.markReasoningIncludeUnsupported(config.BaseURL, config.Model)
+				includeEncryptedReasoning = false
+				continue
+			}
+			// 部分端点拒绝在 input 回传 reasoning 条目，降级剥离后重发并记住该模型。
+			if sentReasoning && isUnsupportedReasoningInputError(response.StatusCode, responseBody) {
+				c.markReasoningInputUnsupported(config.BaseURL, config.Model)
+				activeMessages = stripMessagesReasoning(activeMessages)
+				sentReasoning = false
+				instructions, input, err = buildResponsesInput(activeMessages)
+				if err != nil {
+					return Completion{}, fmt.Errorf("encode Responses request: %w", err)
+				}
+				continue
 			}
 			// 部分非推理模型或代理端点不支持 reasoning.effort，遇到明确字段报错时降级重发并记住该模型。
 			if includeReasoning && isUnsupportedReasoningError(response.StatusCode, responseBody) {
@@ -196,6 +229,24 @@ func buildResponsesInput(messages []Message) (string, []responsesItem, error) {
 				Type: "function_call_output", CallID: message.ToolCallID, Output: message.PlainText(),
 			})
 		default:
+			if message.Role == "assistant" && message.Reasoning != nil {
+				for _, item := range message.Reasoning.ResponsesItems {
+					// store=false 时仅回传携带 encrypted_content 的无状态 reasoning 条目，避免引用不存在的服务端 item id。
+					if strings.TrimSpace(item.EncryptedContent) == "" {
+						continue
+					}
+					ri := responsesItem{
+						Type:             "reasoning",
+						ID:               item.ID,
+						Summary:          cleanRawJSON(item.Summary),
+						EncryptedContent: item.EncryptedContent,
+					}
+					if rawContent := cleanRawJSON(item.Content); len(rawContent) > 0 {
+						ri.Content = rawContent
+					}
+					input = append(input, ri)
+				}
+			}
 			if message.HasImageParts() {
 				contentParts, err := buildResponsesContentParts(message)
 				if err != nil {
@@ -264,6 +315,8 @@ func readResponsesStream(response *http.Response, onDelta func(string), onToolCa
 	toolCalls := make([]ToolCall, 0)
 	seenCalls := make(map[string]struct{})
 	streamingCalls := make(map[string]ToolCall)
+	reasoningItems := make([]indexedReasoningItem, 0)
+	reasoningIndexByID := make(map[string]int)
 	var completedOutput []responseOutputItem
 	var usage *TokenUsage
 	var responseModel string
@@ -327,6 +380,7 @@ func readResponsesStream(response *http.Response, onDelta func(string), onToolCa
 					Name: event.Item.Name, Arguments: event.Item.Arguments}})
 			}
 			appendResponseToolCall(&toolCalls, seenCalls, event.Item, event.OutputIndex)
+			recordResponseReasoningItem(&reasoningItems, reasoningIndexByID, event.Item, event.OutputIndex)
 		case "response.completed":
 			completedOutput = event.Response.Output
 			completed = true
@@ -347,6 +401,7 @@ func readResponsesStream(response *http.Response, onDelta func(string), onToolCa
 
 	for index, item := range completedOutput {
 		appendResponseToolCall(&toolCalls, seenCalls, item, index)
+		recordResponseReasoningItem(&reasoningItems, reasoningIndexByID, item, index)
 	}
 	sort.SliceStable(toolCalls, func(i, j int) bool { return toolCalls[i].Index < toolCalls[j].Index })
 	if text.Len() == 0 {
@@ -354,19 +409,84 @@ func readResponsesStream(response *http.Response, onDelta func(string), onToolCa
 			if item.Type != "message" {
 				continue
 			}
-			for _, content := range item.Content {
-				if content.Type == "output_text" {
-					text.WriteString(content.Text)
-				}
-			}
+			text.WriteString(extractResponseMessageText(item.Content))
 		}
+	}
+	var reasoning *MessageReasoning
+	if len(reasoningItems) > 0 {
+		sort.SliceStable(reasoningItems, func(i, j int) bool { return reasoningItems[i].index < reasoningItems[j].index })
+		outItems := make([]ResponsesReasoningItem, len(reasoningItems))
+		for i, entry := range reasoningItems {
+			outItems[i] = entry.item
+		}
+		reasoning = &MessageReasoning{ResponsesItems: outItems}
 	}
 	return Completion{
 		Content:       strings.TrimSpace(text.String()),
+		Reasoning:     reasoning,
 		ToolCalls:     toolCalls,
 		Usage:         usage,
 		ResponseModel: responseModel,
 	}, nil
+}
+
+type indexedReasoningItem struct {
+	index int
+	item  ResponsesReasoningItem
+}
+
+func recordResponseReasoningItem(
+	items *[]indexedReasoningItem,
+	indexByID map[string]int,
+	raw responseOutputItem,
+	outputIndex int,
+) {
+	if raw.Type != "reasoning" || strings.TrimSpace(raw.EncryptedContent) == "" {
+		return
+	}
+	item := ResponsesReasoningItem{
+		ID:               strings.TrimSpace(raw.ID),
+		Summary:          cleanRawJSON(raw.Summary),
+		Content:          cleanRawJSON(raw.Content),
+		EncryptedContent: raw.EncryptedContent,
+	}
+	if item.ID != "" {
+		if pos, exists := indexByID[item.ID]; exists {
+			(*items)[pos].item = item
+			return
+		}
+		indexByID[item.ID] = len(*items)
+	}
+	*items = append(*items, indexedReasoningItem{index: outputIndex, item: item})
+}
+
+func extractResponseMessageText(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var parts []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(trimmed, &parts); err != nil {
+		return ""
+	}
+	var out strings.Builder
+	for _, part := range parts {
+		if part.Type == "output_text" {
+			out.WriteString(part.Text)
+		}
+	}
+	return out.String()
+}
+
+func cleanRawJSON(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	return bytes.Clone(trimmed)
 }
 
 func appendResponseToolCall(calls *[]ToolCall, seen map[string]struct{}, item responseOutputItem, index int) {
