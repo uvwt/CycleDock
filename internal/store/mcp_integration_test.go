@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/uvwt/CycleDock/internal/domain"
 )
 
@@ -325,4 +327,258 @@ func TestAgentGenerateWorkAutoStartOptionAndManualStart(t *testing.T) {
 	if notified.Load() != 2 {
 		t.Fatalf("auto_start=true must notify workReady, got %d", notified.Load())
 	}
+}
+
+func TestAddAgentCheckIn_StandaloneLifecycleIdempotencyAndBoundaries(t *testing.T) {
+	s := requireIntegration(t)
+	f := newFixture(t, s, domain.CardKindOngoing)
+	ctx := context.Background()
+
+	var workReadyCount atomic.Int32
+	var workspaceChangedCount atomic.Int32
+	s.SetWorkReadyNotifier(func() {
+		workReadyCount.Add(1)
+	})
+	s.SetWorkspaceChangedNotifier(func(workspaceID uuid.UUID) {
+		if workspaceID == f.WorkspaceID {
+			workspaceChangedCount.Add(1)
+		}
+	})
+	t.Cleanup(func() {
+		s.SetWorkReadyNotifier(nil)
+		s.SetWorkspaceChangedNotifier(nil)
+	})
+
+	// 1) 先由内置执行链路写入一条 critical 巡检，模拟卡片处于告警态。
+	turn, err := s.CreateScheduleTurn(ctx, f.WorkspaceID, mustCreateScheduleForTest(t, s, f), time.Now().UTC(), "daily patrol")
+	if err != nil {
+		t.Fatalf("create schedule turn: %v", err)
+	}
+	claimed, err := s.ClaimNextTurnAttempt(ctx, f.WorkspaceID, f.AgentID, time.Now().UTC(), DefaultClaimLease)
+	if err != nil || claimed == nil || claimed.Turn.ID != turn.Turn.ID {
+		t.Fatalf("claim schedule turn: claim=%+v err=%v", claimed, err)
+	}
+	critical := domain.CheckinCritical
+	if _, _, err := s.AddAttemptEvent(ctx, AttemptEventParams{
+		WorkspaceID: f.WorkspaceID, CardID: f.CardID, AttemptID: claimed.Attempt.ID,
+		RunnerSourceID: f.AgentID, Type: domain.EventTypeCheckin, Content: "节点失联",
+		Checkin: &critical, IdempotencyKey: "attempt-checkin-1",
+	}); err != nil {
+		t.Fatalf("seed critical attempt check-in: %v", err)
+	}
+	if err := s.CompleteAttempt(ctx, f.WorkspaceID, f.CardID, claimed.Attempt.ID, f.AgentID, time.Now().UTC()); err != nil {
+		t.Fatalf("complete attempt: %v", err)
+	}
+	workReadyCount.Store(0)
+	workspaceChangedCount.Store(0)
+
+	// 2) 外部 Agent 在无运行中 Attempt 时直接按 card_id 上报恢复正常。
+	eventID, reused, err := s.AddAgentCheckIn(ctx, AgentCheckInParams{
+		WorkspaceID:    f.WorkspaceID,
+		CardID:         f.CardID,
+		SourceID:       f.Agent2ID,
+		Status:         domain.CheckinHealthy,
+		Content:        "外部复核确认节点已恢复在线，端到端 HTTP 204 正常。",
+		IdempotencyKey: "standalone-checkin-1",
+	})
+	if err != nil || reused || eventID == uuid.Nil {
+		t.Fatalf("standalone check-in failed: id=%s reused=%v err=%v", eventID, reused, err)
+	}
+	if workReadyCount.Load() != 0 {
+		t.Fatalf("standalone check-in must not wake workReady, got %d", workReadyCount.Load())
+	}
+	if workspaceChangedCount.Load() != 1 {
+		t.Fatalf("standalone check-in should notify workspaceChanged once, got %d", workspaceChangedCount.Load())
+	}
+	health, err := s.Health(ctx, f.WorkspaceID, f.CardID)
+	if err != nil || health != domain.CheckinHealthy {
+		t.Fatalf("card health after standalone check-in=%q err=%v, want healthy", health, err)
+	}
+	var storedAttemptID uuid.NullUUID
+	if err := s.pool.QueryRow(ctx, `SELECT attempt_id FROM events WHERE workspace_id=$1 AND id=$2`, f.WorkspaceID, eventID).Scan(&storedAttemptID); err != nil {
+		t.Fatalf("query stored check-in event: %v", err)
+	}
+	if storedAttemptID.Valid {
+		t.Fatalf("standalone check-in should store NULL attempt_id, got %s", storedAttemptID.UUID)
+	}
+
+	// 3) 相同幂等键与参数重试：安全复用且不重复推送变更通知。
+	replayID, reused, err := s.AddAgentCheckIn(ctx, AgentCheckInParams{
+		WorkspaceID:    f.WorkspaceID,
+		CardID:         f.CardID,
+		SourceID:       f.Agent2ID,
+		Status:         domain.CheckinHealthy,
+		Content:        "外部复核确认节点已恢复在线，端到端 HTTP 204 正常。",
+		IdempotencyKey: "standalone-checkin-1",
+	})
+	if err != nil || !reused || replayID != eventID {
+		t.Fatalf("standalone check-in replay mismatch: id=%s want=%s reused=%v err=%v", replayID, eventID, reused, err)
+	}
+	if workspaceChangedCount.Load() != 1 {
+		t.Fatalf("replayed check-in must not trigger extra workspaceChanged, got %d", workspaceChangedCount.Load())
+	}
+
+	// 4) 同幂等键改状态/正文或跨语义复用到不同模式应报 ErrIdempotencyMismatch。
+	if _, _, err := s.AddAgentCheckIn(ctx, AgentCheckInParams{
+		WorkspaceID: f.WorkspaceID, CardID: f.CardID, SourceID: f.Agent2ID,
+		Status: domain.CheckinWarning, Content: "外部复核确认节点已恢复在线，端到端 HTTP 204 正常。",
+		IdempotencyKey: "standalone-checkin-1",
+	}); !errors.Is(err, domain.ErrIdempotencyMismatch) {
+		t.Fatalf("same key with different status should mismatch, got %v", err)
+	}
+	if _, _, err := s.AddAgentCheckIn(ctx, AgentCheckInParams{
+		WorkspaceID: f.WorkspaceID, CardID: f.CardID, SourceID: f.AgentID,
+		Status: domain.CheckinCritical, Content: "节点失联",
+		IdempotencyKey: "attempt-checkin-1",
+	}); !errors.Is(err, domain.ErrIdempotencyMismatch) {
+		t.Fatalf("reusing attempt check-in key in standalone mode should mismatch, got %v", err)
+	}
+
+	// 5) 反过来，standalone 用过的幂等键也不能被绑定 Attempt 的 check-in 误复用。
+	if _, err := s.SubmitAgentTurn(ctx, f.WorkspaceID, f.CardID, f.Agent2ID, "follow-up check", "turn-for-idem", uuid.NullUUID{}, domain.DispatchModeEnqueue); err != nil {
+		t.Fatalf("submit turn: %v", err)
+	}
+	claim2, err := s.ClaimCardTurnAttempt(ctx, f.WorkspaceID, f.CardID, f.Agent2ID, time.Now().UTC(), DefaultClaimLease)
+	if err != nil {
+		t.Fatalf("claim second turn: %v", err)
+	}
+	healthy := domain.CheckinHealthy
+	if _, _, err := s.AddAttemptEvent(ctx, AttemptEventParams{
+		WorkspaceID: f.WorkspaceID, CardID: f.CardID, AttemptID: claim2.Attempt.ID,
+		RunnerSourceID: f.Agent2ID, Type: domain.EventTypeCheckin,
+		Content: "外部复核确认节点已恢复在线，端到端 HTTP 204 正常。", Checkin: &healthy,
+		IdempotencyKey: "standalone-checkin-1",
+	}); !errors.Is(err, domain.ErrIdempotencyMismatch) {
+		t.Fatalf("reusing standalone check-in key in attempt mode should mismatch, got %v", err)
+	}
+	if err := s.CompleteAttempt(ctx, f.WorkspaceID, f.CardID, claim2.Attempt.ID, f.Agent2ID, time.Now().UTC()); err != nil {
+		t.Fatalf("complete second attempt: %v", err)
+	}
+
+	// 6) 来源权限、卡片类型、Paused/Archived 状态与多租户边界校验。
+	if _, _, err := s.AddAgentCheckIn(ctx, AgentCheckInParams{
+		WorkspaceID: f.WorkspaceID, CardID: f.CardID, SourceID: f.HumanID,
+		Status: domain.CheckinHealthy, Content: "human cannot use agent check-in", IdempotencyKey: "human-checkin",
+	}); !errors.Is(err, domain.ErrHumanRequired) {
+		t.Fatalf("human source should be rejected, got %v", err)
+	}
+
+	todoCard, err := s.CreateTodoCard(ctx, f.WorkspaceID, f.ProjectID, f.HumanID, "Todo card", "", uuid.NullUUID{}, 1)
+	if err != nil {
+		t.Fatalf("create todo card: %v", err)
+	}
+	if _, _, err := s.AddAgentCheckIn(ctx, AgentCheckInParams{
+		WorkspaceID: f.WorkspaceID, CardID: todoCard.ID, SourceID: f.Agent2ID,
+		Status: domain.CheckinHealthy, Content: "not ongoing", IdempotencyKey: "todo-checkin",
+	}); !errors.Is(err, domain.ErrInvalidTransition) {
+		t.Fatalf("todo card should reject standalone check-in, got %v", err)
+	}
+
+	if err := s.SetOngoingState(ctx, f.WorkspaceID, f.CardID, f.HumanID, domain.OngoingStatePaused, time.Now().UTC()); err != nil {
+		t.Fatalf("pause ongoing card: %v", err)
+	}
+	if _, _, err := s.AddAgentCheckIn(ctx, AgentCheckInParams{
+		WorkspaceID: f.WorkspaceID, CardID: f.CardID, SourceID: f.Agent2ID,
+		Status: domain.CheckinHealthy, Content: "paused card new check-in", IdempotencyKey: "paused-new-checkin",
+	}); !errors.Is(err, domain.ErrInvalidTransition) {
+		t.Fatalf("paused ongoing card should reject new check-in, got %v", err)
+	}
+	// 卡片暂停后，重放暂停前已成功的幂等键仍应安全返回原事件。
+	pausedReplayID, reused, err := s.AddAgentCheckIn(ctx, AgentCheckInParams{
+		WorkspaceID: f.WorkspaceID, CardID: f.CardID, SourceID: f.Agent2ID,
+		Status: domain.CheckinHealthy, Content: "外部复核确认节点已恢复在线，端到端 HTTP 204 正常。",
+		IdempotencyKey: "standalone-checkin-1",
+	})
+	if err != nil || !reused || pausedReplayID != eventID {
+		t.Fatalf("replaying prior key after pause should reuse: id=%s reused=%v err=%v", pausedReplayID, reused, err)
+	}
+
+	// 归档的 Ongoing 卡片同样拒绝新的 standalone check-in。
+	if err := s.SetOngoingState(ctx, f.WorkspaceID, f.CardID, f.HumanID, domain.OngoingStateArchived, time.Now().UTC()); err != nil {
+		t.Fatalf("archive ongoing card: %v", err)
+	}
+	if _, _, err := s.AddAgentCheckIn(ctx, AgentCheckInParams{
+		WorkspaceID: f.WorkspaceID, CardID: f.CardID, SourceID: f.Agent2ID,
+		Status: domain.CheckinHealthy, Content: "archived card new check-in", IdempotencyKey: "archived-new-checkin",
+	}); !errors.Is(err, domain.ErrInvalidTransition) {
+		t.Fatalf("archived ongoing card should reject new check-in, got %v", err)
+	}
+
+	// 恢复活跃后验证同幂等键并发写入：只落盘 1 条，且两条调用均返回同一 eventID（一新、一复用）。
+	if err := s.SetOngoingState(ctx, f.WorkspaceID, f.CardID, f.HumanID, domain.OngoingStateActive, time.Now().UTC()); err != nil {
+		t.Fatalf("reactivate ongoing card: %v", err)
+	}
+	type concurrentCheckInOutcome struct {
+		eventID uuid.UUID
+		reused  bool
+		err     error
+	}
+	start := make(chan struct{})
+	outcomes := make(chan concurrentCheckInOutcome, 2)
+	for range 2 {
+		go func() {
+			<-start
+			id, wasReused, callErr := s.AddAgentCheckIn(ctx, AgentCheckInParams{
+				WorkspaceID:    f.WorkspaceID,
+				CardID:         f.CardID,
+				SourceID:       f.Agent2ID,
+				Status:         domain.CheckinWarning,
+				Content:        "并发重复上报只应落盘一次",
+				IdempotencyKey: "standalone-concurrent-key",
+			})
+			outcomes <- concurrentCheckInOutcome{eventID: id, reused: wasReused, err: callErr}
+		}()
+	}
+	close(start)
+	firstOut, secondOut := <-outcomes, <-outcomes
+	if firstOut.err != nil || secondOut.err != nil {
+		t.Fatalf("concurrent same-key check-in errors: first=%v second=%v", firstOut.err, secondOut.err)
+	}
+	if firstOut.eventID == uuid.Nil || firstOut.eventID != secondOut.eventID {
+		t.Fatalf("concurrent same-key check-in event IDs differ: %+v vs %+v", firstOut, secondOut)
+	}
+	if firstOut.reused == secondOut.reused {
+		t.Fatalf("expected exactly one fresh and one reused result: %+v vs %+v", firstOut, secondOut)
+	}
+	var concurrentRows int
+	if err := s.pool.QueryRow(ctx, `
+		SELECT count(*) FROM events
+		WHERE workspace_id=$1 AND card_id=$2 AND event_type='checkin' AND idempotency_key='standalone-concurrent-key'
+	`, f.WorkspaceID, f.CardID).Scan(&concurrentRows); err != nil || concurrentRows != 1 {
+		t.Fatalf("expected 1 persisted row for concurrent check-in, count=%d err=%v", concurrentRows, err)
+	}
+
+	otherWS, err := s.CreateWorkspace(ctx, "Foreign CheckIn Workspace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherHuman, err := s.CreateSource(ctx, otherWS.ID, domain.SourceKindHuman, "Foreign Human")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherProject, err := s.CreateProject(ctx, otherWS.ID, "Foreign Project", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherCard, err := s.CreateOngoingCard(ctx, otherWS.ID, otherProject.ID, otherHuman.ID, "Foreign Ongoing", "", uuid.NullUUID{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.AddAgentCheckIn(ctx, AgentCheckInParams{
+		WorkspaceID: f.WorkspaceID, CardID: otherCard.ID, SourceID: f.Agent2ID,
+		Status: domain.CheckinHealthy, Content: "cross tenant", IdempotencyKey: "cross-tenant-checkin",
+	}); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("cross-workspace check-in should return ErrNotFound, got %v", err)
+	}
+}
+
+func mustCreateScheduleForTest(t *testing.T, s *Store, f testFixture) uuid.UUID {
+	t.Helper()
+	schedule, err := s.CreateSchedule(context.Background(), f.WorkspaceID, f.CardID, domain.ScheduleRule{
+		Frequency: domain.ScheduleDaily, Hour: 9, Minute: 0, Timezone: "Asia/Shanghai",
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("create test schedule: %v", err)
+	}
+	return schedule.ID
 }

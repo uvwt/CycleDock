@@ -37,5 +37,5 @@ CycleDock 自带 Ongoing Schedule，它只创建 Schedule Turn，不直接执行
 
 - 先通过 `get_card` 读取 Card 与 `pending_turns / current_attempt`。
 - 不要重复创建已经存在的 Turn。
-- 周期巡检完成后用 `check_in` 写 Health 事实。
+- 周期巡检或外部复核完成后，可直接调用 `check_in(card_id=...)` 向 Active Ongoing 卡片写 Health 事实（若在已认领的 Attempt 内执行则传 `attempt_id`）。
 - 真正需要另一个独立工作方向时使用 `create_turn`；要执行某个 Card 的 pending Turn 时再调用 `claim_attempt`。

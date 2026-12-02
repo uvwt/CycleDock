@@ -145,6 +145,8 @@ critical
 
 Card 当前 Health = 最新 Check-in，不单独维护可写的 `card.health`。
 
+外部 MCP Agent 既可以在认领运行中的 Attempt 时通过 `check_in(attempt_id=...)` 写入巡检事实，也可以在外部巡检或故障复核完成后省略 `attempt_id`、直接通过 `check_in(card_id=...)` 向 Active Ongoing Card 追加独立的 `checkin` 事件（`attempt_id` 为空，受 `idempotency_key` 与多租户边界保护，不创建 Turn，也不会唤醒内置调度器）。
+
 ## 10. 删除 Schedule
 
 未产生 Turn 历史的 Schedule 可以直接物理删除。
