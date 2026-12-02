@@ -37,6 +37,11 @@ import {
   type CardVisualStatus,
 } from "./CardStatusDot";
 import {
+  EXTERNAL_CLAIM_BADGE_CLASS,
+  formatClaimSummary,
+  getCardClaim,
+} from "../lib/card-claim";
+import {
   buildFocusSummary,
   getCardFocusReason,
   getFocusCardVisualStatus,
@@ -1132,6 +1137,7 @@ export function QuickCardSwitcherModal({
                 isActive,
                 attemptStatus,
               );
+              const claim = getCardClaim(card);
                 const kindLabel =
                   card.kind === "discussion"
                     ? t("讨论")
@@ -1326,6 +1332,7 @@ export function QuickCardSwitcherModal({
                               status={visualStatus}
                               muted={isMuted}
                               className="size-2.5"
+                              claim={card}
                             />
                           ) : card.kind === "discussion" ? (
                             <MessageSquare className="size-3.5 text-indigo-500" />
@@ -1417,7 +1424,16 @@ export function QuickCardSwitcherModal({
                           </span>
                         )}
                         {focusReason === "answering" && (
-                          <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                          <span
+                            title={
+                              claim ? formatClaimSummary(claim, t) : undefined
+                            }
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                              claim?.external
+                                ? EXTERNAL_CLAIM_BADGE_CLASS
+                                : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                            }`}
+                          >
                             {t("运行中")}
                           </span>
                         )}

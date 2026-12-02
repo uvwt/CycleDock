@@ -453,6 +453,7 @@ export function WorkSidebar({
                                   activeAttemptStatus,
                                 )}
                                 muted={isMuted}
+                                claim={card}
                               />
                             )
                           }

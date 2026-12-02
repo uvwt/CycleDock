@@ -62,6 +62,12 @@ export type Card = {
   source_discussion_id?: string;
   health?: string;
   current_attempt_status?: string;
+  /** 当前运行中 Attempt 的认领/开始时间（RFC3339 UTC）。 */
+  current_attempt_started_at?: string;
+  /** 当前运行中 Attempt 的认领者名称（如 Cycle Agent 或外部 OAuth 客户端名）。 */
+  current_attempt_runner_name?: string;
+  /** 当前运行中 Attempt 的认领者来源类型（cycle_agent | oauth_client）。 */
+  current_attempt_runner_kind?: string;
   latest_attempt_status?: string;
   latest_message_sequence?: number;
   last_read_message_sequence?: number;

@@ -44,6 +44,10 @@ import {
   CardStatusDot,
   getCardVisualStatus,
 } from "../../shared/ui/CardStatusDot";
+import {
+  formatClaimSummary,
+  getCardClaim,
+} from "../../shared/lib/card-claim";
 import { loadCardPage } from "../../app/route-preload";
 import { upsertCachedProjectCard } from "../../shared/lib/card-cache";
 import {
@@ -302,6 +306,7 @@ function TaskCard({
     disabled: selectable,
   });
   const visualStatus = getCardVisualStatus(card);
+  const claim = getCardClaim(card);
   const updatedTime = formatRelativeTime(card.updated_at);
   const attachmentCount =
     card.attachment_count ?? card.attachments?.length ?? 0;
@@ -316,6 +321,7 @@ function TaskCard({
             <CardStatusDot
               status={visualStatus}
               muted={Boolean(card.notifications_muted)}
+              claim={card}
             />
           </div>
           <div className="min-w-0 flex-1">
@@ -350,6 +356,7 @@ function TaskCard({
       {...(selectable ? {} : listeners)}
       role={selectable ? "checkbox" : undefined}
       aria-checked={selectable ? selected : undefined}
+      title={claim ? formatClaimSummary(claim, t) : undefined}
       onClick={() => {
         if (selectable) {
           onToggleSelect?.(card.id);
@@ -383,6 +390,7 @@ function TaskCard({
             <CardStatusDot
               status={visualStatus}
               muted={Boolean(card.notifications_muted)}
+              claim={card}
             />
           </div>
         )}

@@ -25,6 +25,7 @@ import {
   CornerDownRight,
   CornerUpLeft,
   Loader2,
+  MessageSquareText,
   ChevronDown,
   ChevronUp,
 } from "lucide-react";
@@ -47,6 +48,7 @@ import type {
 } from "../../shared/api/types";
 import type { LiveReply } from "../../shared/realtime/cardStreamState";
 import type { LiveAttempt } from "../../shared/realtime/useCardStream";
+import { getCardClaim } from "../../shared/lib/card-claim";
 import {
   ChatBubble,
   ChatBubbleAction,
@@ -227,6 +229,20 @@ function senderLabel(actorKind: string, actorName?: string) {
   if (actorKind === "human") return actorName || "";
   if (!actorName || actorName === "Cycle Agent") return "Cycle";
   return actorName;
+}
+
+type AgentCommentKind = "delegate" | "external" | null;
+
+/**
+ * 区分非人类 comment 的语义来源：
+ * - 携带 source_card_id 才表示来自其他卡片的跨卡片委派（cycledock_send_card_message）；
+ * - 其余为外部 MCP 客户端或 Agent 直接发表到当前卡片的评论（add_comment / create_turn）。
+ */
+function resolveAgentCommentKind(event: TimelineEvent): AgentCommentKind {
+  if (event.actor_kind === "human" || event.type !== "comment") {
+    return null;
+  }
+  return event.source_card_id?.trim() ? "delegate" : "external";
 }
 
 export type QuotedMessage = {
@@ -711,7 +727,8 @@ function EventRow({
 
   const system = systemTypes.has(event.type);
   const human = event.actor_kind === "human";
-  const isDelegate = !human && event.type === "comment";
+  const commentKind = resolveAgentCommentKind(event);
+  const sourceCardID = event.source_card_id?.trim() || "";
   const message = event.type === "message" ? event.message : undefined;
   const commentAttachments =
     event.type === "comment" ? event.message?.attachments : undefined;
@@ -987,7 +1004,7 @@ function EventRow({
   );
 
   // 支持对已落库的 AI 回复气泡（含 finding/result）以及人类消息气泡触发重试/换模型重跑；
-  // 排除尚未落库或正在流式输出的预览气泡（无 persisted eventID），以及非对话消息（如卡片间委托 comment）。
+  // 排除尚未落库或正在流式输出的预览气泡（无 persisted eventID），以及非对话消息（如跨卡片委派与外部评论 comment）。
   const isStreamingPreview = Boolean(preview && !preview.eventID);
   const canRegenerate = Boolean(
     actions.onRegenerateMessage &&
@@ -1102,30 +1119,29 @@ function EventRow({
           className={`flex min-w-0 flex-col ${human ? "items-end" : "items-start"}`}
         >
           {showSender && !human && (
-            <div className="mb-1.5 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+            <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
               <span className="font-semibold text-foreground/80">
                 {senderLabel(event.actor_kind, event.actor_name)}
               </span>
-              {isDelegate && (
-                event.source_card_id ? (
-                  <Link
-                    to={`/cards/${event.source_card_id}`}
-                    className="inline-flex items-center gap-1 rounded-full border border-indigo-200/80 bg-indigo-50/80 px-2 py-0.5 text-[11px] font-medium text-indigo-700 transition hover:bg-indigo-100 hover:text-indigo-800 dark:border-indigo-800/80 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-900/60 dark:hover:text-indigo-200"
-                    title={t("查看来源会话: {{title}}", {
-                      title: event.source_card_title || t("未命名卡片"),
-                    })}
-                  >
-                    <CornerDownRight className="h-3 w-3 shrink-0" />
-                    <span>
-                      {t("跨卡片委派")}: 「{event.source_card_title || t("来源卡片")}」
-                    </span>
-                  </Link>
-                ) : (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-indigo-200/80 bg-indigo-50/80 px-2 py-0.5 text-[11px] font-medium text-indigo-700 dark:border-indigo-800/80 dark:bg-indigo-950/50 dark:text-indigo-300">
-                    <CornerDownRight className="h-3 w-3" />
-                    {t("跨卡片委派")}
+              {commentKind === "delegate" && sourceCardID && (
+                <Link
+                  to={`/cards/${sourceCardID}`}
+                  className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-full border border-indigo-200/80 bg-indigo-50/80 px-2 py-0.5 text-[11px] font-medium text-indigo-700 transition hover:bg-indigo-100 hover:text-indigo-800 dark:border-indigo-800/80 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-900/60 dark:hover:text-indigo-200"
+                  title={t("查看来源会话: {{title}}", {
+                    title: event.source_card_title || t("未命名卡片"),
+                  })}
+                >
+                  <CornerDownRight className="h-3 w-3 shrink-0" />
+                  <span className="truncate">
+                    {t("跨卡片委派")}: 「{event.source_card_title || t("来源卡片")}」
                   </span>
-                )
+                </Link>
+              )}
+              {commentKind === "external" && (
+                <span className="inline-flex max-w-full items-center gap-1 rounded-full border border-teal-200/90 bg-teal-50/85 px-2 py-0.5 text-[11px] font-medium text-teal-700 dark:border-teal-700/70 dark:bg-teal-950/55 dark:text-teal-300">
+                  <MessageSquareText className="h-3 w-3 shrink-0" />
+                  <span>{t("外部评论")}</span>
+                </span>
               )}
               {hasMetadata && (
                 <div
@@ -1189,9 +1205,11 @@ function EventRow({
                 setTouchActive((prev) => !prev);
               }}
               className={`w-fit max-w-full ${
-                isDelegate
+                commentKind === "delegate"
                   ? "border border-indigo-200/70 bg-indigo-50/40 text-foreground dark:border-indigo-800/60 dark:bg-indigo-950/20"
-                  : ""
+                  : commentKind === "external"
+                    ? "border border-teal-200/80 bg-teal-50/45 text-foreground dark:border-teal-800/70 dark:bg-teal-950/25"
+                    : ""
               }`}
             >
             {messageQuote &&
@@ -1715,7 +1733,8 @@ export function ConversationView({
       ? Date.parse(event.created_at) - Date.parse(previousEvent.created_at)
       : NaN;
     // 执行信息归到消息组首，避免在连续回复中重复展示发送者；
-    // 未读消息分隔符之后的首条未读消息视为新组起点，避免隔着分隔符隐藏发送者头像与名称。
+    // 未读消息分隔符之后的首条未读消息视为新组起点，避免隔着分隔符隐藏发送者头像与名称；
+    // 跨卡片委派、外部评论与普通回复（以及不同来源卡片的委派）不能跨语义合并，避免来源标签被隐藏或归属错位。
     const continuesGroup =
       !startsUnreadSection &&
       !!previousEvent &&
@@ -1729,6 +1748,10 @@ export function ConversationView({
       previousEvent.actor_kind === event.actor_kind &&
       senderLabel(previousEvent.actor_kind, previousEvent.actor_name) ===
         senderLabel(event.actor_kind, event.actor_name) &&
+      resolveAgentCommentKind(previousEvent) ===
+        resolveAgentCommentKind(event) &&
+      (previousEvent.source_card_id?.trim() || "") ===
+        (event.source_card_id?.trim() || "") &&
       interval >= 0 &&
       interval <= FIVE_MINUTES_MS;
     if (!continuesGroup) {
@@ -1754,15 +1777,20 @@ export function ConversationView({
   const latestCheckinID = displayEvents.findLast(
     (event) => event.type === "checkin",
   )?.id;
-  // 运行圆点是当前 Attempt 的下一条气泡。紧挨着本轮 Cycle 回复时不再重复头像和名称。
-  // 必须是同一 Attempt：新的一轮即使发送者仍是 Cycle，也要重新带头像。
+  const currentClaim = getCardClaim(card);
+  const runningSenderName = currentClaim?.external
+    ? currentClaim.runnerName || t("外部认领")
+    : "Cycle";
+  // 运行圆点是当前 Attempt 的下一条气泡。紧挨着本轮同一执行方回复时不再重复头像和名称。
+  // 必须是同一 Attempt：新的一轮即使发送者相同，也要重新带发送者头。
   const runningContinues = Boolean(
     running &&
       lastEvent &&
       !systemTypes.has(lastEvent.type) &&
       lastEvent.actor_kind !== "human" &&
       lastEvent.attempt_id === running.value.id &&
-      senderLabel(lastEvent.actor_kind, lastEvent.actor_name) === "Cycle",
+      senderLabel(lastEvent.actor_kind, lastEvent.actor_name) ===
+        runningSenderName,
   );
 
   // 当运行状态紧接着本轮气泡时，将正在执行的时长挂载到当前组首气泡，气泡下方圆点不重复展示孤立时间
@@ -2429,6 +2457,7 @@ export function ConversationView({
             <ExecutionStatus
               attempts={[running]}
               live={displayLive}
+              claim={currentClaim}
               showSender={!runningContinues}
               cardKind={cardKind}
               cardPreferredRouteID={card?.preferred_model_route_id}

@@ -23,19 +23,19 @@ export const MessageLoading = React.forwardRef<
     >
       <span
         className={cn(
-          "rounded-full bg-primary/70 animate-bounce [animation-delay:-0.32s]",
+          "chat-loading-dot rounded-full bg-primary/70 animate-bounce [animation-delay:-0.32s]",
           dotSize,
         )}
       />
       <span
         className={cn(
-          "rounded-full bg-primary/70 animate-bounce [animation-delay:-0.16s]",
+          "chat-loading-dot rounded-full bg-primary/70 animate-bounce [animation-delay:-0.16s]",
           dotSize,
         )}
       />
       <span
         className={cn(
-          "rounded-full bg-primary/70 animate-bounce",
+          "chat-loading-dot rounded-full bg-primary/70 animate-bounce",
           dotSize,
         )}
       />
