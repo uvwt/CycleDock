@@ -478,6 +478,7 @@ export function PlanSidebar({
                           active={isActive}
                           pinned={Boolean(card.pinned_at)}
                           muted={isMuted}
+                          externalOnly={card.builtin_agent_enabled === false}
                           onClick={() => handleSelect(card)}
                           onLongPress={() => setSheetTargetID(card.id)}
                           swipeActions={swipeActions}

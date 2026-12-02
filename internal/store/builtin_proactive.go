@@ -115,6 +115,13 @@ func (s *Store) ProcessBuiltInProactiveTurns(
 		FROM projects p
 		WHERE p.workspace_id = $1
 		  AND p.created_at <= $2
+		  AND NOT EXISTS (
+			SELECT 1
+			FROM cards mc
+			WHERE mc.workspace_id = p.workspace_id
+			  AND mc.id = p.main_discussion_id
+			  AND NOT mc.builtin_agent_enabled
+		  )
 		  AND EXISTS (
 			SELECT 1
 			FROM card_turns t
@@ -206,6 +213,17 @@ func (s *Store) tryCreateBuiltInProactiveTurn(
 	}
 	if err := lockCard(ctx, tx, workspaceID, mainCardID); err != nil {
 		return uuid.Nil, false, err
+	}
+	var cardBuiltInEnabled bool
+	if err := tx.QueryRow(ctx, `
+		SELECT builtin_agent_enabled
+		FROM cards
+		WHERE workspace_id = $1 AND id = $2
+	`, workspaceID, mainCardID).Scan(&cardBuiltInEnabled); err != nil {
+		return uuid.Nil, false, err
+	}
+	if !cardBuiltInEnabled {
+		return uuid.Nil, false, nil
 	}
 
 	// 主聊天已有排队/进行中的 Attempt 或未认领的排队输入时，本轮礼让用户对话，稍后窗口内再试。

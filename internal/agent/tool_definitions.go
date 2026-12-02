@@ -79,6 +79,7 @@ func internalToolDefinitions() []modelclient.ToolDefinition {
 					"description":            stringField("Durable scope and expected outcome for the generated work."),
 					"required_confirmations": map[string]any{"type": "integer", "minimum": 1, "description": "Todo confirmation threshold; use 1 unless the discussion requires more."},
 					"auto_start":             map[string]any{"type": "boolean", "description": "Whether to immediately enqueue the initial execution Turn for the generated Card. Defaults to true; pass false when the user explicitly wants to create/backlog the card without running the Agent yet."},
+					"builtin_agent_enabled":  map[string]any{"type": "boolean", "description": "Whether CycleDock's built-in Cycle Agent may claim and run Turns on the generated Card. Defaults to true; pass false to leave the Card for external MCP clients."},
 					"idempotency_key":        stringField("Stable unique key for this logical generated work item."),
 				}, "kind", "title", "description", "idempotency_key"),
 			},
@@ -165,6 +166,10 @@ func internalToolDefinitions() []modelclient.ToolDefinition {
 					"pinned": map[string]any{
 						"type":        "boolean",
 						"description": "Pin or unpin the Card in its Project.",
+					},
+					"builtin_agent_enabled": map[string]any{
+						"type":        "boolean",
+						"description": "Whether CycleDock's built-in Cycle Agent may claim and run Turns on this Card. Set false to leave this Card for external MCP clients.",
 					},
 					"todo_state": map[string]any{
 						"type":        "string",

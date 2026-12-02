@@ -675,3 +675,11 @@ SET notifications_muted = sqlc.arg(notifications_muted),
 WHERE workspace_id = sqlc.arg(workspace_id)
   AND id = sqlc.arg(id)
 RETURNING *;
+
+-- name: SetCardBuiltInAgentEnabled :one
+UPDATE cards
+SET builtin_agent_enabled = sqlc.arg(builtin_agent_enabled),
+    updated_at = now()
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND id = sqlc.arg(id)
+RETURNING *;

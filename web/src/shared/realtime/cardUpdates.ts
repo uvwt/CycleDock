@@ -18,6 +18,7 @@ export type CardUpdate = {
   pending_approval_count?: number;
   attempt_status: string;
   notifications_muted?: boolean;
+  builtin_agent_enabled?: boolean;
   notification_suppressed?: boolean;
 };
 

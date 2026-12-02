@@ -337,20 +337,27 @@ func claimNextTurnAttempt(
 	workspaceID, runnerSourceID uuid.UUID,
 	now time.Time, leaseDuration time.Duration,
 ) (*AttemptClaim, error) {
-	if err := requireRunnableSource(ctx, tx, workspaceID, runnerSourceID); err != nil {
+	sourceKind, err := requireRunnableSource(ctx, tx, workspaceID, runnerSourceID)
+	if err != nil {
 		return nil, err
 	}
+	requireCardBuiltIn := sourceKind == domain.SourceKindCycleAgent
 
 	// Retry/recovery/interrupt can reserve the Card with a queued Attempt before
 	// a worker is available. Always start that reserved execution first.
 	claim, found, err := claimQueuedAttempt(
-		ctx, tx, workspaceID, runnerSourceID, now, leaseDuration,
+		ctx, tx, workspaceID, runnerSourceID, requireCardBuiltIn, now, leaseDuration,
 	)
 	if err != nil {
 		return nil, err
 	}
 	if found {
 		return claim, nil
+	}
+
+	builtInFilter := ""
+	if requireCardBuiltIn {
+		builtInFilter = "\n\t\t  AND c.builtin_agent_enabled"
 	}
 
 	var turn CardTurn
@@ -364,7 +371,7 @@ func claimNextTurnAttempt(
 		  ON c.workspace_id=t.workspace_id
 		 AND c.id=t.card_id
 		WHERE t.workspace_id=$1
-		  AND t.cancelled_at IS NULL
+		  AND t.cancelled_at IS NULL`+builtInFilter+`
 		  AND NOT EXISTS (
 			SELECT 1
 			FROM turn_attempts attempted
@@ -491,8 +498,23 @@ func (s *Store) RetryAttemptWithModelRoute(
 	if err := lockCard(ctx, tx, workspaceID, cardID); err != nil {
 		return RetryAttemptResult{}, err
 	}
-	if err := requireRunnableSource(ctx, tx, workspaceID, runnerSourceID); err != nil {
+	sourceKind, err := requireRunnableSource(ctx, tx, workspaceID, runnerSourceID)
+	if err != nil {
 		return RetryAttemptResult{}, err
+	}
+	if sourceKind == domain.SourceKindCycleAgent {
+		// 单卡关闭内置 Cycle Agent 后禁止创建新的内置 queued Attempt，避免产生阻塞外部 MCP 认领的孤儿记录。
+		var cardBuiltInEnabled bool
+		if err := tx.QueryRow(ctx, `
+			SELECT builtin_agent_enabled
+			FROM cards
+			WHERE workspace_id=$1 AND id=$2
+		`, workspaceID, cardID).Scan(&cardBuiltInEnabled); err != nil {
+			return RetryAttemptResult{}, err
+		}
+		if !cardBuiltInEnabled {
+			return RetryAttemptResult{}, fmt.Errorf("%w: built-in Cycle Agent is disabled for this card", domain.ErrBuiltInAgentDisabled)
+		}
 	}
 	validatedRouteID, err := validateEnabledWorkspaceModelRouteTx(ctx, tx, workspaceID, preferredModelRouteID)
 	if err != nil {
@@ -1107,7 +1129,7 @@ func (s *Store) expireAndRecoverBuiltInAttempt(
 	var attempt TurnAttempt
 	var invocationID sqldb.Text
 	var sourceKind, cardKind string
-	var builtInRunnable bool
+	var builtInRunnable, cardBuiltInEnabled bool
 	var discussionState, todoState, ongoingState sqldb.Text
 	err = tx.QueryRow(ctx, `
 		SELECT
@@ -1123,6 +1145,7 @@ func (s *Store) expireAndRecoverBuiltInAttempt(
 				WHERE cfg.workspace_id=a.workspace_id
 				  AND cfg.builtin_agent_enabled
 			),
+			c.builtin_agent_enabled,
 			c.kind, c.discussion_state, c.todo_state, c.ongoing_state
 		FROM turn_attempts a
 		JOIN sources src
@@ -1136,7 +1159,7 @@ func (s *Store) expireAndRecoverBuiltInAttempt(
 		&attempt.AttemptNumber, &attempt.Reason, &attempt.RetryOfAttemptID,
 		&attempt.RunnerSourceID, &invocationID, &attempt.Status,
 		&attempt.StartedAt, &attempt.LeaseExpiresAt, &attempt.FinishedAt,
-		&sourceKind, &builtInRunnable,
+		&sourceKind, &builtInRunnable, &cardBuiltInEnabled,
 		&cardKind, &discussionState, &todoState, &ongoingState,
 	)
 	if errors.Is(err, sqldb.ErrNoRows) {
@@ -1197,6 +1220,7 @@ func (s *Store) expireAndRecoverBuiltInAttempt(
 		!decision.CircuitOpen &&
 		sourceKind == string(domain.SourceKindCycleAgent) &&
 		builtInRunnable &&
+		cardBuiltInEnabled &&
 		executable
 
 	// 自动恢复属于瞬时自愈，不向来源讨论发失败回调，避免主控重复插队消息；
@@ -1263,7 +1287,7 @@ func (s *Store) InterruptAttemptForShutdown(
 	var attempt TurnAttempt
 	var invocationID sqldb.Text
 	var sourceKind, cardKind string
-	var routeEnabled bool
+	var routeEnabled, cardBuiltInEnabled bool
 	var discussionState, todoState, ongoingState sqldb.Text
 	err = tx.QueryRow(ctx, `
 		SELECT
@@ -1279,6 +1303,7 @@ func (s *Store) InterruptAttemptForShutdown(
 				WHERE cfg.workspace_id=a.workspace_id
 				  AND cfg.builtin_agent_enabled
 			),
+			c.builtin_agent_enabled,
 			c.kind, c.discussion_state, c.todo_state, c.ongoing_state
 		FROM turn_attempts a
 		JOIN sources src
@@ -1292,7 +1317,7 @@ func (s *Store) InterruptAttemptForShutdown(
 		&attempt.AttemptNumber, &attempt.Reason, &attempt.RetryOfAttemptID,
 		&attempt.RunnerSourceID, &invocationID, &attempt.Status,
 		&attempt.StartedAt, &attempt.LeaseExpiresAt, &attempt.FinishedAt,
-		&sourceKind, &routeEnabled,
+		&sourceKind, &routeEnabled, &cardBuiltInEnabled,
 		&cardKind, &discussionState, &todoState, &ongoingState,
 	)
 	if errors.Is(err, sqldb.ErrNoRows) {
@@ -1339,7 +1364,7 @@ func (s *Store) InterruptAttemptForShutdown(
 		return ShutdownInterruptResult{}, err
 	}
 
-	if !routeEnabled || !cardExecutableForAttempt(cardKind, discussionState, todoState, ongoingState) {
+	if !routeEnabled || !cardBuiltInEnabled || !cardExecutableForAttempt(cardKind, discussionState, todoState, ongoingState) {
 		if err := tx.Commit(ctx); err != nil {
 			return ShutdownInterruptResult{}, err
 		}
@@ -1517,9 +1542,14 @@ func claimQueuedAttempt(
 	ctx context.Context,
 	tx *sqldb.Tx,
 	workspaceID, runnerSourceID uuid.UUID,
+	requireCardBuiltIn bool,
 	now time.Time,
 	leaseDuration time.Duration,
 ) (*AttemptClaim, bool, error) {
+	builtInFilter := ""
+	if requireCardBuiltIn {
+		builtInFilter = "\n\t\t  AND c.builtin_agent_enabled"
+	}
 	var attempt TurnAttempt
 	var turn CardTurn
 	var invocationID sqldb.Text
@@ -1541,7 +1571,7 @@ func claimQueuedAttempt(
 		WHERE a.workspace_id=$1
 		  AND a.runner_source_id=$2
 		  AND a.status='queued'
-		  AND t.cancelled_at IS NULL
+		  AND t.cancelled_at IS NULL`+builtInFilter+`
 		  -- 卡片存在待确认工具审批时暂停调度预留的 queued Attempt，待审批处理或失效后再恢复。
 		  AND NOT EXISTS (
 			SELECT 1
@@ -1643,7 +1673,7 @@ func requireRunnableSource(
 	ctx context.Context,
 	tx *sqldb.Tx,
 	workspaceID, sourceID uuid.UUID,
-) error {
+) (domain.SourceKind, error) {
 	var kind string
 	err := tx.QueryRow(ctx, `
 		SELECT kind
@@ -1651,15 +1681,15 @@ func requireRunnableSource(
 		WHERE workspace_id=$1 AND id=$2
 	`, workspaceID, sourceID).Scan(&kind)
 	if errors.Is(err, sqldb.ErrNoRows) {
-		return domain.ErrNotFound
+		return "", domain.ErrNotFound
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	if kind == string(domain.SourceKindHuman) {
-		return fmt.Errorf("%w: human source cannot own an attempt", domain.ErrConflict)
+		return "", fmt.Errorf("%w: human source cannot own an attempt", domain.ErrConflict)
 	}
-	return nil
+	return domain.SourceKind(kind), nil
 }
 
 func scanAttempt(row *sqldb.Row, attempt *TurnAttempt) error {

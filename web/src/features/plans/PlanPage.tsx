@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   BellOff,
+  BotOff,
   CalendarClock,
   CheckCheck,
   ChevronDown,
@@ -187,6 +188,16 @@ export default function PlanPage() {
                   className="inline-flex shrink-0"
                 >
                   <BellOff className="size-3.5 shrink-0 text-muted-foreground/75" />
+                </span>
+              )}
+              {card.builtin_agent_enabled === false && (
+                <span
+                  data-testid="plan-card-external-badge"
+                  title={t("已关闭内置 Cycle Agent，仅外部认领")}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/12 px-2 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300"
+                >
+                  <BotOff className="size-3 shrink-0" />
+                  <span>{t("仅外部认领")}</span>
                 </span>
               )}
             </span>

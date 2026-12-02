@@ -989,6 +989,7 @@ func (s *Store) EnsureChannelConversationCard(
 		DiscussionState:       sqldb.Text{String: string(domain.DiscussionStateActive), Valid: true},
 		RequiredConfirmations: 1,
 		CreatedBySourceID:     humanSourceID,
+		BuiltinAgentEnabled:   true,
 	})
 	if err != nil {
 		return db.Card{}, false, err

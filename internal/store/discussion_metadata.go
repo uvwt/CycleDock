@@ -31,6 +31,7 @@ func (s *Store) ListDiscussionsNeedingMetadata(ctx context.Context, workspaceID 
 				) AS first_content
 			FROM cards c
 			WHERE c.workspace_id=$1 AND c.kind='discussion' AND c.discussion_state='active'
+			  AND c.builtin_agent_enabled
 			  AND TRIM(c.title)='' AND TRIM(c.description)=''
 		) sub
 		WHERE first_content IS NOT NULL
@@ -61,6 +62,7 @@ func (s *Store) SaveGeneratedDiscussionMetadata(ctx context.Context, workspaceID
 	command, err := s.pool.Exec(ctx, `
 		UPDATE cards SET title=$3, description=$4, updated_at=now()
 		WHERE workspace_id=$1 AND id=$2 AND kind='discussion' AND discussion_state='active'
+		  AND builtin_agent_enabled
 		  AND TRIM(title)='' AND TRIM(description)=''
 	`, workspaceID, cardID, title, description)
 	return command.RowsAffected() == 1, err

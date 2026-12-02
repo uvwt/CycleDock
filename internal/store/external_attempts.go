@@ -39,7 +39,7 @@ func (s *Store) ClaimCardTurnAttempt(
 	if err := lockCard(ctx, tx, workspaceID, cardID); err != nil {
 		return CardAttemptClaimResult{}, err
 	}
-	if err := requireRunnableSource(ctx, tx, workspaceID, runnerSourceID); err != nil {
+	if _, err := requireRunnableSource(ctx, tx, workspaceID, runnerSourceID); err != nil {
 		return CardAttemptClaimResult{}, err
 	}
 

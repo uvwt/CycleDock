@@ -18,6 +18,7 @@ export function ConversationComposer({
   cardID,
   projectID,
   selectedRouteId,
+  cardBuiltInAgentEnabled,
   comment,
   setComment,
   images,
@@ -41,6 +42,7 @@ export function ConversationComposer({
   cardID?: string;
   projectID?: string;
   selectedRouteId?: string | null;
+  cardBuiltInAgentEnabled?: boolean;
   comment: string;
   setComment: (value: string) => void;
   images?: ComposerImageItem[];
@@ -66,7 +68,10 @@ export function ConversationComposer({
 }) {
   const { t } = useTranslation();
   const agentStatus = useAgentStatus();
-  const canSend = canSendWithAgentStatus(agentStatus.data);
+  const canSend = canSendWithAgentStatus(
+    agentStatus.data,
+    cardBuiltInAgentEnabled,
+  );
   const placeholder = blocked ? t("讨论已归档") : t("发送消息，继续推进任务…");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -158,7 +163,7 @@ export function ConversationComposer({
         />
       )}
 
-      <ModelSetupNotice />
+      <ModelSetupNotice cardBuiltInAgentEnabled={cardBuiltInAgentEnabled} />
 
       {imageList.length > 0 && onRemoveImage && (
         <ComposerImageTray items={imageList} onRemove={onRemoveImage} />

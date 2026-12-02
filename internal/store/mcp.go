@@ -17,10 +17,12 @@ import (
 )
 
 type AgentDiscussionCreateParams struct {
-	WorkspaceID    uuid.UUID
-	ProjectID      uuid.UUID
-	SourceID       uuid.UUID
-	IdempotencyKey string
+	WorkspaceID uuid.UUID
+	ProjectID   uuid.UUID
+	SourceID    uuid.UUID
+	// BuiltInAgentEnabled 控制该讨论是否允许内置 Cycle Agent 认领；nil 默认为 true。
+	BuiltInAgentEnabled *bool
+	IdempotencyKey      string
 }
 
 type GenerateWorkParams struct {
@@ -32,8 +34,10 @@ type GenerateWorkParams struct {
 	Description           string
 	RequiredConfirmations int32
 	// AutoStart 控制派生卡片后是否立即排入首轮系统执行；nil 默认为 true，传 false 时仅建卡留档不唤醒调度器。
-	AutoStart      *bool
-	IdempotencyKey string
+	AutoStart *bool
+	// BuiltInAgentEnabled 控制派生卡片是否允许内置 Cycle Agent 认领；nil 默认为 true。
+	BuiltInAgentEnabled *bool
+	IdempotencyKey      string
 }
 
 // buildInitialWorkTurnContent 生成待办/定时卡片首轮系统执行的统一输入文案。
@@ -81,9 +85,17 @@ func (s *Store) CreateAgentDiscussion(
 	if p.IdempotencyKey == "" {
 		return AgentCardCreateResult{}, fmt.Errorf("%w: idempotency key is required", domain.ErrConflict)
 	}
+	builtInEnabled := true
+	if p.BuiltInAgentEnabled != nil {
+		builtInEnabled = *p.BuiltInAgentEnabled
+	}
 	requestHash := stableRequestHash(
 		"create_discussion", p.WorkspaceID.String(), p.ProjectID.String(), p.SourceID.String(),
 	)
+	if !builtInEnabled {
+		// 保持 builtin_agent_enabled=true / 未传与历史幂等哈希一致。
+		requestHash = stableRequestHash(requestHash, "builtin_agent_enabled", "false")
+	}
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -131,6 +143,7 @@ func (s *Store) CreateAgentDiscussion(
 		CreatedBySourceID:     p.SourceID,
 		CreateIdempotencyKey:  sqldb.Text{String: p.IdempotencyKey, Valid: true},
 		CreateRequestHash:     sqldb.Text{String: requestHash, Valid: true},
+		BuiltinAgentEnabled:   builtInEnabled,
 	})
 	if err != nil {
 		return AgentCardCreateResult{}, mapConstraintError(err)
@@ -161,6 +174,10 @@ func (s *Store) GenerateWorkFromDiscussion(
 	if p.AutoStart != nil {
 		autoStart = *p.AutoStart
 	}
+	builtInEnabled := true
+	if p.BuiltInAgentEnabled != nil {
+		builtInEnabled = *p.BuiltInAgentEnabled
+	}
 	requestHash := stableRequestHash(
 		"generate_work", p.WorkspaceID.String(), p.DiscussionID.String(), p.SourceID.String(),
 		string(p.Kind), p.Title, p.Description, fmt.Sprint(p.RequiredConfirmations),
@@ -168,6 +185,10 @@ func (s *Store) GenerateWorkFromDiscussion(
 	if !autoStart {
 		// 保持 auto_start=true / 未传与历史哈希一致，仅在显式关闭自动启动时区分幂等哈希。
 		requestHash = stableRequestHash(requestHash, "auto_start", "false")
+	}
+	if !builtInEnabled {
+		// 保持 builtin_agent_enabled=true / 未传与历史哈希一致，仅在显式关闭内置 Agent 时区分幂等哈希。
+		requestHash = stableRequestHash(requestHash, "builtin_agent_enabled", "false")
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -235,6 +256,7 @@ func (s *Store) GenerateWorkFromDiscussion(
 		CreatedBySourceID:     p.SourceID,
 		CreateIdempotencyKey:  sqldb.Text{String: p.IdempotencyKey, Valid: true},
 		CreateRequestHash:     sqldb.Text{String: requestHash, Valid: true},
+		BuiltinAgentEnabled:   builtInEnabled,
 	})
 	if err != nil {
 		return AgentCardCreateResult{}, mapConstraintError(err)
@@ -268,7 +290,7 @@ func (s *Store) GenerateWorkFromDiscussion(
 	if err := tx.Commit(ctx); err != nil {
 		return AgentCardCreateResult{}, err
 	}
-	if shouldStart {
+	if shouldStart && builtInEnabled {
 		s.notifyWorkReady()
 	}
 	return AgentCardCreateResult{Card: card}, nil

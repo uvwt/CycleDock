@@ -52,6 +52,21 @@ func (s *Store) CreateTodoCardWithAttachments(
 	)
 }
 
+// CreateTodoCardOptions 描述带附件、启动选项与内置 Cycle Agent 开关的待办创建参数。
+type CreateTodoCardOptions struct {
+	WorkspaceID           uuid.UUID
+	ProjectID             uuid.UUID
+	SourceID              uuid.UUID
+	Title                 string
+	Description           string
+	SourceDiscussionID    uuid.NullUUID
+	RequiredConfirmations int32
+	AttachmentIDs         []uuid.UUID
+	AutoStart             bool
+	// BuiltInAgentEnabled 控制该待办是否允许内置 Cycle Agent 认领；nil 默认开启。
+	BuiltInAgentEnabled *bool
+}
+
 // CreateTodoCardWithAttachmentsAndOptions 在单个事务内创建待办卡片，绑定附件，并在 autoStart=true 时立即写入首轮系统执行 Turn。
 func (s *Store) CreateTodoCardWithAttachmentsAndOptions(
 	ctx context.Context,
@@ -62,14 +77,37 @@ func (s *Store) CreateTodoCardWithAttachmentsAndOptions(
 	attachmentIDs []uuid.UUID,
 	autoStart bool,
 ) (db.Card, []CardAttachmentMeta, error) {
+	return s.CreateTodoCardWithDetails(ctx, CreateTodoCardOptions{
+		WorkspaceID:           workspaceID,
+		ProjectID:             projectID,
+		SourceID:              sourceID,
+		Title:                 title,
+		Description:           description,
+		SourceDiscussionID:    sourceDiscussionID,
+		RequiredConfirmations: requiredConfirmations,
+		AttachmentIDs:         attachmentIDs,
+		AutoStart:             autoStart,
+	})
+}
+
+// CreateTodoCardWithDetails 在单个事务内创建待办卡片，绑定附件、卡片级内置 Agent 开关与可选首轮 Turn。
+func (s *Store) CreateTodoCardWithDetails(
+	ctx context.Context,
+	opts CreateTodoCardOptions,
+) (db.Card, []CardAttachmentMeta, error) {
+	requiredConfirmations := opts.RequiredConfirmations
 	if requiredConfirmations <= 0 {
 		requiredConfirmations = 1
 	}
-	title, _ = agentdata.NormalizeText(strings.TrimSpace(title))
-	description, _ = agentdata.NormalizeText(strings.TrimSpace(description))
-	normalizedIDs, err := normalizeCommentAttachmentIDs(attachmentIDs)
+	title, _ := agentdata.NormalizeText(strings.TrimSpace(opts.Title))
+	description, _ := agentdata.NormalizeText(strings.TrimSpace(opts.Description))
+	normalizedIDs, err := normalizeCommentAttachmentIDs(opts.AttachmentIDs)
 	if err != nil {
 		return db.Card{}, nil, err
+	}
+	builtInEnabled := true
+	if opts.BuiltInAgentEnabled != nil {
+		builtInEnabled = *opts.BuiltInAgentEnabled
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -81,15 +119,16 @@ func (s *Store) CreateTodoCardWithAttachmentsAndOptions(
 	q := db.New(tx)
 	card, err := q.CreateCard(ctx, db.CreateCardParams{
 		ID:                    uuid.New(),
-		WorkspaceID:           workspaceID,
-		ProjectID:             projectID,
+		WorkspaceID:           opts.WorkspaceID,
+		ProjectID:             opts.ProjectID,
 		Kind:                  string(domain.CardKindTodo),
 		Title:                 title,
 		Description:           description,
 		TodoState:             sqldb.Text{String: string(domain.TodoStateTodo), Valid: true},
-		SourceDiscussionID:    sourceDiscussionID,
+		SourceDiscussionID:    opts.SourceDiscussionID,
 		RequiredConfirmations: requiredConfirmations,
-		CreatedBySourceID:     sourceID,
+		CreatedBySourceID:     opts.SourceID,
+		BuiltinAgentEnabled:   builtInEnabled,
 	})
 	if err != nil {
 		return db.Card{}, nil, mapConstraintError(err)
@@ -98,38 +137,38 @@ func (s *Store) CreateTodoCardWithAttachmentsAndOptions(
 	var metas []CardAttachmentMeta
 	if len(normalizedIDs) > 0 {
 		// 复用评论附件同一套行锁校验与 card_id 绑定逻辑，保证所有校验口径一致。
-		if _, err := resolveAndBindCommentAttachmentsTx(ctx, tx, workspaceID, card.ID, normalizedIDs); err != nil {
+		if _, err := resolveAndBindCommentAttachmentsTx(ctx, tx, opts.WorkspaceID, card.ID, normalizedIDs); err != nil {
 			return db.Card{}, nil, err
 		}
 		for position, attachmentID := range normalizedIDs {
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO card_attachments (workspace_id, card_id, attachment_id, position)
 				VALUES ($1, $2, $3, $4)
-			`, workspaceID, card.ID, attachmentID, position); err != nil {
+			`, opts.WorkspaceID, card.ID, attachmentID, position); err != nil {
 				return db.Card{}, nil, fmt.Errorf("bind card attachment: %w", err)
 			}
 		}
-		metas, err = listCardAttachmentsTx(ctx, tx, workspaceID, card.ID)
+		metas, err = listCardAttachmentsTx(ctx, tx, opts.WorkspaceID, card.ID)
 		if err != nil {
 			return db.Card{}, nil, err
 		}
 	}
 
-	if autoStart {
+	if opts.AutoStart {
 		initialTurnContent := buildInitialWorkTurnContent(title, description)
 		turnRequestHash := stableRequestHash(
 			"manual_todo_initial_turn",
-			workspaceID.String(),
+			opts.WorkspaceID.String(),
 			card.ID.String(),
-			sourceID.String(),
+			opts.SourceID.String(),
 			initialTurnContent,
 		)
 		if _, err := insertTurn(ctx, tx, insertTurnParams{
-			WorkspaceID:       workspaceID,
+			WorkspaceID:       opts.WorkspaceID,
 			CardID:            card.ID,
 			Source:            domain.TurnSourceSystem,
 			Content:           initialTurnContent,
-			CreatedBySourceID: uuid.NullUUID{UUID: sourceID, Valid: true},
+			CreatedBySourceID: uuid.NullUUID{UUID: opts.SourceID, Valid: true},
 			DispatchMode:      domain.DispatchModeEnqueue,
 			IdempotencyKey:    "manual-todo-start:" + card.ID.String(),
 			RequestHash:       turnRequestHash,
@@ -141,8 +180,8 @@ func (s *Store) CreateTodoCardWithAttachmentsAndOptions(
 	if err := tx.Commit(ctx); err != nil {
 		return db.Card{}, nil, err
 	}
-	s.notifyWorkspaceChanged(workspaceID)
-	if autoStart {
+	s.notifyWorkspaceChanged(opts.WorkspaceID)
+	if opts.AutoStart && builtInEnabled {
 		s.notifyWorkReady()
 	}
 	return card, metas, nil
