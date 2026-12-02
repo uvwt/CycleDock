@@ -2851,3 +2851,104 @@ test("跨卡片委派、外部评论与常规回复不跨语义合并，保留�
   assert.match(html, /href="\/cards\/card-src-a"/);
   assert.match(html, /href="\/cards\/card-src-b"/);
 });
+
+test("外部 MCP 客户端写入的原生气泡与内置 Agent 共用同一套渲染", () => {
+  // 外部 AI 通过 MCP reply_message 写入时 actor_kind 落 oauth_client，
+  // 气泡字段与内置 Agent 完全一致，这里逐类断言四类气泡都能正常渲染。
+  const externalEvents = [
+    {
+      id: "evt-ext-text",
+      sequence: 1,
+      type: "message",
+      actor_kind: "oauth_client",
+      actor_name: "Antigravity",
+      content: "外部客户端写入的正文",
+      created_at: "2026-12-02T10:00:00Z",
+      message: { type: "text", content: "外部客户端写入的正文" },
+    },
+    {
+      id: "evt-ext-images",
+      sequence: 2,
+      type: "message",
+      actor_kind: "oauth_client",
+      actor_name: "Antigravity",
+      content: "外部客户端附带的截图",
+      created_at: "2026-12-02T10:01:00Z",
+      message: {
+        type: "text",
+        content: "外部客户端附带的截图",
+        images: [
+          "https://example.com/ext-a.png",
+          "https://example.com/ext-b.png",
+        ],
+      },
+    },
+    {
+      id: "evt-ext-choice",
+      sequence: 3,
+      type: "message",
+      actor_kind: "oauth_client",
+      actor_name: "Antigravity",
+      content: "",
+      created_at: "2026-12-02T10:02:00Z",
+      message: {
+        type: "choice",
+        end_turn: true,
+        widget: {
+          question: "外部客户端请你选择",
+          options: [
+            { value: "a", label: "继续" },
+            { value: "b", label: "停止" },
+          ],
+        },
+      },
+    },
+    {
+      id: "evt-ext-attachment",
+      sequence: 4,
+      type: "message",
+      actor_kind: "oauth_client",
+      actor_name: "Antigravity",
+      content: "外部客户端附带的文件",
+      created_at: "2026-12-02T10:03:00Z",
+      message: {
+        type: "attachment",
+        content: "外部客户端附带的文件",
+        url: "https://example.com/ext-report.pdf",
+        alt: "外部报告 PDF",
+      },
+    },
+  ];
+
+  const html = renderToStaticMarkup(
+    createElement(ConversationView, {
+      events: externalEvents,
+      live: null,
+      cardKind: "discussion",
+      pendingTurns: [],
+      currentAttempt: null,
+      attemptHistory: [],
+      onRetryAttempt() {},
+    }),
+  );
+
+  // text：正文可见，发送者展示外部客户端名称
+  assert.ok(html.includes("外部客户端写入的正文"));
+  assert.ok(html.includes("Antigravity"));
+
+  // images：走统一图片网格，数量与直链都落到 DOM 上
+  assert.ok(html.includes('data-testid="message-image-gallery"'));
+  assert.ok(html.includes('data-image-count="2"'));
+  assert.ok(html.includes("https://example.com/ext-a.png"));
+  assert.ok(html.includes("https://example.com/ext-b.png"));
+
+  // choice：问题正文与选项按钮都要出现
+  assert.ok(html.includes("外部客户端请你选择"));
+  assert.ok(html.includes("继续"));
+  assert.ok(html.includes("停止"));
+
+  // attachment：渲染成可点击下载链接，文案优先用 alt
+  assert.ok(html.includes('href="https://example.com/ext-report.pdf"'));
+  assert.ok(html.includes("外部报告 PDF"));
+  assert.ok(html.includes('rel="noopener noreferrer"'));
+});
