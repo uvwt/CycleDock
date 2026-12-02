@@ -13,8 +13,10 @@ type chatStreamDelta struct {
 	Model   string `json:"model"`
 	Choices []struct {
 		Delta struct {
-			Content   string `json:"content"`
-			ToolCalls []struct {
+			Content          string `json:"content"`
+			ReasoningContent string `json:"reasoning_content"`
+			Reasoning        string `json:"reasoning"`
+			ToolCalls        []struct {
 				Index    int    `json:"index"`
 				ID       string `json:"id"`
 				Type     string `json:"type"`
@@ -22,6 +24,7 @@ type chatStreamDelta struct {
 					Name      string `json:"name"`
 					Arguments string `json:"arguments"`
 				} `json:"function"`
+				ExtraContent *toolCallExtraContent `json:"extra_content"`
 			} `json:"tool_calls"`
 		} `json:"delta"`
 	} `json:"choices"`
@@ -35,6 +38,8 @@ func readChatStream(reader io.Reader, onDelta func(string), onToolCall func(Tool
 	scanner.Buffer(make([]byte, 64<<10), int(maxResponseBytes))
 	var bytesRead int64
 	var answer strings.Builder
+	var reasoningContent strings.Builder
+	var reasoningText strings.Builder
 	completed := false
 	calls := make(map[int]*ToolCall)
 	var usage *TokenUsage
@@ -67,6 +72,13 @@ func readChatStream(reader io.Reader, onDelta func(string), onToolCall func(Tool
 			usage = parsed
 		}
 		for _, choice := range packet.Choices {
+			// 思考增量仅在当前 Turn 内存态收集用于后续工具轮次透传，绝不转发到前端正文流。
+			if choice.Delta.ReasoningContent != "" {
+				reasoningContent.WriteString(choice.Delta.ReasoningContent)
+			}
+			if choice.Delta.Reasoning != "" {
+				reasoningText.WriteString(choice.Delta.Reasoning)
+			}
 			if choice.Delta.Content != "" {
 				answer.WriteString(choice.Delta.Content)
 				if onDelta != nil {
@@ -84,6 +96,10 @@ func readChatStream(reader io.Reader, onDelta func(string), onToolCall func(Tool
 				}
 				if part.Type != "" {
 					call.Type = part.Type
+				}
+				if part.ExtraContent != nil && part.ExtraContent.Google != nil &&
+					part.ExtraContent.Google.ThoughtSignature != "" && call.ThoughtSignature == "" {
+					call.ThoughtSignature = part.ExtraContent.Google.ThoughtSignature
 				}
 				call.Function.Name += part.Function.Name
 				call.Function.Arguments += part.Function.Arguments
@@ -107,6 +123,7 @@ func readChatStream(reader io.Reader, onDelta func(string), onToolCall func(Tool
 	sort.Ints(indices)
 	result := Completion{
 		Content:       strings.TrimSpace(answer.String()),
+		Reasoning:     buildChatReasoning(reasoningContent.String(), reasoningText.String()),
 		Usage:         usage,
 		ResponseModel: responseModel,
 	}

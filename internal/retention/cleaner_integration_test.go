@@ -464,12 +464,12 @@ func TestTieredRetentionCleanupAndContinuity(t *testing.T) {
 	if len(hits) != 0 {
 		t.Fatalf("expected 0 hits for pruned event, got %d", len(hits))
 	}
-	rounds, err := f.sessionService.InspectFullSession(ctx, f.workspaceID, doneCard, 10)
+	page, err := f.sessionService.InspectFullSession(ctx, f.workspaceID, doneCard, agentsession.FullSessionQuery{Limit: 10})
 	if err != nil {
 		t.Fatalf("InspectFullSession after cleanup failed: %v", err)
 	}
-	if len(rounds) != 0 {
-		t.Fatalf("expected 0 detailed rounds on pruned done card, got %d", len(rounds))
+	if len(page.Rounds) != 0 {
+		t.Fatalf("expected 0 detailed rounds on pruned done card, got %d", len(page.Rounds))
 	}
 }
 

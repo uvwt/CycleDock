@@ -235,13 +235,92 @@ func parseDataURL(raw string) (mimeType, base64Data string, ok bool) {
 	return normalizeImageMIMEType(mediaType), cleanBase64String(payload), true
 }
 
+// ReasoningField 标识 Chat Completions 上游返回并接受的思考文本字段名。
+type ReasoningField string
+
+const (
+	ReasoningFieldContent ReasoningField = "reasoning_content"
+	ReasoningFieldText    ReasoningField = "reasoning"
+)
+
+// ResponsesReasoningItem 表示 Responses API 返回的无状态 reasoning 条目，
+// 仅在同轮多步工具调用的内存态中按原样回传，严禁写入持久化会话。
+type ResponsesReasoningItem struct {
+	ID               string          `json:"id,omitempty"`
+	Summary          json.RawMessage `json:"summary,omitempty"`
+	Content          json.RawMessage `json:"content,omitempty"`
+	EncryptedContent string          `json:"encrypted_content,omitempty"`
+}
+
+// MessageReasoning 保存单次模型输出附带的推理上下文，仅用于同一 Turn 内存态多步工具调用透传。
+// 严禁写入数据库或跨 Turn 持久化。
+type MessageReasoning struct {
+	Text           string
+	Field          ReasoningField
+	ResponsesItems []ResponsesReasoningItem
+}
+
+func (r *MessageReasoning) HasContent() bool {
+	if r == nil {
+		return false
+	}
+	if strings.TrimSpace(r.Text) != "" {
+		return true
+	}
+	for _, item := range r.ResponsesItems {
+		if strings.TrimSpace(item.EncryptedContent) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *MessageReasoning) Clone() *MessageReasoning {
+	if r == nil {
+		return nil
+	}
+	out := &MessageReasoning{
+		Text:  r.Text,
+		Field: r.Field,
+	}
+	if len(r.ResponsesItems) > 0 {
+		out.ResponsesItems = make([]ResponsesReasoningItem, len(r.ResponsesItems))
+		for i, item := range r.ResponsesItems {
+			out.ResponsesItems[i] = ResponsesReasoningItem{
+				ID:               item.ID,
+				Summary:          bytes.Clone(item.Summary),
+				Content:          bytes.Clone(item.Content),
+				EncryptedContent: item.EncryptedContent,
+			}
+		}
+	}
+	return out
+}
+
+func buildChatReasoning(reasoningContent, reasoningText string) *MessageReasoning {
+	if strings.TrimSpace(reasoningContent) != "" {
+		return &MessageReasoning{
+			Text:  reasoningContent,
+			Field: ReasoningFieldContent,
+		}
+	}
+	if strings.TrimSpace(reasoningText) != "" {
+		return &MessageReasoning{
+			Text:  reasoningText,
+			Field: ReasoningFieldText,
+		}
+	}
+	return nil
+}
+
 type Message struct {
-	Role       string        `json:"role"`
-	Content    string        `json:"content,omitempty"`
-	Parts      []ContentPart `json:"-"`
-	ToolCalls  []ToolCall    `json:"tool_calls,omitempty"`
-	ToolCallID string        `json:"tool_call_id,omitempty"`
-	Name       string        `json:"name,omitempty"`
+	Role       string            `json:"role"`
+	Content    string            `json:"content,omitempty"`
+	Parts      []ContentPart     `json:"-"`
+	Reasoning  *MessageReasoning `json:"-"`
+	ToolCalls  []ToolCall        `json:"tool_calls,omitempty"`
+	ToolCallID string            `json:"tool_call_id,omitempty"`
+	Name       string            `json:"name,omitempty"`
 }
 
 // HasImageParts 报告消息是否包含多模态图像块。
@@ -292,21 +371,36 @@ type chatWireImageURL struct {
 	URL string `json:"url"`
 }
 
+func (m Message) chatReasoningWireFields() (reasoningContent, reasoning string) {
+	if m.Role != "assistant" || m.Reasoning == nil || strings.TrimSpace(m.Reasoning.Text) == "" {
+		return "", ""
+	}
+	if m.Reasoning.Field == ReasoningFieldText {
+		return "", m.Reasoning.Text
+	}
+	return m.Reasoning.Text, ""
+}
+
 func (m Message) MarshalJSON() ([]byte, error) {
+	reasoningContent, reasoning := m.chatReasoningWireFields()
 	// 无图像片段时严格保持原有纯字符串序列化，完全兼容不支持数组 content 的纯文本端点。
 	if !m.HasImageParts() {
 		wire := struct {
-			Role       string     `json:"role"`
-			Content    string     `json:"content,omitempty"`
-			ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
-			ToolCallID string     `json:"tool_call_id,omitempty"`
-			Name       string     `json:"name,omitempty"`
+			Role             string     `json:"role"`
+			Content          string     `json:"content,omitempty"`
+			ReasoningContent string     `json:"reasoning_content,omitempty"`
+			Reasoning        string     `json:"reasoning,omitempty"`
+			ToolCalls        []ToolCall `json:"tool_calls,omitempty"`
+			ToolCallID       string     `json:"tool_call_id,omitempty"`
+			Name             string     `json:"name,omitempty"`
 		}{
-			Role:       m.Role,
-			Content:    m.PlainText(),
-			ToolCalls:  m.ToolCalls,
-			ToolCallID: m.ToolCallID,
-			Name:       m.Name,
+			Role:             m.Role,
+			Content:          m.PlainText(),
+			ReasoningContent: reasoningContent,
+			Reasoning:        reasoning,
+			ToolCalls:        m.ToolCalls,
+			ToolCallID:       m.ToolCallID,
+			Name:             m.Name,
 		}
 		return json.Marshal(wire)
 	}
@@ -337,34 +431,41 @@ func (m Message) MarshalJSON() ([]byte, error) {
 		}
 	}
 	wire := struct {
-		Role       string                `json:"role"`
-		Content    []chatWireContentPart `json:"content,omitempty"`
-		ToolCalls  []ToolCall            `json:"tool_calls,omitempty"`
-		ToolCallID string                `json:"tool_call_id,omitempty"`
-		Name       string                `json:"name,omitempty"`
+		Role             string                `json:"role"`
+		Content          []chatWireContentPart `json:"content,omitempty"`
+		ReasoningContent string                `json:"reasoning_content,omitempty"`
+		Reasoning        string                `json:"reasoning,omitempty"`
+		ToolCalls        []ToolCall            `json:"tool_calls,omitempty"`
+		ToolCallID       string                `json:"tool_call_id,omitempty"`
+		Name             string                `json:"name,omitempty"`
 	}{
-		Role:       m.Role,
-		Content:    wireParts,
-		ToolCalls:  m.ToolCalls,
-		ToolCallID: m.ToolCallID,
-		Name:       m.Name,
+		Role:             m.Role,
+		Content:          wireParts,
+		ReasoningContent: reasoningContent,
+		Reasoning:        reasoning,
+		ToolCalls:        m.ToolCalls,
+		ToolCallID:       m.ToolCallID,
+		Name:             m.Name,
 	}
 	return json.Marshal(wire)
 }
 
 func (m *Message) UnmarshalJSON(data []byte) error {
 	var raw struct {
-		Role       string          `json:"role"`
-		Content    json.RawMessage `json:"content"`
-		ToolCalls  []ToolCall      `json:"tool_calls"`
-		ToolCallID string          `json:"tool_call_id"`
-		Name       string          `json:"name"`
+		Role             string          `json:"role"`
+		Content          json.RawMessage `json:"content"`
+		ReasoningContent string          `json:"reasoning_content"`
+		Reasoning        string          `json:"reasoning"`
+		ToolCalls        []ToolCall      `json:"tool_calls"`
+		ToolCallID       string          `json:"tool_call_id"`
+		Name             string          `json:"name"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
 	out := Message{
 		Role:       raw.Role,
+		Reasoning:  buildChatReasoning(raw.ReasoningContent, raw.Reasoning),
 		ToolCalls:  raw.ToolCalls,
 		ToolCallID: raw.ToolCallID,
 		Name:       raw.Name,
@@ -434,11 +535,61 @@ func decodeWireImageURL(raw json.RawMessage) (string, error) {
 	return obj.URL, nil
 }
 
+type toolCallExtraContent struct {
+	Google *toolCallGoogleExtra `json:"google,omitempty"`
+}
+
+type toolCallGoogleExtra struct {
+	ThoughtSignature string `json:"thought_signature,omitempty"`
+}
+
 type ToolCall struct {
 	Index    int          `json:"-"`
 	ID       string       `json:"id"`
 	Type     string       `json:"type"`
 	Function ToolFunction `json:"function"`
+	// ThoughtSignature 保存 Gemini 等 OpenAI 兼容端点附在 tool_call 上的
+	// extra_content.google.thought_signature，仅用于同轮内存态透传。
+	ThoughtSignature string `json:"-"`
+}
+
+func (tc ToolCall) MarshalJSON() ([]byte, error) {
+	wire := struct {
+		ID           string                `json:"id"`
+		Type         string                `json:"type"`
+		Function     ToolFunction          `json:"function"`
+		ExtraContent *toolCallExtraContent `json:"extra_content,omitempty"`
+	}{
+		ID:       tc.ID,
+		Type:     tc.Type,
+		Function: tc.Function,
+	}
+	if strings.TrimSpace(tc.ThoughtSignature) != "" {
+		wire.ExtraContent = &toolCallExtraContent{
+			Google: &toolCallGoogleExtra{ThoughtSignature: tc.ThoughtSignature},
+		}
+	}
+	return json.Marshal(wire)
+}
+
+func (tc *ToolCall) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		ID           string                `json:"id"`
+		Type         string                `json:"type"`
+		Function     ToolFunction          `json:"function"`
+		ExtraContent *toolCallExtraContent `json:"extra_content,omitempty"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	tc.ID = wire.ID
+	tc.Type = wire.Type
+	tc.Function = wire.Function
+	tc.ThoughtSignature = ""
+	if wire.ExtraContent != nil && wire.ExtraContent.Google != nil {
+		tc.ThoughtSignature = wire.ExtraContent.Google.ThoughtSignature
+	}
+	return nil
 }
 
 type ToolFunction struct {
@@ -459,6 +610,7 @@ type ToolDefinitionFunc struct {
 
 type Completion struct {
 	Content       string
+	Reasoning     *MessageReasoning
 	ToolCalls     []ToolCall
 	Usage         *TokenUsage
 	ResponseModel string
@@ -477,19 +629,23 @@ func (e *APIError) Error() string {
 }
 
 type Client struct {
-	httpClient    *http.Client
-	mu            sync.Mutex
-	noStreamUsage map[string]bool
-	noReasoning   map[string]bool
-	catalogMu     sync.Mutex
-	catalogCache  map[string]catalogCacheEntry
+	httpClient         *http.Client
+	mu                 sync.Mutex
+	noStreamUsage      map[string]bool
+	noReasoning        map[string]bool
+	noReasoningInclude map[string]bool
+	noReasoningInput   map[string]bool
+	catalogMu          sync.Mutex
+	catalogCache       map[string]catalogCacheEntry
 }
 
 func New() *Client {
 	return &Client{
-		httpClient:    &http.Client{},
-		noStreamUsage: make(map[string]bool),
-		noReasoning:   make(map[string]bool),
+		httpClient:         &http.Client{},
+		noStreamUsage:      make(map[string]bool),
+		noReasoning:        make(map[string]bool),
+		noReasoningInclude: make(map[string]bool),
+		noReasoningInput:   make(map[string]bool),
 	}
 }
 
@@ -498,9 +654,11 @@ func NewWithHTTPClient(client *http.Client) *Client {
 		client = &http.Client{}
 	}
 	return &Client{
-		httpClient:    client,
-		noStreamUsage: make(map[string]bool),
-		noReasoning:   make(map[string]bool),
+		httpClient:         client,
+		noStreamUsage:      make(map[string]bool),
+		noReasoning:        make(map[string]bool),
+		noReasoningInclude: make(map[string]bool),
+		noReasoningInput:   make(map[string]bool),
 	}
 }
 
@@ -531,12 +689,126 @@ func (c *Client) markReasoningUnsupported(baseURL, model string) {
 	c.mu.Unlock()
 }
 
+func (c *Client) reasoningIncludeUnsupported(baseURL, model string) bool {
+	if c == nil {
+		return false
+	}
+	key := reasoningCacheKey(baseURL, model)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.noReasoningInclude[key]
+}
+
+func (c *Client) markReasoningIncludeUnsupported(baseURL, model string) {
+	if c == nil {
+		return
+	}
+	key := reasoningCacheKey(baseURL, model)
+	c.mu.Lock()
+	if c.noReasoningInclude == nil {
+		c.noReasoningInclude = make(map[string]bool)
+	}
+	c.noReasoningInclude[key] = true
+	c.mu.Unlock()
+}
+
+func (c *Client) reasoningInputUnsupported(baseURL, model string) bool {
+	if c == nil {
+		return false
+	}
+	key := reasoningCacheKey(baseURL, model)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.noReasoningInput[key]
+}
+
+func (c *Client) markReasoningInputUnsupported(baseURL, model string) {
+	if c == nil {
+		return
+	}
+	key := reasoningCacheKey(baseURL, model)
+	c.mu.Lock()
+	if c.noReasoningInput == nil {
+		c.noReasoningInput = make(map[string]bool)
+	}
+	c.noReasoningInput[key] = true
+	c.mu.Unlock()
+}
+
 func isUnsupportedReasoningError(statusCode int, body []byte) bool {
 	if statusCode != http.StatusBadRequest && statusCode != http.StatusUnprocessableEntity {
 		return false
 	}
 	lower := strings.ToLower(string(body))
 	return strings.Contains(lower, "reasoning")
+}
+
+func isUnsupportedReasoningIncludeError(statusCode int, body []byte) bool {
+	if statusCode != http.StatusBadRequest && statusCode != http.StatusUnprocessableEntity {
+		return false
+	}
+	lower := strings.ToLower(string(body))
+	return strings.Contains(lower, "include") || strings.Contains(lower, "encrypted_content")
+}
+
+func isUnsupportedReasoningInputError(statusCode int, body []byte) bool {
+	if statusCode != http.StatusBadRequest && statusCode != http.StatusUnprocessableEntity {
+		return false
+	}
+	lower := strings.ToLower(string(body))
+	return strings.Contains(lower, "reasoning_content") ||
+		strings.Contains(lower, "reasoning") ||
+		strings.Contains(lower, "thought_signature") ||
+		strings.Contains(lower, "extra_content") ||
+		strings.Contains(lower, "encrypted_content")
+}
+
+func messagesHaveChatReasoning(messages []Message) bool {
+	for _, msg := range messages {
+		if msg.Role != "assistant" {
+			continue
+		}
+		if msg.Reasoning != nil && strings.TrimSpace(msg.Reasoning.Text) != "" {
+			return true
+		}
+		for _, tc := range msg.ToolCalls {
+			if strings.TrimSpace(tc.ThoughtSignature) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func messagesHaveResponsesReasoning(messages []Message) bool {
+	for _, msg := range messages {
+		if msg.Role != "assistant" || msg.Reasoning == nil {
+			continue
+		}
+		for _, item := range msg.Reasoning.ResponsesItems {
+			if strings.TrimSpace(item.EncryptedContent) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func stripMessagesReasoning(messages []Message) []Message {
+	out := make([]Message, len(messages))
+	for i, msg := range messages {
+		msg.Reasoning = nil
+		if len(msg.ToolCalls) > 0 {
+			calls := make([]ToolCall, len(msg.ToolCalls))
+			copy(calls, msg.ToolCalls)
+			for j := range calls {
+				calls[j].ThoughtSignature = ""
+			}
+			msg.ToolCalls = calls
+		}
+		out[i] = msg
+	}
+	return out
 }
 
 func (c *Client) streamUsageUnsupported(baseURL string) bool {
@@ -591,6 +863,12 @@ func (c *Client) Complete(
 
 	stream := config.OnTextDelta != nil || config.OnToolCall != nil
 	includeStreamUsage := stream && !c.streamUsageUnsupported(config.BaseURL)
+	activeMessages := messages
+	sentReasoning := messagesHaveChatReasoning(activeMessages)
+	if sentReasoning && c.reasoningInputUnsupported(config.BaseURL, config.Model) {
+		activeMessages = stripMessagesReasoning(activeMessages)
+		sentReasoning = false
+	}
 
 	for {
 		body := struct {
@@ -602,7 +880,7 @@ func (c *Client) Complete(
 			StreamOptions  *chatStreamOptions  `json:"stream_options,omitempty"`
 			ResponseFormat *chatResponseFormat `json:"response_format,omitempty"`
 		}{
-			Model: strings.TrimSpace(config.Model), Messages: messages,
+			Model: strings.TrimSpace(config.Model), Messages: activeMessages,
 			Tools: tools, Temperature: config.Temperature, Stream: stream,
 		}
 		if includeStreamUsage {
@@ -655,6 +933,13 @@ func (c *Client) Complete(
 				includeStreamUsage = false
 				continue
 			}
+			// 部分上游虽然返回思考文本或签名，但拒绝在入参回传这些扩展字段；遇到明确字段报错时剥离后降级重发并记住该模型。
+			if sentReasoning && isUnsupportedReasoningInputError(response.StatusCode, responseBody) {
+				c.markReasoningInputUnsupported(config.BaseURL, config.Model)
+				activeMessages = stripMessagesReasoning(activeMessages)
+				sentReasoning = false
+				continue
+			}
 			return Completion{}, &APIError{
 				StatusCode: response.StatusCode,
 				Body:       summarizeBody(responseBody),
@@ -665,8 +950,10 @@ func (c *Client) Complete(
 			Model   string `json:"model"`
 			Choices []struct {
 				Message struct {
-					Content   string     `json:"content"`
-					ToolCalls []ToolCall `json:"tool_calls"`
+					Content          string     `json:"content"`
+					ReasoningContent string     `json:"reasoning_content"`
+					Reasoning        string     `json:"reasoning"`
+					ToolCalls        []ToolCall `json:"tool_calls"`
 				} `json:"message"`
 			} `json:"choices"`
 			Usage *wireTokenUsage `json:"usage"`
@@ -679,6 +966,7 @@ func (c *Client) Complete(
 		}
 		return Completion{
 			Content:       strings.TrimSpace(decoded.Choices[0].Message.Content),
+			Reasoning:     buildChatReasoning(decoded.Choices[0].Message.ReasoningContent, decoded.Choices[0].Message.Reasoning),
 			ToolCalls:     decoded.Choices[0].Message.ToolCalls,
 			Usage:         decoded.Usage.toTokenUsage(),
 			ResponseModel: strings.TrimSpace(decoded.Model),

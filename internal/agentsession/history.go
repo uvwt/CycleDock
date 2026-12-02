@@ -115,65 +115,108 @@ func (s *PostgresService) SearchHistory(
 	return hits, nil
 }
 
-// SessionRound represents one inspected round or event in full mode.
+// FullSessionQuery 描述底层执行轮次的查询、过滤与向前游标分页条件。
+type FullSessionQuery struct {
+	Limit          int
+	BeforeSequence int64
+	InvocationID   string
+}
+
+// FullSessionPage 返回一次底层执行轮次查询结果及向前翻页状态。
+type FullSessionPage struct {
+	Rounds             []SessionRound
+	HasMore            bool
+	NextBeforeSequence int64
+}
+
+// SessionRound 表示底层持久化会话中的一条执行事件（正文、工具调用与工具结果）。
+// CycleDock 按架构约束不持久化模型思考过程（chain-of-thought）。
 type SessionRound struct {
+	Sequence     int64            `json:"sequence"`
 	EventID      string           `json:"event_id"`
 	InvocationID string           `json:"invocation_id,omitempty"`
 	OccurredAt   time.Time        `json:"occurred_at"`
 	Author       string           `json:"author"`
 	Role         string           `json:"role,omitempty"`
 	Text         string           `json:"text,omitempty"`
-	Thinking     string           `json:"thinking,omitempty"`
 	ToolCalls    []map[string]any `json:"tool_calls,omitempty"`
 	ToolResults  []map[string]any `json:"tool_results,omitempty"`
 }
 
-// InspectFullSession loads all events for the card session and converts them into
-// complete rounds including thinking, tool calls, and outputs.
+// InspectFullSession 按 sequence 倒序分页加载卡片的持久化执行事件，
+// 返回按时间正序排列的正文、工具调用与工具结果（不含未落库的 chain-of-thought）。
 func (s *Service) InspectFullSession(
 	ctx context.Context,
 	workspaceID, cardID uuid.UUID,
-	limit int,
-) ([]SessionRound, error) {
+	query FullSessionQuery,
+) (FullSessionPage, error) {
 	if s == nil || s.db == nil {
-		return nil, fmt.Errorf("session service is not initialized")
+		return FullSessionPage{}, fmt.Errorf("session service is not initialized")
+	}
+	if query.BeforeSequence < 0 {
+		return FullSessionPage{}, fmt.Errorf("before_sequence must be positive")
 	}
 	appName, userID, sessionID := Identity(workspaceID, cardID)
+	limit := query.Limit
 	if limit <= 0 {
 		limit = 50
 	} else if limit > 200 {
 		limit = 200
 	}
 
-	rows, err := s.db.Query(ctx, `
-		SELECT id, invocation_id, occurred_at, event
+	// 在 SQL 层直接排除 compaction 摘要事件，使 LIMIT (limit+1) 能准确判定是否还有更早轮次。
+	compactionFilter := `coalesce(json_type(event, '$.actions.compaction'), '') <> 'object'`
+	if s.db.IsPostgres() {
+		compactionFilter = `coalesce(jsonb_typeof(event -> 'actions' -> 'compaction'), '') <> 'object'`
+	}
+
+	sqlQuery := `
+		SELECT sequence, id, invocation_id, occurred_at, event
 		FROM agent_session_events
 		WHERE app_name=$1 AND user_id=$2 AND session_id=$3
-		ORDER BY occurred_at DESC, sequence DESC
-		LIMIT $4
-	`, appName, userID, sessionID, limit)
+		  AND ` + compactionFilter
+	args := []any{appName, userID, sessionID}
+	if query.BeforeSequence > 0 {
+		args = append(args, query.BeforeSequence)
+		sqlQuery += fmt.Sprintf(" AND sequence < $%d", len(args))
+	}
+	if invID := strings.TrimSpace(query.InvocationID); invID != "" {
+		args = append(args, invID)
+		sqlQuery += fmt.Sprintf(" AND invocation_id = $%d", len(args))
+	}
+	args = append(args, limit+1)
+	sqlQuery += fmt.Sprintf(" ORDER BY sequence DESC LIMIT $%d", len(args))
+
+	rows, err := s.db.Query(ctx, sqlQuery, args...)
 	if err != nil {
-		return nil, fmt.Errorf("inspect full session events: %w", err)
+		return FullSessionPage{}, fmt.Errorf("inspect full session events: %w", err)
 	}
 	defer rows.Close()
 
-	reverse := make([]SessionRound, 0)
+	reverse := make([]SessionRound, 0, limit)
+	hasMore := false
 	for rows.Next() {
+		var sequence int64
 		var eventID, invocationID string
 		var occurredAt time.Time
 		var raw []byte
-		if err := rows.Scan(&eventID, &invocationID, &occurredAt, &raw); err != nil {
-			return nil, fmt.Errorf("scan session history: %w", err)
+		if err := rows.Scan(&sequence, &eventID, &invocationID, &occurredAt, &raw); err != nil {
+			return FullSessionPage{}, fmt.Errorf("scan session history: %w", err)
 		}
 		var event session.Event
 		if err := json.Unmarshal(raw, &event); err != nil {
-			return nil, fmt.Errorf("decode session history event %q: %w", eventID, err)
+			return FullSessionPage{}, fmt.Errorf("decode session history event %q: %w", eventID, err)
 		}
 		if event.Actions.Compaction != nil {
 			continue
 		}
+		if len(reverse) >= limit {
+			hasMore = true
+			break
+		}
 
 		round := SessionRound{
+			Sequence:     sequence,
 			EventID:      eventID,
 			InvocationID: invocationID,
 			OccurredAt:   occurredAt.UTC(),
@@ -182,14 +225,12 @@ func (s *Service) InspectFullSession(
 		if event.Content != nil {
 			round.Role = event.Content.Role
 			var texts []string
-			var thoughts []string
 			for _, part := range event.Content.Parts {
-				if part == nil {
+				// CycleDock 不落库思考过程；此处保留兜底跳过以防历史或合成测试事件混入 Thought。
+				if part == nil || part.Thought {
 					continue
 				}
-				if part.Thought && strings.TrimSpace(part.Text) != "" {
-					thoughts = append(thoughts, part.Text)
-				} else if strings.TrimSpace(part.Text) != "" {
+				if strings.TrimSpace(part.Text) != "" {
 					texts = append(texts, part.Text)
 				}
 				if part.FunctionCall != nil {
@@ -227,17 +268,21 @@ func (s *Service) InspectFullSession(
 			if len(texts) > 0 {
 				round.Text = strings.Join(texts, "\n")
 			}
-			if len(thoughts) > 0 {
-				round.Thinking = strings.Join(thoughts, "\n")
-			}
 		}
 		reverse = append(reverse, round)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("inspect session events: %w", err)
+		return FullSessionPage{}, fmt.Errorf("inspect session events: %w", err)
 	}
 	slices.Reverse(reverse)
-	return reverse, nil
+	page := FullSessionPage{
+		Rounds:  reverse,
+		HasMore: hasMore,
+	}
+	if hasMore && len(reverse) > 0 {
+		page.NextBeforeSequence = reverse[0].Sequence
+	}
+	return page, nil
 }
 
 func renderHistoryEvent(event *session.Event) string {
