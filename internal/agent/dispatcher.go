@@ -396,6 +396,8 @@ func classifySingleRunError(err error) string {
 		return "Model provider response exceeded the safety limit."
 	case errors.Is(err, ErrBuiltInAgentDisabled):
 		return "Built-in Cycle Agent is disabled for this workspace."
+	case errors.Is(err, ErrCardBuiltInAgentDisabled):
+		return "Built-in Cycle Agent is disabled for this card."
 	case errors.Is(err, errRunawayToolLoop):
 		return "Built-in Agent stopped after 8 consecutive identical tool rounds with unchanged results."
 	case strings.Contains(err.Error(), "environment variable"):

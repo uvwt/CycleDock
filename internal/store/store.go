@@ -97,6 +97,18 @@ func (s *Store) CreateDiscussion(
 	if len(preferredModelRouteID) > 0 {
 		preferredRouteID = preferredModelRouteID[0]
 	}
+	return s.CreateDiscussionWithOptions(
+		ctx, workspaceID, projectID, sourceID, preferredRouteID, true,
+	)
+}
+
+// CreateDiscussionWithOptions 创建普通讨论卡片，支持指定优先模型路由与卡片级内置 Cycle Agent 开关。
+func (s *Store) CreateDiscussionWithOptions(
+	ctx context.Context,
+	workspaceID, projectID, sourceID uuid.UUID,
+	preferredModelRouteID uuid.NullUUID,
+	builtInAgentEnabled bool,
+) (db.Card, error) {
 	card, err := s.queries.CreateCard(ctx, db.CreateCardParams{
 		ID:                    uuid.New(),
 		WorkspaceID:           workspaceID,
@@ -105,7 +117,8 @@ func (s *Store) CreateDiscussion(
 		DiscussionState:       sqldb.Text{String: string(domain.DiscussionStateActive), Valid: true},
 		RequiredConfirmations: 1,
 		CreatedBySourceID:     sourceID,
-		PreferredModelRouteID: preferredRouteID,
+		PreferredModelRouteID: preferredModelRouteID,
+		BuiltinAgentEnabled:   builtInAgentEnabled,
 	})
 	if err == nil {
 		s.notifyWorkspaceChanged(workspaceID)
@@ -140,6 +153,7 @@ func (s *Store) CreateTodoCardWithOptions(
 			SourceDiscussionID:    sourceDiscussionID,
 			RequiredConfirmations: requiredConfirmations,
 			CreatedBySourceID:     sourceID,
+			BuiltinAgentEnabled:   true,
 		})
 		if err == nil {
 			s.notifyWorkspaceChanged(workspaceID)
@@ -165,6 +179,7 @@ func (s *Store) CreateTodoCardWithOptions(
 		SourceDiscussionID:    sourceDiscussionID,
 		RequiredConfirmations: requiredConfirmations,
 		CreatedBySourceID:     sourceID,
+		BuiltinAgentEnabled:   true,
 	})
 	if err != nil {
 		return db.Card{}, err
@@ -229,6 +244,7 @@ func (s *Store) CreateOngoingCard(
 		SourceDiscussionID:    sourceDiscussionID,
 		RequiredConfirmations: 1,
 		CreatedBySourceID:     sourceID,
+		BuiltinAgentEnabled:   true,
 	})
 	if err == nil {
 		s.notifyWorkspaceChanged(workspaceID)

@@ -40,7 +40,11 @@ func (s *Store) ClaimNextBuiltInAttempt(
 		AND (
 			EXISTS (
 				SELECT 1 FROM turn_attempts a
+				JOIN cards c
+				  ON c.workspace_id=a.workspace_id
+				 AND c.id=a.card_id
 				WHERE a.workspace_id=cfg.workspace_id AND a.runner_source_id=cfg.source_id AND a.status='queued'
+				  AND c.builtin_agent_enabled
 				  AND NOT EXISTS (
 					SELECT 1 FROM card_tool_approvals pending_approval
 					WHERE pending_approval.workspace_id=a.workspace_id
@@ -49,7 +53,11 @@ func (s *Store) ClaimNextBuiltInAttempt(
 				  )
 			) OR EXISTS (
 				SELECT 1 FROM card_turns t
+				JOIN cards c
+				  ON c.workspace_id=t.workspace_id
+				 AND c.id=t.card_id
 				WHERE t.workspace_id=cfg.workspace_id AND t.cancelled_at IS NULL
+				  AND c.builtin_agent_enabled
 				  AND NOT EXISTS (SELECT 1 FROM turn_attempts a WHERE a.workspace_id=t.workspace_id AND a.turn_id=t.id)
 				  AND NOT EXISTS (
 					SELECT 1 FROM card_tool_approvals pending_approval

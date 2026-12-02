@@ -21,6 +21,7 @@ type updateCardToolInput struct {
 	Title                 *string `json:"title"`
 	Description           *string `json:"description"`
 	Pinned                *bool   `json:"pinned"`
+	BuiltInAgentEnabled   *bool   `json:"builtin_agent_enabled"`
 	TodoState             *string `json:"todo_state"`
 	OngoingState          *string `json:"ongoing_state"`
 	DiscussionState       *string `json:"discussion_state"`
@@ -35,6 +36,7 @@ func cardToolView(card db.Card) map[string]any {
 		"title":                  card.Title,
 		"description":            card.Description,
 		"pinned":                 card.PinnedAt.Valid,
+		"builtin_agent_enabled":  card.BuiltinAgentEnabled,
 		"required_confirmations": card.RequiredConfirmations,
 	}
 	if card.PinnedAt.Valid {
@@ -90,6 +92,7 @@ func (r attemptToolRuntime) updateCardTool(ctx adkagent.Context, args map[string
 		Title:                 input.Title,
 		Description:           input.Description,
 		Pinned:                input.Pinned,
+		BuiltInAgentEnabled:   input.BuiltInAgentEnabled,
 		RequiredConfirmations: input.RequiredConfirmations,
 		Now:                   time.Now().UTC(),
 	}
@@ -193,6 +196,7 @@ func (r attemptToolRuntime) listCardsTool(ctx adkagent.Context, args map[string]
 			"pending_tool_approval_count": item.PendingToolApprovalCount,
 			"pinned":                      item.Pinned,
 			"notifications_muted":         item.NotificationsMuted,
+			"builtin_agent_enabled":       item.BuiltInAgentEnabled,
 			"is_main_discussion":          item.IsMainDiscussion,
 			"updated_at":                  updatedAt,
 		})

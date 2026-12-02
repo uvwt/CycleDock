@@ -52,6 +52,9 @@ func (r *Runner) RunAttempt(ctx context.Context, claim store.AttemptClaim) (runE
 	if !settings.BuiltinAgentEnabled {
 		return ErrBuiltInAgentDisabled
 	}
+	if !cardContext.CardBuiltInAgentEnabled {
+		return ErrCardBuiltInAgentDisabled
+	}
 	if settings.SourceID != claim.Attempt.RunnerSourceID || !runnableAgentSettings(settings) {
 		return errors.New("built-in agent model configuration changed")
 	}

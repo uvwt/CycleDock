@@ -46,6 +46,7 @@ type AgentCardListItem struct {
 	PendingToolApprovalCount int64
 	Pinned                   bool
 	NotificationsMuted       bool
+	BuiltInAgentEnabled      bool
 	IsMainDiscussion         bool
 	UpdatedAt                time.Time
 }
@@ -168,6 +169,7 @@ func (s *Store) ListCardsForAgent(
 				c.discussion_state,
 				c.pinned_at,
 				c.notifications_muted,
+				c.builtin_agent_enabled,
 				c.updated_at,
 				p.main_discussion_id,
 				(
@@ -236,6 +238,7 @@ func (s *Store) ListCardsForAgent(
 			COALESCE(c.pending_count, 0) AS pending_tool_approval_count,
 			(c.pinned_at IS NOT NULL) AS pinned,
 			c.notifications_muted,
+			c.builtin_agent_enabled,
 			COALESCE(c.main_discussion_id = c.id, false) AS is_main_discussion,
 			c.updated_at,
 			COUNT(*) OVER() AS total_matched
@@ -281,6 +284,7 @@ func (s *Store) ListCardsForAgent(
 			&item.PendingToolApprovalCount,
 			&item.Pinned,
 			&item.NotificationsMuted,
+			&item.BuiltInAgentEnabled,
 			&item.IsMainDiscussion,
 			&updatedAt,
 			&total,

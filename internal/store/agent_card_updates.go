@@ -27,6 +27,7 @@ type UpdateCardFromAttemptParams struct {
 	Title                 *string
 	Description           *string
 	Pinned                *bool
+	BuiltInAgentEnabled   *bool
 	TodoState             *domain.TodoState
 	OngoingState          *domain.OngoingState
 	DiscussionState       *domain.DiscussionState
@@ -50,6 +51,7 @@ func (s *Store) UpdateCardFromAgentAttempt(
 	if p.Title == nil &&
 		p.Description == nil &&
 		p.Pinned == nil &&
+		p.BuiltInAgentEnabled == nil &&
 		p.TodoState == nil &&
 		p.OngoingState == nil &&
 		p.DiscussionState == nil &&
@@ -135,9 +137,19 @@ func (s *Store) UpdateCardFromAgentAttempt(
 		return UpdateCardFromAttemptResult{}, err
 	}
 
-	// 项目主讨论的标题、描述、置顶与激活态受项目级约束保护，不允许修改。
-	if err := rejectMainDiscussionMutation(ctx, tx, p.WorkspaceID, p.TargetCardID); err != nil {
-		return UpdateCardFromAttemptResult{}, err
+	// 项目主讨论的标题、描述、置顶与激活态受项目级约束保护，不允许修改；
+	// 仅调整 builtin_agent_enabled 开关时不受主讨论文本/状态保护限制。
+	mutatesProtectedFields := p.Title != nil ||
+		p.Description != nil ||
+		p.Pinned != nil ||
+		p.TodoState != nil ||
+		p.OngoingState != nil ||
+		p.DiscussionState != nil ||
+		p.RequiredConfirmations != nil
+	if mutatesProtectedFields {
+		if err := rejectMainDiscussionMutation(ctx, tx, p.WorkspaceID, p.TargetCardID); err != nil {
+			return UpdateCardFromAttemptResult{}, err
+		}
 	}
 
 	// 远程通道专属讨论卡的标题与描述由系统托管，禁止 Agent 修改（但仍允许置顶或归档）。
@@ -208,6 +220,12 @@ func (s *Store) UpdateCardFromAgentAttempt(
 			return UpdateCardFromAttemptResult{}, fmt.Errorf("%w: cannot change required_confirmations while todo card is in %s", domain.ErrInvalidTransition, current.TodoState.String)
 		}
 		newRequiredConfirmations = *p.RequiredConfirmations
+		metadataChanged = true
+	}
+
+	newBuiltInAgentEnabled := current.BuiltinAgentEnabled
+	if p.BuiltInAgentEnabled != nil && *p.BuiltInAgentEnabled != current.BuiltinAgentEnabled {
+		newBuiltInAgentEnabled = *p.BuiltInAgentEnabled
 		metadataChanged = true
 	}
 
@@ -346,9 +364,10 @@ func (s *Store) UpdateCardFromAgentAttempt(
 			    description = $4,
 			    pinned_at = $5,
 			    required_confirmations = $6,
+			    builtin_agent_enabled = $7,
 			    updated_at = now()
 			WHERE workspace_id = $1 AND id = $2
-		`, p.WorkspaceID, p.TargetCardID, newTitle, newDesc, newPinnedAt, newRequiredConfirmations); err != nil {
+		`, p.WorkspaceID, p.TargetCardID, newTitle, newDesc, newPinnedAt, newRequiredConfirmations, newBuiltInAgentEnabled); err != nil {
 			return UpdateCardFromAttemptResult{}, mapConstraintError(err)
 		}
 	}
@@ -371,6 +390,14 @@ func (s *Store) UpdateCardFromAgentAttempt(
 		}
 	}
 
+	shouldWakeBuiltIn := false
+	if !current.BuiltinAgentEnabled && newBuiltInAgentEnabled {
+		shouldWakeBuiltIn, err = shouldWakeBuiltInForCardTx(ctx, tx, p.WorkspaceID, p.TargetCardID)
+		if err != nil {
+			return UpdateCardFromAttemptResult{}, err
+		}
+	}
+
 	updated, err := q.GetCard(ctx, db.GetCardParams{
 		WorkspaceID: p.WorkspaceID,
 		ID:          p.TargetCardID,
@@ -384,7 +411,7 @@ func (s *Store) UpdateCardFromAgentAttempt(
 	if metadataChanged || statusChanged {
 		s.notifyWorkspaceChanged(p.WorkspaceID)
 	}
-	if p.OngoingState != nil && *p.OngoingState == domain.OngoingStateActive {
+	if (p.OngoingState != nil && *p.OngoingState == domain.OngoingStateActive) || shouldWakeBuiltIn {
 		s.notifyWorkReady()
 	}
 

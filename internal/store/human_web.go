@@ -209,40 +209,204 @@ func (s *Store) ListProjectActivityAgents(
 	return s.queries.ListActivityAgents(ctx, workspaceID)
 }
 
+// UpdateCardParams 描述卡片可编辑字段（文本与卡片级内置 Agent 开关）的原子更新参数。
+type UpdateCardParams struct {
+	Title               *string
+	Description         *string
+	BuiltInAgentEnabled *bool
+}
+
 func (s *Store) UpdateCardText(
 	ctx context.Context,
 	workspaceID, cardID uuid.UUID,
 	title, description string,
 ) (db.Card, error) {
-	// 主讨论标题与描述固定，禁止修改信息。
-	isMain, err := isMainDiscussion(ctx, s.pool, workspaceID, cardID)
-	if err != nil {
-		return db.Card{}, err
-	}
-	if isMain {
-		return db.Card{}, fmt.Errorf("%w: main discussion text cannot be modified", domain.ErrConflict)
-	}
-	// 远程通道专属讨论卡的标题与描述由系统托管（随通道名与平台格式自动同步），禁止手工修改。
-	isManaged, err := isRemoteChannelConversationCard(ctx, s.pool, workspaceID, cardID)
-	if err != nil {
-		return db.Card{}, err
-	}
-	if isManaged {
-		return db.Card{}, fmt.Errorf("%w: remote channel conversation card title and description are managed by the channel", domain.ErrConflict)
-	}
-	card, err := s.queries.UpdateCardText(ctx, db.UpdateCardTextParams{
-		Title:       title,
-		Description: description,
-		WorkspaceID: workspaceID,
-		ID:          cardID,
+	return s.UpdateCard(ctx, workspaceID, cardID, UpdateCardParams{
+		Title:       &title,
+		Description: &description,
 	})
+}
+
+// UpdateCard 在单个事务内更新卡片标题/描述与/或卡片级内置 Cycle Agent 开关。
+// 仅修改 builtin_agent_enabled 时同样允许作用于主讨论与远程通道专属讨论卡。
+func (s *Store) UpdateCard(
+	ctx context.Context,
+	workspaceID, cardID uuid.UUID,
+	p UpdateCardParams,
+) (db.Card, error) {
+	if p.Title == nil && p.Description == nil && p.BuiltInAgentEnabled == nil {
+		return db.Card{}, fmt.Errorf("%w: at least one field is required", domain.ErrConflict)
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return db.Card{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	if err := lockCard(ctx, tx, workspaceID, cardID); err != nil {
+		return db.Card{}, err
+	}
+	q := s.queries.WithTx(tx)
+	current, err := q.GetCard(ctx, db.GetCardParams{WorkspaceID: workspaceID, ID: cardID})
 	if errors.Is(err, sqldb.ErrNoRows) {
 		return db.Card{}, domain.ErrNotFound
 	}
-	if err == nil {
-		s.notifyWorkspaceChanged(workspaceID)
+	if err != nil {
+		return db.Card{}, err
 	}
-	return card, err
+
+	if p.Title != nil || p.Description != nil {
+		// 主讨论标题与描述固定，禁止修改信息。
+		isMain, err := isMainDiscussion(ctx, tx, workspaceID, cardID)
+		if err != nil {
+			return db.Card{}, err
+		}
+		if isMain {
+			return db.Card{}, fmt.Errorf("%w: main discussion text cannot be modified", domain.ErrConflict)
+		}
+		// 远程通道专属讨论卡的标题与描述由系统托管（随通道名与平台格式自动同步），禁止手工修改。
+		isManaged, err := isRemoteChannelConversationCard(ctx, tx, workspaceID, cardID)
+		if err != nil {
+			return db.Card{}, err
+		}
+		if isManaged {
+			return db.Card{}, fmt.Errorf("%w: remote channel conversation card title and description are managed by the channel", domain.ErrConflict)
+		}
+	}
+
+	newTitle := current.Title
+	if p.Title != nil {
+		newTitle = *p.Title
+	}
+	newDesc := current.Description
+	if p.Description != nil {
+		newDesc = *p.Description
+	}
+	newBuiltIn := current.BuiltinAgentEnabled
+	if p.BuiltInAgentEnabled != nil {
+		newBuiltIn = *p.BuiltInAgentEnabled
+	}
+
+	card := current
+	if p.Title != nil || p.Description != nil {
+		card, err = q.UpdateCardText(ctx, db.UpdateCardTextParams{
+			Title:       newTitle,
+			Description: newDesc,
+			WorkspaceID: workspaceID,
+			ID:          cardID,
+		})
+		if err != nil {
+			return db.Card{}, err
+		}
+	}
+	if p.BuiltInAgentEnabled != nil {
+		card, err = q.SetCardBuiltInAgentEnabled(ctx, db.SetCardBuiltInAgentEnabledParams{
+			BuiltinAgentEnabled: newBuiltIn,
+			WorkspaceID:         workspaceID,
+			ID:                  cardID,
+		})
+		if err != nil {
+			return db.Card{}, err
+		}
+	}
+
+	shouldWake := false
+	if !current.BuiltinAgentEnabled && newBuiltIn {
+		shouldWake, err = shouldWakeBuiltInForCardTx(ctx, tx, workspaceID, cardID)
+		if err != nil {
+			return db.Card{}, err
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return db.Card{}, err
+	}
+	s.notifyWorkspaceChanged(workspaceID)
+	if shouldWake {
+		s.notifyWorkReady()
+	}
+	return card, nil
+}
+
+// SetCardBuiltInAgentEnabled 切换单张卡片（含主讨论、普通讨论、Todo 与 Ongoing）的内置 Cycle Agent 开关。
+// 当开关从关闭切回开启且工作区内置开关与可用模型路由就绪、卡片存在待认领工作时，提交后立即唤醒调度器。
+func (s *Store) SetCardBuiltInAgentEnabled(
+	ctx context.Context,
+	workspaceID, cardID uuid.UUID,
+	enabled bool,
+) (db.Card, error) {
+	return s.UpdateCard(ctx, workspaceID, cardID, UpdateCardParams{
+		BuiltInAgentEnabled: &enabled,
+	})
+}
+
+// shouldWakeBuiltInForCardTx 在已持有卡片行锁的事务中判断是否需要在提交后立刻唤醒内置调度器。
+func shouldWakeBuiltInForCardTx(
+	ctx context.Context,
+	tx *sqldb.Tx,
+	workspaceID, cardID uuid.UUID,
+) (bool, error) {
+	var shouldWake bool
+	err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM workspace_agent_settings cfg
+			JOIN cards c
+			  ON c.workspace_id = cfg.workspace_id
+			 AND c.id = $2
+			WHERE cfg.workspace_id = $1
+			  AND cfg.builtin_agent_enabled
+			  AND c.builtin_agent_enabled
+			  AND EXISTS (
+				SELECT 1
+				FROM workspace_model_routes r
+				WHERE r.workspace_id = cfg.workspace_id
+				  AND r.enabled
+			  )
+			  AND (
+				(c.kind = 'discussion' AND c.discussion_state = 'active')
+				OR (c.kind = 'todo' AND c.todo_state <> 'done')
+				OR (c.kind = 'ongoing' AND c.ongoing_state = 'active')
+			  )
+			  AND NOT EXISTS (
+				SELECT 1
+				FROM card_tool_approvals pending_approval
+				WHERE pending_approval.workspace_id = c.workspace_id
+				  AND pending_approval.card_id = c.id
+				  AND pending_approval.status = 'pending'
+			  )
+			  AND (
+				EXISTS (
+					SELECT 1
+					FROM turn_attempts a
+					WHERE a.workspace_id = c.workspace_id
+					  AND a.card_id = c.id
+					  AND a.runner_source_id = cfg.source_id
+					  AND a.status = 'queued'
+				) OR EXISTS (
+					SELECT 1
+					FROM card_turns t
+					WHERE t.workspace_id = c.workspace_id
+					  AND t.card_id = c.id
+					  AND t.cancelled_at IS NULL
+					  AND NOT EXISTS (
+						SELECT 1
+						FROM turn_attempts a
+						WHERE a.workspace_id = t.workspace_id
+						  AND a.turn_id = t.id
+					  )
+					  AND NOT EXISTS (
+						SELECT 1
+						FROM turn_attempts current_attempt
+						WHERE current_attempt.workspace_id = c.workspace_id
+						  AND current_attempt.card_id = c.id
+						  AND current_attempt.status IN ('queued', 'running')
+					  )
+				)
+			  )
+		)
+	`, workspaceID, cardID).Scan(&shouldWake)
+	return shouldWake, err
 }
 
 func (s *Store) SetCardPinned(

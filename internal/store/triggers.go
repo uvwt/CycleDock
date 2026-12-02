@@ -1221,6 +1221,7 @@ func (s *Store) ProcessVerifiedWebhookDelivery(
 				TodoState:             sqldb.Text{String: string(domain.TodoStateTodo), Valid: true},
 				RequiredConfirmations: 1,
 				CreatedBySourceID:     creatorSourceID,
+				BuiltinAgentEnabled:   true,
 			})
 			if err != nil {
 				return WebhookProcessResult{}, mapConstraintError(err)

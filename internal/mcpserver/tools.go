@@ -26,9 +26,9 @@ func registerTools(server *mcp.Server, dataStore *store.Store, sessionService *a
 	mcp.AddTool(server, &mcp.Tool{Name: "create_schedule", Description: "Create a daily, weekly, or monthly recurring schedule for an Ongoing Card. Check list_schedules first to avoid duplicate schedules; creation is not retry-idempotent."}, createScheduleHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "update_schedule", Description: "Replace an Ongoing Card schedule rule and set enabled. Read list_schedules first and retain unchanged rule fields; enabled=false pauses a schedule without deleting history."}, updateScheduleHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "delete_schedule", Description: "Remove a schedule from an Ongoing Card. Schedules without Turn history are deleted permanently; schedules with execution history are archived (disabled and hidden) while preserving historical Turns."}, deleteScheduleHandler(dataStore))
-	mcp.AddTool(server, &mcp.Tool{Name: "create_discussion", Description: "Create a Discussion as the entry point for new work. idempotency_key is required for safe retries."}, createDiscussionHandler(dataStore))
-	mcp.AddTool(server, &mcp.Tool{Name: "generate_work", Description: "Generate one Todo or Ongoing Card from an active Discussion. kind is the agent's semantic classification; Todo/Ongoing Cards cannot generate more work. Optional auto_start defaults to true; pass false to backlog the card without auto-starting execution."}, generateWorkHandler(dataStore))
-	mcp.AddTool(server, &mcp.Tool{Name: "update_card", Description: "Update a Card title and/or description without changing workflow state."}, updateCardHandler(dataStore))
+	mcp.AddTool(server, &mcp.Tool{Name: "create_discussion", Description: "Create a Discussion as the entry point for new work. idempotency_key is required for safe retries. Optional builtin_agent_enabled defaults to true."}, createDiscussionHandler(dataStore))
+	mcp.AddTool(server, &mcp.Tool{Name: "generate_work", Description: "Generate one Todo or Ongoing Card from an active Discussion. kind is the agent's semantic classification; Todo/Ongoing Cards cannot generate more work. Optional auto_start and builtin_agent_enabled default to true; pass auto_start=false to backlog without starting execution, or builtin_agent_enabled=false to leave the Card for external MCP clients."}, generateWorkHandler(dataStore))
+	mcp.AddTool(server, &mcp.Tool{Name: "update_card", Description: "Update a Card title, description, and/or builtin_agent_enabled without changing workflow state."}, updateCardHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "move_card", Description: "Move a Todo between todo and working. Agents cannot move directly to Review or Done; use confirm_card for Review and a human for Done."}, moveCardHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "add_comment", Description: "Append durable context to a Card without creating a new Turn. Use create_turn when new work should be queued."}, addCommentHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "create_turn", Description: "Create a durable queued Turn on a Card. It never interrupts the current Attempt and is idempotent by source/key."}, createTurnHandler(dataStore))
@@ -151,7 +151,7 @@ func createDiscussionHandler(dataStore *store.Store) mcp.ToolHandlerFor[CreateDi
 		}
 		result, err := dataStore.CreateAgentDiscussion(ctx, store.AgentDiscussionCreateParams{
 			WorkspaceID: actor.WorkspaceID, ProjectID: projectID, SourceID: actor.SourceID,
-			IdempotencyKey: input.IdempotencyKey,
+			BuiltInAgentEnabled: input.BuiltInAgentEnabled, IdempotencyKey: input.IdempotencyKey,
 		})
 		if err != nil {
 			return nil, CardOutput{}, stableToolError(err)
@@ -173,7 +173,8 @@ func generateWorkHandler(dataStore *store.Store) mcp.ToolHandlerFor[GenerateWork
 		result, err := dataStore.GenerateWorkFromDiscussion(ctx, store.GenerateWorkParams{
 			WorkspaceID: actor.WorkspaceID, DiscussionID: discussionID, SourceID: actor.SourceID,
 			Kind: domain.CardKind(input.Kind), Title: input.Title, Description: input.Description,
-			RequiredConfirmations: input.RequiredConfirmations, AutoStart: input.AutoStart, IdempotencyKey: input.IdempotencyKey,
+			RequiredConfirmations: input.RequiredConfirmations, AutoStart: input.AutoStart,
+			BuiltInAgentEnabled: input.BuiltInAgentEnabled, IdempotencyKey: input.IdempotencyKey,
 		})
 		if err != nil {
 			return nil, CardOutput{}, stableToolError(err)
@@ -196,21 +197,24 @@ func updateCardHandler(dataStore *store.Store) mcp.ToolHandlerFor[UpdateCardInpu
 		if err != nil {
 			return nil, CardOutput{}, err
 		}
-		current, err := dataStore.GetCard(ctx, actor.WorkspaceID, cardID)
-		if err != nil {
-			return nil, CardOutput{}, stableToolError(err)
+		if input.Title == nil && input.Description == nil && input.BuiltInAgentEnabled == nil {
+			return nil, CardOutput{}, errors.New("INVALID_REQUEST: at least one of title, description, or builtin_agent_enabled is required")
 		}
-		title, description := current.Title, current.Description
+		var params store.UpdateCardParams
 		if input.Title != nil {
-			title = strings.TrimSpace(*input.Title)
+			title := strings.TrimSpace(*input.Title)
+			if title == "" {
+				return nil, CardOutput{}, errors.New("INVALID_REQUEST: title cannot be empty")
+			}
+			params.Title = &title
 		}
 		if input.Description != nil {
-			description = strings.TrimSpace(*input.Description)
+			desc := strings.TrimSpace(*input.Description)
+			params.Description = &desc
 		}
-		if title == "" {
-			return nil, CardOutput{}, errors.New("INVALID_REQUEST: title cannot be empty")
-		}
-		card, err := dataStore.UpdateCardText(ctx, actor.WorkspaceID, cardID, title, description)
+		params.BuiltInAgentEnabled = input.BuiltInAgentEnabled
+
+		card, err := dataStore.UpdateCard(ctx, actor.WorkspaceID, cardID, params)
 		if err != nil {
 			return nil, CardOutput{}, stableToolError(err)
 		}
@@ -499,7 +503,8 @@ func cardView(card db.Card, projectName, health string) CardView {
 	view := CardView{
 		ID: card.ID.String(), ProjectID: card.ProjectID.String(), ProjectName: projectName,
 		Kind: card.Kind, Title: card.Title, Description: card.Description,
-		RequiredConfirmations: card.RequiredConfirmations, Health: health,
+		RequiredConfirmations: card.RequiredConfirmations, BuiltInAgentEnabled: card.BuiltinAgentEnabled,
+		Health: health,
 	}
 	if card.DiscussionState.Valid {
 		view.DiscussionState = card.DiscussionState.String
@@ -520,7 +525,8 @@ func cardSummaryView(card db.ListWorkspaceCardSummariesRow) CardView {
 	view := CardView{
 		ID: card.ID.String(), ProjectID: card.ProjectID.String(), ProjectName: card.ProjectName,
 		Kind: card.Kind, Title: card.Title, Description: card.Description,
-		RequiredConfirmations: card.RequiredConfirmations, Health: card.Health,
+		RequiredConfirmations: card.RequiredConfirmations, BuiltInAgentEnabled: card.BuiltinAgentEnabled,
+		Health:           card.Health,
 		PendingTurnCount: card.PendingTurnCount,
 	}
 	if card.DiscussionState.Valid {

@@ -48,6 +48,10 @@ const { ModelSelection } = await server.ssrLoadModule(
   "/src/features/models/model-selection.ts",
 );
 const { api: apiClient } = await server.ssrLoadModule("/src/shared/api/client.ts");
+const { canSendWithAgentStatus } = await server.ssrLoadModule(
+  "/src/features/models/useAgentStatus.ts",
+);
+const { keys: queryKeys } = await server.ssrLoadModule("/src/app/query.ts");
 const { default: SettingsPage } = await server.ssrLoadModule(
   "/src/features/settings/SettingsPage.tsx",
 );
@@ -2543,4 +2547,153 @@ test("气泡轻引用按正文复杂度自动切换行内混排与顶部单行�
   assert.ok(composerHtml.includes('data-testid="chat-reply-bar"'));
   assert.ok(composerHtml.includes("请确认暗色模式下的对比度与浮层边界夹紧"));
   assert.equal(composerHtml.includes("border-l-3"), false);
+});
+
+test("卡片级内置 Cycle Agent 开关：单卡关闭允许无模型排队发送，全局关闭时单卡开关禁用且保留单卡偏好", () => {
+  // 1. 纯逻辑：单卡关闭或全局关闭时，即使未配置模型路由（model_configured=false）也允许发送消息排队。
+  assert.equal(
+    canSendWithAgentStatus(
+      {
+        model_configured: false,
+        builtin_agent_enabled: true,
+        builtin_agent_runtime_enabled: true,
+      },
+      true,
+    ),
+    false,
+  );
+  assert.equal(
+    canSendWithAgentStatus(
+      {
+        model_configured: false,
+        builtin_agent_enabled: true,
+        builtin_agent_runtime_enabled: true,
+      },
+      false,
+    ),
+    true,
+  );
+  assert.equal(
+    canSendWithAgentStatus(
+      {
+        model_configured: false,
+        builtin_agent_enabled: false,
+        builtin_agent_runtime_enabled: true,
+      },
+      true,
+    ),
+    true,
+  );
+
+  const prevStatus = queryClient.getQueryData(queryKeys.agentStatus);
+  try {
+    // 2. 工作区开启但未配置模型路由 + 单卡关闭：展示非阻塞单卡队列提示，发送按钮不被锁定。
+    queryClient.setQueryData(queryKeys.agentStatus, {
+      model_configured: false,
+      builtin_agent_enabled: true,
+      builtin_agent_runtime_enabled: true,
+    });
+    const offComposerHtml = renderToStaticMarkup(
+      createElement(ConversationComposer, {
+        cardID: "card-off",
+        projectID: "proj-1",
+        cardBuiltInAgentEnabled: false,
+        comment: "等待外部认领的指令",
+        setComment() {},
+        blocked: false,
+        hasCurrent: false,
+        sendPending: false,
+        streamConnected: true,
+        cancelPending: false,
+        onSubmit() {},
+        onCancel() {},
+      }),
+    );
+    assert.ok(
+      offComposerHtml.includes('data-testid="card-builtin-agent-disabled-notice"'),
+    );
+    assert.ok(
+      offComposerHtml.includes(
+        "本卡片已关闭内置 Cycle Agent，新消息将保留在待处理队列，等待外部 MCP 客户端认领。",
+      ),
+    );
+    const submitButtonMatch = offComposerHtml.match(/<button[^>]*type="submit"[^>]*>/);
+    assert.ok(submitButtonMatch, "expected submit button");
+    assert.doesNotMatch(submitButtonMatch[0], /\sdisabled(?:=""|\s|>)/);
+
+    // 3. 详情卡片：单卡开启态 vs 单卡关闭态 vs 全局关闭时单卡置灰但保留偏好值（aria-checked="true"）。
+    const baseCard = {
+      id: "todo-card-switch",
+      project_id: "proj-1",
+      kind: "todo",
+      title: "验证单卡开关",
+      description: "",
+      todo_state: "todo",
+      builtin_agent_enabled: true,
+      created_at: "2026-12-02T10:00:00Z",
+      updated_at: "2026-12-02T10:00:00Z",
+    };
+
+    const enabledDetailHtml = renderToStaticMarkup(
+      createElement(CardHeaderInfoCard, {
+        card: baseCard,
+        projectCards: [baseCard],
+      }),
+    );
+    assert.ok(
+      enabledDetailHtml.includes('data-testid="card-detail-builtin-agent-switch"'),
+    );
+    assert.ok(enabledDetailHtml.includes('aria-checked="true"'));
+    assert.ok(enabledDetailHtml.includes("自动认领本卡待处理任务"));
+
+    const disabledCardHtml = renderToStaticMarkup(
+      createElement(CardHeaderInfoCard, {
+        card: { ...baseCard, builtin_agent_enabled: false },
+        projectCards: [{ ...baseCard, builtin_agent_enabled: false }],
+      }),
+    );
+    assert.ok(disabledCardHtml.includes('aria-checked="false"'));
+    assert.ok(disabledCardHtml.includes("已关闭，待处理队列留给外部 MCP 客户端"));
+
+    queryClient.setQueryData(queryKeys.agentStatus, {
+      model_configured: true,
+      builtin_agent_enabled: false,
+      builtin_agent_runtime_enabled: true,
+    });
+    const globalDisabledHtml = renderToStaticMarkup(
+      createElement(CardHeaderInfoCard, {
+        card: baseCard, // 单卡自身仍为 true，不得被全局关闭覆盖
+        projectCards: [baseCard],
+      }),
+    );
+    assert.ok(
+      globalDisabledHtml.includes("工作区或服务端已关闭内置 Cycle Agent"),
+    );
+    const switchMatch = globalDisabledHtml.match(
+      /<button[^>]*data-testid="card-detail-builtin-agent-switch"[^>]*>/,
+    );
+    assert.ok(switchMatch, "expected card-detail-builtin-agent-switch button");
+    assert.ok(switchMatch[0].includes('aria-checked="true"'));
+    assert.match(switchMatch[0], /\sdisabled(?:=""|\s|>)/);
+
+    // 4. WorkSidebar：单卡关闭时展示轻量外部认领标识。
+    const sidebarHtml = renderToStaticMarkup(
+      createElement(WorkSidebar, {
+        cards: [
+          {
+            ...baseCard,
+            id: "todo-ext",
+            title: "外部执行卡",
+            todo_state: "working",
+            builtin_agent_enabled: false,
+          },
+        ],
+        activeCardID: "todo-ext",
+        onSelect() {},
+      }),
+    );
+    assert.ok(sidebarHtml.includes('data-testid="sidebar-external-badge"'));
+  } finally {
+    queryClient.setQueryData(queryKeys.agentStatus, prevStatus);
+  }
 });

@@ -85,8 +85,64 @@ func TestFinalBaselineUsesOnlyTurnAttemptExecutionSchema(t *testing.T) {
 	`).Scan(&migrationVersion); err != nil {
 		t.Fatal(err)
 	}
-	if migrationVersion != 56 {
-		t.Fatalf("migration version=%d want 56", migrationVersion)
+	if migrationVersion != 57 {
+		t.Fatalf("migration version=%d want 57", migrationVersion)
+	}
+}
+
+func TestMigration000057CardBuiltInAgentEnabledUpDownUp(t *testing.T) {
+	s := requirePostgresIntegration(t)
+	ctx := context.Background()
+
+	schema := "mig57_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	quotedSchema := pgx.Identifier{schema}.Sanitize()
+	if _, err := s.pool.Exec(ctx, "CREATE SCHEMA "+quotedSchema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = s.pool.Exec(context.Background(), "DROP SCHEMA "+quotedSchema+" CASCADE")
+	})
+
+	sqlDB := openPostgresMigrationDB(t, schema)
+
+	_, filename, _, _ := runtime.Caller(0)
+	migrations := filepath.Join(filepath.Dir(filename), "..", "..", "db", "migrations", "postgres")
+	if err := goose.SetDialect("postgres"); err != nil {
+		t.Fatal(err)
+	}
+	if err := goose.Up(sqlDB, migrations); err != nil {
+		t.Fatalf("initial goose up: %v", err)
+	}
+	if err := goose.DownTo(sqlDB, migrations, 56); err != nil {
+		t.Fatalf("goose down-to 56: %v", err)
+	}
+	var colCount int
+	if err := sqlDB.QueryRowContext(ctx, `
+		SELECT count(*)
+		FROM information_schema.columns
+		WHERE table_schema = $1
+		  AND table_name = 'cards'
+		  AND column_name = 'builtin_agent_enabled'
+	`, schema).Scan(&colCount); err != nil {
+		t.Fatal(err)
+	}
+	if colCount != 0 {
+		t.Fatalf("cards.builtin_agent_enabled column still exists after down-to 56: count=%d", colCount)
+	}
+	if err := goose.Up(sqlDB, migrations); err != nil {
+		t.Fatalf("goose re-up to 57: %v", err)
+	}
+	if err := sqlDB.QueryRowContext(ctx, `
+		SELECT count(*)
+		FROM information_schema.columns
+		WHERE table_schema = $1
+		  AND table_name = 'cards'
+		  AND column_name = 'builtin_agent_enabled'
+	`, schema).Scan(&colCount); err != nil {
+		t.Fatal(err)
+	}
+	if colCount != 1 {
+		t.Fatalf("cards.builtin_agent_enabled column missing after re-up to 57: count=%d", colCount)
 	}
 }
 

@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
   BellOff,
+  BotOff,
   BriefcaseBusiness,
   CalendarClock,
   Cpu,
@@ -309,6 +310,7 @@ export function ContextSidebarItem({
   active,
   pinned = false,
   muted = false,
+  externalOnly = false,
   icon,
   title,
   subtitle,
@@ -324,6 +326,7 @@ export function ContextSidebarItem({
   active: boolean;
   pinned?: boolean;
   muted?: boolean;
+  externalOnly?: boolean;
   icon?: ReactNode;
   title: ReactNode;
   subtitle?: ReactNode;
@@ -390,6 +393,17 @@ export function ContextSidebarItem({
                 {muted ? (
                   <span title={t("通知已静音")} aria-label={t("通知已静音")}>
                     <BellOff className="size-3 shrink-0 text-muted-foreground/75" />
+                  </span>
+                ) : null}
+                {externalOnly ? (
+                  <span
+                    data-testid="sidebar-external-badge"
+                    title={t("已关闭内置 Cycle Agent，仅外部认领")}
+                    aria-label={t("仅外部认领")}
+                    className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-500/12 px-1 py-0.2 text-[10px] font-medium leading-4 text-amber-700 dark:text-amber-300"
+                  >
+                    <BotOff className="size-2.5 shrink-0" />
+                    <span>{t("外部")}</span>
                   </span>
                 ) : null}
               </div>

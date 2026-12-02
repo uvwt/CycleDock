@@ -12,7 +12,7 @@ import {
 import { useSwipeGesture, useSwipeUpGesture } from "../../shared/lib/useSwipeGesture";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
-import { BellOff, Check, Info, PanelLeft, Radar, ShieldCheck } from "lucide-react";
+import { BellOff, Bot, BotOff, Check, Info, PanelLeft, Radar, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { api } from "../../shared/api/client";
@@ -33,6 +33,8 @@ import {
   applyOptimisticSentTurn,
   patchCachedCard,
 } from "../../shared/lib/card-cache";
+import { useCardBuiltInAgentToggle } from "../../shared/lib/useCardBuiltInAgentToggle";
+import { useAgentStatus } from "../models/useAgentStatus";
 import { activeCardAutoReadSuppression } from "../../shared/lib/card-read-state";
 import {
   ConversationView,
@@ -294,6 +296,11 @@ function CardPageContent({
   const card = detail.data?.card;
   const actualProjectID = card?.project_id || projectID;
   const stream = useCardStream(cardID, actualProjectID);
+  const agentStatus = useAgentStatus();
+  const toggleBuiltInAgent = useCardBuiltInAgentToggle(card);
+  const globalBuiltInDisabled =
+    agentStatus.data?.builtin_agent_enabled === false;
+  const cardBuiltInEnabled = card?.builtin_agent_enabled !== false;
 
   useEffect(() => {
     if (card?.project_id && card.project_id !== activeProjectID) {
@@ -956,6 +963,12 @@ function CardPageContent({
                   className="size-3 shrink-0 text-muted-foreground/75"
                 />
               )}
+              {card.builtin_agent_enabled === false && (
+                <BotOff
+                  aria-label={t("仅外部认领")}
+                  className="size-3 shrink-0 text-amber-600 dark:text-amber-400"
+                />
+              )}
               {liveTaskTotal > 0 && (
                 <span className="shrink-0 tabular-nums text-[11px] opacity-80">
                   {liveTaskCompleted}/{liveTaskTotal}
@@ -999,6 +1012,67 @@ function CardPageContent({
           {/* 平板/桌面端：操作按钮悬浮在右上角 */}
           <div className="hidden md:flex absolute top-3 right-3 z-20 max-w-[calc(100vw-1.5rem)] flex-col items-end gap-2 sm:right-4">
             <div className="flex items-center gap-1.5">
+              {/* 卡片级内置 Cycle Agent 快捷开关：全局关闭时置灰禁用并展示原因，不覆盖单卡偏好 */}
+              <div
+                data-testid="card-header-builtin-agent-control"
+                title={
+                  globalBuiltInDisabled
+                    ? t("工作区或服务端已关闭内置 Cycle Agent")
+                    : cardBuiltInEnabled
+                      ? t("本卡片已开启内置 Cycle Agent，点击可关闭以留给外部 MCP 客户端")
+                      : t("本卡片已关闭内置 Cycle Agent，新消息将留给外部 MCP 客户端认领")
+                }
+                className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2 text-xs shadow-xs transition ${
+                  globalBuiltInDisabled
+                    ? "border-line bg-muted/70 text-muted-foreground"
+                    : !cardBuiltInEnabled
+                      ? "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-200"
+                      : "border-line bg-surface text-muted-foreground"
+                }`}
+              >
+                {globalBuiltInDisabled ? (
+                  <BotOff className="size-3.5 shrink-0 text-muted-foreground" />
+                ) : cardBuiltInEnabled ? (
+                  <Bot className="size-3.5 shrink-0 text-primary" />
+                ) : (
+                  <BotOff className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                )}
+                <span className="hidden xl:inline font-medium">
+                  {t("内置 Agent")}
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  data-testid="card-header-builtin-agent-switch"
+                  aria-checked={cardBuiltInEnabled}
+                  aria-label={t("内置 Cycle Agent")}
+                  disabled={globalBuiltInDisabled || toggleBuiltInAgent.isPending}
+                  onClick={() =>
+                    toggleBuiltInAgent.mutate({
+                      id: card.id,
+                      enabled: !cardBuiltInEnabled,
+                      projectID: card.project_id,
+                    })
+                  }
+                  className={`relative inline-flex h-4.5 w-8 shrink-0 items-center rounded-full border transition-colors focus:outline-none focus:ring-2 focus:ring-ring ${
+                    globalBuiltInDisabled
+                      ? "cursor-not-allowed opacity-50"
+                      : "cursor-pointer disabled:opacity-50"
+                  } ${
+                    cardBuiltInEnabled
+                      ? globalBuiltInDisabled
+                        ? "border-line bg-muted-foreground/40"
+                        : "border-primary/80 bg-primary"
+                      : "border-line bg-muted"
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block size-3 rounded-full bg-white shadow-xs transition-transform ${
+                      cardBuiltInEnabled ? "translate-x-4" : "translate-x-0.5"
+                    }`}
+                  />
+                </button>
+              </div>
               <button
                 type="button"
                 aria-expanded={infoOpen}
@@ -1142,6 +1216,16 @@ function CardPageContent({
                 />
               )}
             </button>
+            {card.builtin_agent_enabled === false && (
+              <span
+                data-testid="card-header-external-badge"
+                title={t("已关闭内置 Cycle Agent，新消息留给外部 MCP 客户端认领")}
+                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 text-[11px] font-medium text-amber-700 shadow-2xs dark:text-amber-300"
+              >
+                <BotOff className="size-3 shrink-0" />
+                <span>{t("仅外部认领")}</span>
+              </span>
+            )}
             {isOngoing && (
               <OngoingHealthBadge
                 health={detail.data.health ?? card.health}
@@ -1358,6 +1442,7 @@ function CardPageContent({
                     cardID={cardID}
                     projectID={actualProjectID}
                     selectedRouteId={card?.preferred_model_route_id}
+                    cardBuiltInAgentEnabled={card?.builtin_agent_enabled}
                     comment={comment}
                     setComment={setComment}
                     images={composerImages.items}

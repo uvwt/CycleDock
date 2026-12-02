@@ -323,6 +323,10 @@ func (r attemptToolRuntime) internalHandler(
 			if err != nil {
 				return nil, err
 			}
+			builtInEnabled, err := optionalBoolArg(args, "builtin_agent_enabled")
+			if err != nil {
+				return nil, err
+			}
 			result, err := r.store.GenerateWorkFromDiscussion(ctx, store.GenerateWorkParams{
 				WorkspaceID:           r.context.WorkspaceID,
 				DiscussionID:          r.context.CardID,
@@ -332,6 +336,7 @@ func (r attemptToolRuntime) internalHandler(
 				Description:           stringArg(args, "description"),
 				RequiredConfirmations: required,
 				AutoStart:             autoStart,
+				BuiltInAgentEnabled:   builtInEnabled,
 				IdempotencyKey:        stringArg(args, "idempotency_key"),
 			})
 			if err != nil {
@@ -342,11 +347,12 @@ func (r attemptToolRuntime) internalHandler(
 				started = *autoStart
 			}
 			return map[string]any{
-				"ok":         true,
-				"card_id":    result.Card.ID.String(),
-				"kind":       result.Card.Kind,
-				"auto_start": started,
-				"reused":     result.Reused,
+				"ok":                    true,
+				"card_id":               result.Card.ID.String(),
+				"kind":                  result.Card.Kind,
+				"auto_start":            started,
+				"builtin_agent_enabled": result.Card.BuiltinAgentEnabled,
+				"reused":                result.Reused,
 			}, nil
 		}, nil
 

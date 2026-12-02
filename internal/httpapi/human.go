@@ -53,6 +53,7 @@ func (api *API) mountHumanRoutes(r chi.Router) {
 	r.Patch("/cards/{cardID}", api.updateCard)
 	r.Post("/cards/{cardID}/pin", api.togglePinCard)
 	r.Post("/cards/{cardID}/notifications", api.toggleCardNotifications)
+	r.Put("/cards/{cardID}/builtin-agent", api.setCardBuiltInAgentEnabled)
 	r.Post("/cards/{cardID}/move", api.moveCard)
 	r.Post("/cards/{cardID}/start", api.startCard)
 	r.Post("/cards/{cardID}/discussion-state", api.setDiscussionState)
@@ -178,6 +179,7 @@ type cardResponse struct {
 	PreferredModelRouteID   *string    `json:"preferred_model_route_id,omitempty"`
 	PinnedAt                *time.Time `json:"pinned_at,omitempty"`
 	NotificationsMuted      bool       `json:"notifications_muted"`
+	BuiltinAgentEnabled     bool       `json:"builtin_agent_enabled"`
 	CreatedAt               time.Time  `json:"created_at"`
 	UpdatedAt               time.Time  `json:"updated_at"`
 
@@ -722,9 +724,11 @@ func (api *API) createDiscussion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var preferredRouteID uuid.NullUUID
+	builtInAgentEnabled := true
 	if r.Body != nil && r.ContentLength > 0 {
 		var request struct {
 			PreferredModelRouteID *string `json:"preferred_model_route_id,omitempty"`
+			BuiltInAgentEnabled   *bool   `json:"builtin_agent_enabled,omitempty"`
 		}
 		if !decodeJSON(w, r, &request) {
 			return
@@ -737,14 +741,17 @@ func (api *API) createDiscussion(w http.ResponseWriter, r *http.Request) {
 			}
 			preferredRouteID = uuid.NullUUID{UUID: id, Valid: true}
 		}
+		if request.BuiltInAgentEnabled != nil {
+			builtInAgentEnabled = *request.BuiltInAgentEnabled
+		}
 	}
 	identity := identityFromRequest(r)
 	if _, err := api.store.GetProject(r.Context(), identity.WorkspaceID, projectID); err != nil {
 		api.handleError(w, err)
 		return
 	}
-	card, err := api.store.CreateDiscussion(
-		r.Context(), identity.WorkspaceID, projectID, identity.SourceID, preferredRouteID,
+	card, err := api.store.CreateDiscussionWithOptions(
+		r.Context(), identity.WorkspaceID, projectID, identity.SourceID, preferredRouteID, builtInAgentEnabled,
 	)
 	if err != nil {
 		api.handleError(w, err)
@@ -797,10 +804,11 @@ func (api *API) createTodo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
-		Title         string   `json:"title"`
-		Description   string   `json:"description"`
-		AttachmentIDs []string `json:"attachment_ids,omitempty"`
-		AutoStart     bool     `json:"auto_start"`
+		Title               string   `json:"title"`
+		Description         string   `json:"description"`
+		AttachmentIDs       []string `json:"attachment_ids,omitempty"`
+		AutoStart           bool     `json:"auto_start"`
+		BuiltInAgentEnabled *bool    `json:"builtin_agent_enabled,omitempty"`
 	}
 	if !decodeJSON(w, r, &request) {
 		return
@@ -820,18 +828,17 @@ func (api *API) createTodo(w http.ResponseWriter, r *http.Request) {
 		api.handleError(w, err)
 		return
 	}
-	card, cardAttachments, err := api.store.CreateTodoCardWithAttachmentsAndOptions(
-		r.Context(),
-		identity.WorkspaceID,
-		projectID,
-		identity.SourceID,
-		request.Title,
-		strings.TrimSpace(request.Description),
-		uuid.NullUUID{},
-		1,
-		attachmentIDs,
-		request.AutoStart,
-	)
+	card, cardAttachments, err := api.store.CreateTodoCardWithDetails(r.Context(), store.CreateTodoCardOptions{
+		WorkspaceID:           identity.WorkspaceID,
+		ProjectID:             projectID,
+		SourceID:              identity.SourceID,
+		Title:                 request.Title,
+		Description:           strings.TrimSpace(request.Description),
+		RequiredConfirmations: 1,
+		AttachmentIDs:         attachmentIDs,
+		AutoStart:             request.AutoStart,
+		BuiltInAgentEnabled:   request.BuiltInAgentEnabled,
+	})
 	if err != nil {
 		api.handleError(w, err)
 		return
@@ -1157,25 +1164,69 @@ func (api *API) updateCard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
-		Title       string `json:"title"`
-		Description string `json:"description"`
+		Title               *string `json:"title,omitempty"`
+		Description         *string `json:"description,omitempty"`
+		BuiltInAgentEnabled *bool   `json:"builtin_agent_enabled,omitempty"`
 	}
 	if !decodeJSON(w, r, &request) {
 		return
 	}
-	request.Title = strings.TrimSpace(request.Title)
-	if request.Title == "" {
-		writeError(w, http.StatusBadRequest, "invalid_title", "card title is required")
+	if request.Title == nil && request.Description == nil && request.BuiltInAgentEnabled == nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "at least one field must be provided")
+		return
+	}
+	var params store.UpdateCardParams
+	if request.Title != nil {
+		title := strings.TrimSpace(*request.Title)
+		if title == "" {
+			writeError(w, http.StatusBadRequest, "invalid_title", "card title is required")
+			return
+		}
+		params.Title = &title
+	}
+	if request.Description != nil {
+		desc := strings.TrimSpace(*request.Description)
+		params.Description = &desc
+	}
+	params.BuiltInAgentEnabled = request.BuiltInAgentEnabled
+
+	identity := identityFromRequest(r)
+	card, err := api.store.UpdateCard(r.Context(), identity.WorkspaceID, cardID, params)
+	if err != nil {
+		api.handleError(w, err)
+		return
+	}
+	if api.live != nil {
+		api.live.Publish(card.ID, realtime.Event{Type: "card.updated"})
+	}
+	writeJSON(w, http.StatusOK, cardToResponse(card))
+}
+
+func (api *API) setCardBuiltInAgentEnabled(w http.ResponseWriter, r *http.Request) {
+	cardID, ok := parseUUIDParam(w, r, "cardID")
+	if !ok {
+		return
+	}
+	var request struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+	if request.Enabled == nil {
+		writeError(w, http.StatusBadRequest, "invalid_builtin_agent_enabled", "enabled is required.")
 		return
 	}
 	identity := identityFromRequest(r)
-	card, err := api.store.UpdateCardText(
-		r.Context(), identity.WorkspaceID, cardID,
-		request.Title, strings.TrimSpace(request.Description),
+	card, err := api.store.SetCardBuiltInAgentEnabled(
+		r.Context(), identity.WorkspaceID, cardID, *request.Enabled,
 	)
 	if err != nil {
 		api.handleError(w, err)
 		return
+	}
+	if api.live != nil {
+		api.live.Publish(card.ID, realtime.Event{Type: "card.updated"})
 	}
 	writeJSON(w, http.StatusOK, cardToResponse(card))
 }
@@ -1979,8 +2030,9 @@ func cardToResponse(card db.Card) cardResponse {
 	response := cardResponse{
 		ID: card.ID.String(), ProjectID: card.ProjectID.String(), Kind: card.Kind,
 		Title: card.Title, Description: card.Description,
-		NotificationsMuted: card.NotificationsMuted,
-		CreatedAt:          card.CreatedAt.Time, UpdatedAt: card.UpdatedAt.Time,
+		NotificationsMuted:  card.NotificationsMuted,
+		BuiltinAgentEnabled: card.BuiltinAgentEnabled,
+		CreatedAt:           card.CreatedAt.Time, UpdatedAt: card.UpdatedAt.Time,
 	}
 	if card.DiscussionState.Valid {
 		response.DiscussionState = card.DiscussionState.String
@@ -2015,8 +2067,9 @@ func cardSummaryToResponse(card db.ListProjectCardSummariesRow) cardResponse {
 	response := cardResponse{
 		ID: card.ID.String(), ProjectID: card.ProjectID.String(), Kind: card.Kind,
 		Title: card.Title, Description: card.Description,
-		NotificationsMuted: card.NotificationsMuted,
-		Health:             card.Health, CreatedAt: card.CreatedAt.Time, UpdatedAt: card.UpdatedAt.Time,
+		NotificationsMuted:  card.NotificationsMuted,
+		BuiltinAgentEnabled: card.BuiltinAgentEnabled,
+		Health:              card.Health, CreatedAt: card.CreatedAt.Time, UpdatedAt: card.UpdatedAt.Time,
 		LatestMessageSequence:    &latestMessageSequence,
 		LastReadMessageSequence:  &lastReadMessageSequence,
 		MarkedUnread:             &markedUnread,
@@ -2063,8 +2116,9 @@ func activeCardSummaryToResponse(card db.ListProjectActiveCardSummariesRow) card
 	response := cardResponse{
 		ID: card.ID.String(), ProjectID: card.ProjectID.String(), Kind: card.Kind,
 		Title: card.Title, Description: card.Description,
-		NotificationsMuted: card.NotificationsMuted,
-		Health:             card.Health, CreatedAt: card.CreatedAt.Time, UpdatedAt: card.UpdatedAt.Time,
+		NotificationsMuted:  card.NotificationsMuted,
+		BuiltinAgentEnabled: card.BuiltinAgentEnabled,
+		Health:              card.Health, CreatedAt: card.CreatedAt.Time, UpdatedAt: card.UpdatedAt.Time,
 		LatestMessageSequence:    &latestMessageSequence,
 		LastReadMessageSequence:  &lastReadMessageSequence,
 		MarkedUnread:             &markedUnread,
@@ -2111,8 +2165,9 @@ func doneCardSummaryToResponse(card db.ListProjectDoneCardsPagedRow) cardRespons
 	response := cardResponse{
 		ID: card.ID.String(), ProjectID: card.ProjectID.String(), Kind: card.Kind,
 		Title: card.Title, Description: card.Description,
-		NotificationsMuted: card.NotificationsMuted,
-		Health:             card.Health, CreatedAt: card.CreatedAt.Time, UpdatedAt: card.UpdatedAt.Time,
+		NotificationsMuted:  card.NotificationsMuted,
+		BuiltinAgentEnabled: card.BuiltinAgentEnabled,
+		Health:              card.Health, CreatedAt: card.CreatedAt.Time, UpdatedAt: card.UpdatedAt.Time,
 		LatestMessageSequence:    &latestMessageSequence,
 		LastReadMessageSequence:  &lastReadMessageSequence,
 		MarkedUnread:             &markedUnread,

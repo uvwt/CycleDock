@@ -16,6 +16,7 @@ import {
 } from "@dnd-kit/core";
 import {
   BellOff,
+  BotOff,
   Check,
   CheckCircle2,
   ImagePlus,
@@ -396,6 +397,16 @@ function TaskCard({
               )}
               {card.notifications_muted && (
                 <BellOff className="size-3 shrink-0 text-muted-foreground/75" />
+              )}
+              {card.builtin_agent_enabled === false && (
+                <span
+                  data-testid="board-card-external-badge"
+                  title={t("已关闭内置 Cycle Agent，仅外部认领")}
+                  className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-amber-500/12 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                >
+                  <BotOff className="size-2.5 shrink-0" />
+                  <span>{t("外部认领")}</span>
+                </span>
               )}
               {attachmentCount > 0 && (
                 <span

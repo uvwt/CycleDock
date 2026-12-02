@@ -75,6 +75,7 @@ export type Card = {
   attachments?: AttachmentMeta[];
   pinned_at?: string;
   notifications_muted?: boolean;
+  builtin_agent_enabled?: boolean;
   preferred_model_route_id?: string | null;
   /** 若该讨论卡由某个远程通道自动创建并托管，返回关联通道信息；标题与描述只读。 */
   managed_by_remote_channel_id?: string;

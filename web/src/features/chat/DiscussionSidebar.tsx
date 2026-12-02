@@ -250,6 +250,7 @@ export function DiscussionSidebar({
         active={isActive}
         pinned={isPinned}
         muted={isMuted}
+        externalOnly={card.builtin_agent_enabled === false}
         onClick={() => handleSelect(card)}
         onLongPress={() => setSheetTargetID(card.id)}
         swipeActions={swipeActions.length ? swipeActions : undefined}

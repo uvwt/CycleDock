@@ -2456,6 +2456,84 @@ class CycleDockSmoke(unittest.TestCase):
         finally:
             mobile_ctx.close()
 
+    def test_card_builtin_agent_switch_flow(self):
+        # 创建独立待办卡验证单卡开关，避免污染共享的 todo-1 夹具状态。
+        created = self.page.request.post(
+            BASE + "/api/v1/projects/demo-project/todos",
+            data={
+                "title": "单卡内置开关验证卡",
+                "description": "用于端到端验证卡片级内置 Cycle Agent 开关",
+                "auto_start": False,
+            },
+        )
+        self.assertTrue(created.ok, f"create todo failed: {created.status}")
+        card_id = created.json()["id"]
+        try:
+            # 1. 打开待办卡片：顶部与详情抽屉默认开启内置 Cycle Agent 开关
+            self.page.goto(BASE + f"/cards/demo-project/{card_id}")
+            header_switch = self.page.get_by_test_id("card-header-builtin-agent-switch")
+            header_switch.wait_for()
+            expect(header_switch).to_have_attribute("aria-checked", "true")
+            expect(header_switch).to_be_enabled()
+
+            # 2. 关闭单卡开关：卡片头部与左侧列表出现外部认领标识，输入框出现非阻塞排队提示
+            with self.page.expect_response(f"**/api/v1/cards/{card_id}/builtin-agent"):
+                header_switch.click()
+            expect(header_switch).to_have_attribute("aria-checked", "false")
+            expect(self.page.get_by_test_id("card-header-external-badge")).to_be_visible()
+            expect(self.page.get_by_test_id("sidebar-external-badge").first).to_be_visible()
+            expect(self.page.get_by_test_id("card-builtin-agent-disabled-notice")).to_be_visible()
+
+            # 3. 即使未配置模型路由，单卡关闭时仍允许发送消息进入待处理队列
+            self.page.route(
+                "**/api/v1/agent/status",
+                lambda route: route.fulfill(
+                    json={
+                        "model_configured": False,
+                        "builtin_agent_enabled": True,
+                        "builtin_agent_runtime_enabled": True,
+                    }
+                ),
+            )
+            self.page.reload()
+            expect(self.page.get_by_test_id("card-builtin-agent-disabled-notice")).to_be_visible()
+            composer = self.page.get_by_placeholder("发送消息，继续推进任务…")
+            composer.fill("外部 MCP 客户端请认领这条消息")
+            send_btn = self.page.get_by_role("button", name="发送", exact=True)
+            expect(send_btn).to_be_enabled()
+            with self.page.expect_response(f"**/api/v1/cards/{card_id}/comments"):
+                send_btn.click()
+            self.page.get_by_text("外部 MCP 客户端请认领这条消息", exact=True).first.wait_for()
+            self.page.unroute("**/api/v1/agent/status")
+
+            # 4. 切回开启，然后模拟工作区全局关闭：单卡开关置灰禁用、给出明确提示，且保留单卡偏好（aria-checked="true"）
+            with self.page.expect_response(f"**/api/v1/cards/{card_id}/builtin-agent"):
+                self.page.get_by_test_id("card-header-builtin-agent-switch").click()
+            expect(self.page.get_by_test_id("card-header-builtin-agent-switch")).to_have_attribute("aria-checked", "true")
+
+            self.page.route(
+                "**/api/v1/agent/status",
+                lambda route: route.fulfill(
+                    json={
+                        "model_configured": True,
+                        "builtin_agent_enabled": False,
+                        "builtin_agent_runtime_enabled": True,
+                    }
+                ),
+            )
+            self.page.reload()
+            self.card_details_button().click()
+            detail_switch = self.page.get_by_test_id("card-detail-builtin-agent-switch")
+            detail_switch.wait_for()
+            expect(detail_switch).to_be_disabled()
+            expect(detail_switch).to_have_attribute("aria-checked", "true")
+            self.page.get_by_test_id("card-detail-builtin-agent-row").get_by_text(
+                "工作区或服务端已关闭内置 Cycle Agent"
+            ).wait_for()
+        finally:
+            self.page.unroute("**/api/v1/agent/status")
+            self.page.request.delete(BASE + f"/api/v1/cards/{card_id}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
