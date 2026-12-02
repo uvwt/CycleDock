@@ -462,7 +462,8 @@ const events = {
       content: "检查一下 RN 最近的错误日志。",
       actor_kind: "human",
       actor_name: "测试用户",
-      created_at: now(),
+      // 触发 attempt-running（8 分钟前开始）的人类提问，时间需早于认领开始时间以保证因果顺序。
+      created_at: hoursAgo(0.15),
     },
     {
       id: "event-4",
@@ -500,7 +501,8 @@ const events = {
       actor_kind: "cycle_agent",
       actor_name: "Cycle Agent",
       attempt_id: "attempt-completed",
-      created_at: now(),
+      // 归属上一轮 attempt-completed（hoursAgo(1) ~ hoursAgo(0.9)），与 finished_at 对齐避免压到当前轮之后。
+      created_at: hoursAgo(0.9),
     },
     {
       id: "event-tool-approval-1",
