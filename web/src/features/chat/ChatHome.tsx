@@ -27,6 +27,11 @@ import { ErrorView, Sheet, Skeleton } from "../../shared/ui/components";
 import { ContextSidebarSkeleton } from "../../shared/ui/ContextSidebar";
 import { CardStatusDot } from "../../shared/ui/CardStatusDot";
 import {
+  EXTERNAL_CLAIM_BADGE_CLASS,
+  formatClaimSummary,
+  getCardClaim,
+} from "../../shared/lib/card-claim";
+import {
   buildFocusSummary,
   getCardFocusReason,
   getFocusCardVisualStatus,
@@ -296,6 +301,7 @@ export default function ChatHome() {
                       {focusSummary.cards.slice(0, 6).map((card, index) => {
                         const visualStatus = getFocusCardVisualStatus(card);
                         const reason = getCardFocusReason(card);
+                        const claim = getCardClaim(card);
                         const kindLabel =
                           card.kind === "discussion"
                             ? t("讨论")
@@ -317,6 +323,7 @@ export default function ChatHome() {
                                 <CardStatusDot
                                   status={visualStatus}
                                   className="size-2.5"
+                                  claim={card}
                                 />
                               ) : card.kind === "discussion" ? (
                                 <MessageSquare className="size-3.5 shrink-0 text-indigo-500" />
@@ -382,7 +389,18 @@ export default function ChatHome() {
                                 </span>
                               )}
                               {reason === "answering" && (
-                                <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                                <span
+                                  title={
+                                    claim
+                                      ? formatClaimSummary(claim, t)
+                                      : undefined
+                                  }
+                                  className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                                    claim?.external
+                                      ? EXTERNAL_CLAIM_BADGE_CLASS
+                                      : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                                  }`}
+                                >
                                   {t("运行中")}
                                 </span>
                               )}

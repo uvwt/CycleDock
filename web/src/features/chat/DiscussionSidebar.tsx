@@ -258,6 +258,7 @@ export function DiscussionSidebar({
           <CardStatusDot
             status={getCardVisualStatus(card, isActive, activeAttemptStatus)}
             muted={isMuted}
+            claim={card}
           />
         }
         title={card.title || t("新讨论")}
