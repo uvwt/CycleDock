@@ -520,6 +520,122 @@ func (s *Store) AddAgentComment(
 	return event.ID, false, nil
 }
 
+// AgentCheckInParams 描述外部 Agent 不绑定运行中 Attempt、直接按卡片上报的巡检请求。
+// 典型场景：外部 AI 在卡片外完成故障复核或独立巡检后，直接把最新健康结论写回活跃的 Ongoing 卡片，
+// 避免仅因刷新健康状态而被迫创建 Turn 或触发内置 Cycle Agent 重复执行。
+type AgentCheckInParams struct {
+	WorkspaceID    uuid.UUID
+	CardID         uuid.UUID
+	SourceID       uuid.UUID
+	Status         domain.CheckinStatus
+	Content        string
+	IdempotencyKey string
+}
+
+// AddAgentCheckIn 在单事务内为活跃的 Ongoing 卡片写入一条独立的巡检事件（attempt_id 为空），
+// 严格校验多租户隔离、Agent 来源与幂等键一致性，并在新写入提交后唤醒工作区实时刷新与远程渠道推送。
+func (s *Store) AddAgentCheckIn(
+	ctx context.Context,
+	p AgentCheckInParams,
+) (uuid.UUID, bool, error) {
+	p.Content, _ = agentdata.NormalizeText(strings.TrimSpace(p.Content))
+	p.IdempotencyKey, _ = agentdata.NormalizeText(strings.TrimSpace(p.IdempotencyKey))
+	if p.Content == "" || p.IdempotencyKey == "" {
+		return uuid.Nil, false, fmt.Errorf("%w: content and idempotency key are required", domain.ErrConflict)
+	}
+	if p.Status != domain.CheckinHealthy && p.Status != domain.CheckinWarning && p.Status != domain.CheckinCritical {
+		return uuid.Nil, false, fmt.Errorf("%w: status must be healthy, warning, or critical", domain.ErrConflict)
+	}
+	requestHash := stableRequestHash(
+		"card_checkin",
+		p.WorkspaceID.String(),
+		p.CardID.String(),
+		p.SourceID.String(),
+		string(p.Status),
+		p.Content,
+	)
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return uuid.Nil, false, err
+	}
+	defer tx.Rollback(ctx)
+	// 与 AddAgentComment / SubmitAgentTurn 保持一致的加锁顺序：先按请求幂等键排队，再锁目标卡片。
+	if err := lockRequestKey(ctx, tx, p.WorkspaceID, p.SourceID, p.IdempotencyKey); err != nil {
+		return uuid.Nil, false, err
+	}
+	if err := lockCard(ctx, tx, p.WorkspaceID, p.CardID); err != nil {
+		return uuid.Nil, false, err
+	}
+	if err := ensureAgentSource(ctx, tx, p.WorkspaceID, p.SourceID); err != nil {
+		return uuid.Nil, false, err
+	}
+
+	q := db.New(tx)
+	existing, err := q.GetAgentEventRequest(ctx, db.GetAgentEventRequestParams{
+		WorkspaceID:    p.WorkspaceID,
+		ActorSourceID:  p.SourceID,
+		EventType:      string(domain.EventTypeCheckin),
+		IdempotencyKey: sqldb.Text{String: p.IdempotencyKey, Valid: true},
+	})
+	if err == nil {
+		// 独立巡检与绑定 Attempt 的巡检共享 events_source_type_idempotency_uq，
+		// 因此必须同时确认既有事件也无 attempt_id，防止跨语义误复用幂等键。
+		if existing.CardID != p.CardID ||
+			existing.AttemptID.Valid ||
+			!existing.RequestHash.Valid ||
+			existing.RequestHash.String != requestHash {
+			return uuid.Nil, false, domain.ErrIdempotencyMismatch
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return uuid.Nil, false, err
+		}
+		return existing.ID, true, nil
+	}
+	if !errors.Is(err, sqldb.ErrNoRows) {
+		return uuid.Nil, false, err
+	}
+
+	var kind, ongoingState string
+	if err := tx.QueryRow(ctx, `
+		SELECT kind, COALESCE(ongoing_state, '')
+		FROM cards
+		WHERE workspace_id = $1 AND id = $2
+	`, p.WorkspaceID, p.CardID).Scan(&kind, &ongoingState); err != nil {
+		if errors.Is(err, sqldb.ErrNoRows) {
+			return uuid.Nil, false, domain.ErrNotFound
+		}
+		return uuid.Nil, false, err
+	}
+	if kind != string(domain.CardKindOngoing) {
+		return uuid.Nil, false, fmt.Errorf("%w: check-in requires ongoing card", domain.ErrInvalidTransition)
+	}
+	if ongoingState != string(domain.OngoingStateActive) {
+		return uuid.Nil, false, fmt.Errorf("%w: ongoing card must be active to check in", domain.ErrInvalidTransition)
+	}
+
+	event, err := q.CreateAgentEvent(ctx, db.CreateAgentEventParams{
+		ID:             uuid.New(),
+		WorkspaceID:    p.WorkspaceID,
+		CardID:         p.CardID,
+		EventType:      string(domain.EventTypeCheckin),
+		ActorSourceID:  p.SourceID,
+		Content:        p.Content,
+		CheckinStatus:  sqldb.Text{String: string(p.Status), Valid: true},
+		IdempotencyKey: sqldb.Text{String: p.IdempotencyKey, Valid: true},
+		RequestHash:    sqldb.Text{String: requestHash, Valid: true},
+	})
+	if err != nil {
+		return uuid.Nil, false, mapConstraintError(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return uuid.Nil, false, err
+	}
+	// 仅唤醒工作区级实时快照与远程渠道推送，不创建 Turn，不唤醒内置调度器。
+	s.notifyWorkspaceChanged(p.WorkspaceID)
+	return event.ID, false, nil
+}
+
 type ConfirmResult struct {
 	EventID           uuid.UUID
 	ConfirmationCount int64

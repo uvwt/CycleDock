@@ -126,10 +126,11 @@ type AddFindingInput struct {
 }
 
 type CheckInInput struct {
-	AttemptID      string `json:"attempt_id"`
+	AttemptID      string `json:"attempt_id,omitempty" jsonschema:"Running Attempt UUID owned by this Source when reporting inside a claimed Attempt. Omit attempt_id and pass card_id to record a standalone external check-in directly on an active Ongoing Card."`
+	CardID         string `json:"card_id,omitempty" jsonschema:"Active Ongoing Card UUID for a standalone check-in without a running Attempt. If both attempt_id and card_id are provided, card_id must match the Attempt's Card."`
 	Status         string `json:"status" jsonschema:"healthy, warning, or critical"`
-	Content        string `json:"content"`
-	IdempotencyKey string `json:"idempotency_key"`
+	Content        string `json:"content" jsonschema:"Concise 1-2 sentence evidence-based highlight (key takeaways, core metrics, or anomalies)."`
+	IdempotencyKey string `json:"idempotency_key" jsonschema:"Stable unique key for safe retries"`
 }
 
 type FinishAttemptInput struct {
