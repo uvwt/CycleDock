@@ -152,7 +152,7 @@ test("认领摘要包含来源与本地认领时间，时间缺失时只展示�
   );
 });
 
-test("状态点：内置 Cycle 保持绿色，外部认领换紫色，悬停提示认领来源与时间", () => {
+test("状态点：内置 Cycle 保持绿色，外部认领换青色，悬停提示认领来源与时间", () => {
   const builtinHtml = renderApp(
     createElement(CardStatusDot, {
       status: "answering",
@@ -160,7 +160,7 @@ test("状态点：内置 Cycle 保持绿色，外部认领换紫色，悬停提�
     }),
   );
   assert.match(builtinHtml, /bg-emerald-500/);
-  assert.doesNotMatch(builtinHtml, /violet/);
+  assert.doesNotMatch(builtinHtml, /cyan/);
   assert.match(builtinHtml, new RegExp(`title="内置 Cycle · ${claimedTime}"`));
 
   const externalHtml = renderApp(
@@ -169,7 +169,7 @@ test("状态点：内置 Cycle 保持绿色，外部认领换紫色，悬停提�
       claim: externalClaimFields,
     }),
   );
-  assert.match(externalHtml, /bg-violet-500/);
+  assert.match(externalHtml, /bg-cyan-500/);
   assert.doesNotMatch(externalHtml, /emerald/);
   assert.match(
     externalHtml,
@@ -193,7 +193,7 @@ test("看板卡片只通过状态点颜色区分认领来源，不新增徽章�
     todoCard("todo-builtin", "内置执行任务", builtinClaimFields),
     todoCard("todo-idle", "未执行任务", { todo_state: "todo" }),
   ]);
-  assert.equal((html.match(/bg-violet-500/g) || []).length, 1);
+  assert.equal((html.match(/bg-cyan-500/g) || []).length, 1);
   assert.equal((html.match(/bg-emerald-500 shadow/g) || []).length, 1);
   assert.match(
     html,
@@ -213,7 +213,7 @@ test("卡片详情信息卡用元信息小字展示认领来源与时间，并�
     externalHtml,
     new RegExp(`外部认领 · Google Antigravity · ${claimedTime}`),
   );
-  assert.match(externalHtml, /text-violet-600/);
+  assert.match(externalHtml, /text-cyan-600/);
 
   const builtinCard = todoCard("todo-builtin", "内置执行任务", builtinClaimFields);
   const builtinHtml = renderApp(
@@ -284,7 +284,7 @@ test("时间线运行中气泡按认领来源展示真实执行方与认领时�
     }),
     [externalCard],
   );
-  assert.match(externalHtml, /text-violet-600[^>]*>Google Antigravity</);
+  assert.match(externalHtml, /text-cyan-600[^>]*>Google Antigravity</);
   assert.match(externalHtml, new RegExp(claimedTime));
 
   const builtinCard = todoCard("todo-builtin", "内置执行任务", builtinClaimFields);
@@ -333,7 +333,7 @@ test("定时任务总览页的既有「正在执行」状态色与悬停提示�
     externalOngoing,
     builtinOngoing,
   ]);
-  assert.match(html, /bg-violet-500\/10 text-violet-700[^>]*>正在执行</);
+  assert.match(html, /bg-cyan-500\/10 text-cyan-700[^>]*>正在执行</);
   assert.match(html, /bg-emerald-500\/10 text-emerald-700[^>]*>正在执行</);
   assert.match(
     html,

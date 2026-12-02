@@ -9,6 +9,7 @@ import { RichText } from "./RichText";
 import { ChatBubbleMessage, MessageLoading } from "../../shared/ui/chat";
 import { Button, HintTooltip } from "../../shared/ui/components";
 import {
+  EXTERNAL_CLAIM_TEXT_CLASS,
   formatClaimTime,
   type CardClaim,
 } from "../../shared/lib/card-claim";
@@ -234,7 +235,7 @@ function AgentAttempt({
               <span
                 className={
                   isExternalClaim
-                    ? "font-semibold text-violet-600 dark:text-violet-400"
+                    ? `font-semibold ${EXTERNAL_CLAIM_TEXT_CLASS}`
                     : "font-semibold text-muted-foreground"
                 }
               >

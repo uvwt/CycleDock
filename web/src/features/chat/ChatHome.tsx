@@ -26,6 +26,7 @@ import { ErrorView, Sheet, Skeleton } from "../../shared/ui/components";
 import { ContextSidebarSkeleton } from "../../shared/ui/ContextSidebar";
 import { CardStatusDot } from "../../shared/ui/CardStatusDot";
 import {
+  EXTERNAL_CLAIM_BADGE_CLASS,
   formatClaimSummary,
   getCardClaim,
 } from "../../shared/lib/card-claim";
@@ -386,7 +387,7 @@ export default function ChatHome() {
                                   }
                                   className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
                                     claim?.external
-                                      ? "bg-violet-500/10 text-violet-700 dark:text-violet-300"
+                                      ? EXTERNAL_CLAIM_BADGE_CLASS
                                       : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
                                   }`}
                                 >

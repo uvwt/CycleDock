@@ -54,7 +54,24 @@ export function formatClaimSource(claim: CardClaim, t: Translate): string {
     : t("外部认领");
 }
 
-/** 状态点悬停提示与详情页副文本共用，例如「外部认领 · Claude Code · 2026-12-02 19:20」。 */
+/**
+ * 外部认领统一配色。
+ *
+ * 内置 Cycle 沿用 emerald（进行中的既有语义），外部认领单独用 cyan：
+ * sky 已被「未读 / queued / 进行中」占用，cyan 与 emerald 绿、sky 蓝、
+ * amber 待留意、orange 待确认、rose 异常都能拉开，亮暗色下都够对比度。
+ * 所有视图只从这里取色，避免以后再出现颜色漂移。
+ */
+export const EXTERNAL_CLAIM_PING_CLASS = "bg-cyan-400";
+/** 纯色实心点：详情页信息卡这类不带光晕的紧凑位置。 */
+export const EXTERNAL_CLAIM_SOLID_CLASS = "bg-cyan-500";
+export const EXTERNAL_CLAIM_DOT_CLASS =
+  "bg-cyan-500 shadow-[0_0_6px_rgba(6,182,212,0.5)]";
+export const EXTERNAL_CLAIM_TEXT_CLASS = "text-cyan-600 dark:text-cyan-400";
+export const EXTERNAL_CLAIM_BADGE_CLASS =
+  "bg-cyan-500/10 text-cyan-700 dark:text-cyan-300";
+
+/** 认领来源与时间沿用的元信息小字，例如「外部认领 · Claude Code · 2026-12-02 19:20」。 */
 export function formatClaimSummary(claim: CardClaim, t: Translate): string {
   const source = formatClaimSource(claim, t);
   const time = formatClaimTime(claim.startedAt);

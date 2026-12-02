@@ -8,7 +8,12 @@ import { api } from "../../shared/api/client";
 import { keys, queryClient } from "../../app/query";
 import type { Card, CardDetail } from "../../shared/api/types";
 import { patchCachedCard } from "../../shared/lib/card-cache";
-import { formatClaimSummary, getCardClaim } from "../../shared/lib/card-claim";
+import {
+  EXTERNAL_CLAIM_SOLID_CLASS,
+  EXTERNAL_CLAIM_TEXT_CLASS,
+  formatClaimSummary,
+  getCardClaim,
+} from "../../shared/lib/card-claim";
 import { useCardNotificationMute } from "../../shared/lib/useCardNotificationMute";
 import type { TaskProgress } from "../../shared/realtime/cardStreamState";
 import { Badge } from "../../shared/ui/badge";
@@ -293,14 +298,14 @@ export function CardHeaderInfoCard({
           <div
             className={`flex items-center gap-1.5 text-[11px] tabular-nums ${
               claim.external
-                ? "text-violet-600 dark:text-violet-400"
+                ? EXTERNAL_CLAIM_TEXT_CLASS
                 : "text-emerald-600 dark:text-emerald-400"
             }`}
           >
             <span
               aria-hidden="true"
               className={`size-1.5 shrink-0 rounded-full ${
-                claim.external ? "bg-violet-500" : "bg-emerald-500"
+                claim.external ? EXTERNAL_CLAIM_SOLID_CLASS : "bg-emerald-500"
               }`}
             />
             <span>{formatClaimSummary(claim, t)}</span>

@@ -27,6 +27,7 @@ import {
   getCardVisualStatus,
 } from "../../shared/ui/CardStatusDot";
 import {
+  EXTERNAL_CLAIM_BADGE_CLASS,
   formatClaimSummary,
   getCardClaim,
 } from "../../shared/lib/card-claim";
@@ -201,7 +202,7 @@ export default function PlanPage() {
                   title={claim ? formatClaimSummary(claim, t) : undefined}
                   className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${
                     claim?.external
-                      ? "bg-violet-500/10 text-violet-700 dark:text-violet-300"
+                      ? EXTERNAL_CLAIM_BADGE_CLASS
                       : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
                   }`}
                 >

@@ -1,6 +1,8 @@
 import { useTranslation } from "react-i18next";
 import { getCardVisualStatus, type CardVisualStatus } from "../lib/card-focus";
 import {
+  EXTERNAL_CLAIM_DOT_CLASS,
+  EXTERNAL_CLAIM_PING_CLASS,
   formatClaimSummary,
   getCardClaim,
   type CardClaimFields,
@@ -37,14 +39,14 @@ export function CardStatusDot({
         {animateAnswering ? (
           <span
             className={`absolute inline-flex size-2 animate-ping rounded-full opacity-75 ${
-              external ? "bg-violet-400" : "bg-emerald-400"
+              external ? EXTERNAL_CLAIM_PING_CLASS : "bg-emerald-400"
             }`}
           />
         ) : null}
         <span
           className={`relative inline-flex size-2 rounded-full ${
             external
-              ? "bg-violet-500 shadow-[0_0_6px_rgba(139,92,246,0.5)]"
+              ? EXTERNAL_CLAIM_DOT_CLASS
               : "bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.5)]"
           }`}
         />
