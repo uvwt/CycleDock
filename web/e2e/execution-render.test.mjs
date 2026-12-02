@@ -63,6 +63,7 @@ const {
 const { ToolApprovalCard } = await server.ssrLoadModule(
   "/src/features/timeline/ToolApprovalCard.tsx",
 );
+const { i18n } = await server.ssrLoadModule("/src/shared/preferences.ts");
 const queryClient = new QueryClient();
 queryClient.setQueryData(["agent-status"], { model_configured: true });
 function renderToStaticMarkup(element) {
@@ -2696,4 +2697,157 @@ test("卡片级内置 Cycle Agent 开关：单卡关闭允许无模型排队发�
   } finally {
     queryClient.setQueryData(queryKeys.agentStatus, prevStatus);
   }
+});
+
+test("跨卡片委派与非跨卡片外部评论在标签、链接和颜色样式上严格区分", async () => {
+  const delegated = {
+    id: "evt-delegate-1",
+    sequence: 1,
+    type: "comment",
+    actor_kind: "cycle_agent",
+    actor_name: "Cycle Agent",
+    source_card_id: "card-source-42",
+    source_card_title: "主控讨论：前端样式排查",
+    content: "请协助核查发布前样式清单。",
+    created_at: "2026-12-02T10:00:00Z",
+  };
+  const externalMcp = {
+    id: "evt-external-mcp-1",
+    sequence: 2,
+    type: "comment",
+    actor_kind: "oauth_client",
+    actor_name: "Google Antigravity",
+    content: "已接手本任务，先排查时间线渲染逻辑。",
+    created_at: "2026-12-02T10:01:00Z",
+  };
+  const directAgent = {
+    id: "evt-direct-agent-1",
+    sequence: 3,
+    type: "comment",
+    actor_kind: "cycle_agent",
+    actor_name: "Cycle Agent",
+    content: "补充说明：已完成本卡片上下文同步。",
+    created_at: "2026-12-02T10:02:00Z",
+  };
+
+  const renderEvents = (events) =>
+    renderToStaticMarkup(
+      createElement(ConversationView, {
+        events,
+        live: null,
+        cardKind: "todo",
+        pendingTurns: [],
+        currentAttempt: null,
+        attemptHistory: [],
+        onRetryAttempt() {},
+      }),
+    );
+
+  // 1. 跨卡片委派：保留 indigo 靛蓝色、来源卡片链接与「跨卡片委派」标签
+  const delegateHtml = renderEvents([delegated]);
+  assert.match(delegateHtml, /跨卡片委派/);
+  assert.match(delegateHtml, /主控讨论：前端样式排查/);
+  assert.match(delegateHtml, /href="\/cards\/card-source-42"/);
+  assert.match(delegateHtml, /border-indigo-200/);
+  assert.match(delegateHtml, /bg-indigo-50/);
+  assert.doesNotMatch(delegateHtml, /外部评论|border-teal-|bg-teal-/);
+
+  // 2. 外部 MCP 客户端直接评论：展示「外部评论」与 teal 青绿色，不误标为跨卡片委派
+  const externalHtml = renderEvents([externalMcp]);
+  assert.match(externalHtml, /Google Antigravity/);
+  assert.match(externalHtml, /外部评论/);
+  assert.match(externalHtml, /border-teal-200/);
+  assert.match(externalHtml, /bg-teal-50/);
+  assert.match(externalHtml, /dark:border-teal-700/);
+  assert.match(externalHtml, /dark:bg-teal-950/);
+  assert.doesNotMatch(externalHtml, /跨卡片委派|border-indigo-|bg-indigo-/);
+
+  // 3. 非跨卡片的普通 Agent comment（无 source_card_id）同样归入外部评论样式
+  const directAgentHtml = renderEvents([directAgent]);
+  assert.match(directAgentHtml, /外部评论/);
+  assert.match(directAgentHtml, /border-teal-200/);
+  assert.doesNotMatch(directAgentHtml, /跨卡片委派|border-indigo-/);
+
+  // 4. 英文 i18n 同步区分 Delegated 与 External comment
+  const prevLang = i18n.language;
+  await i18n.changeLanguage("en");
+  try {
+    const enHtml = renderEvents([delegated, externalMcp]);
+    assert.match(enHtml, /Delegated/);
+    assert.match(enHtml, /External comment/);
+    assert.match(enHtml, /View source session: 主控讨论：前端样式排查/);
+  } finally {
+    await i18n.changeLanguage(prevLang || "zh");
+  }
+});
+
+test("跨卡片委派、外部评论与常规回复不跨语义合并，保留各自来源标签", () => {
+  const events = [
+    {
+      id: "evt-grp-1",
+      sequence: 1,
+      type: "message",
+      actor_kind: "oauth_client",
+      actor_name: "Google Antigravity",
+      content: "上一轮回复内容",
+      created_at: "2026-12-02T10:00:00Z",
+    },
+    {
+      id: "evt-grp-2",
+      sequence: 2,
+      type: "comment",
+      actor_kind: "oauth_client",
+      actor_name: "Google Antigravity",
+      content: "外部客户端补充备注",
+      created_at: "2026-12-02T10:01:00Z",
+    },
+    {
+      id: "evt-grp-3",
+      sequence: 3,
+      type: "comment",
+      actor_kind: "cycle_agent",
+      actor_name: "Cycle Agent",
+      source_card_id: "card-src-a",
+      source_card_title: "源卡片 A",
+      content: "来自源卡片 A 的委派",
+      created_at: "2026-12-02T10:02:00Z",
+    },
+    {
+      id: "evt-grp-4",
+      sequence: 4,
+      type: "comment",
+      actor_kind: "cycle_agent",
+      actor_name: "Cycle Agent",
+      source_card_id: "card-src-b",
+      source_card_title: "源卡片 B",
+      content: "来自源卡片 B 的委派",
+      created_at: "2026-12-02T10:03:00Z",
+    },
+    {
+      id: "evt-grp-5",
+      sequence: 5,
+      type: "message",
+      actor_kind: "cycle_agent",
+      actor_name: "Cycle Agent",
+      content: "当前卡片自身回复",
+      created_at: "2026-12-02T10:04:00Z",
+    },
+  ];
+
+  const html = renderToStaticMarkup(
+    createElement(ConversationView, {
+      events,
+      live: null,
+      cardKind: "todo",
+      pendingTurns: [],
+      currentAttempt: null,
+      attemptHistory: [],
+      onRetryAttempt() {},
+    }),
+  );
+
+  assert.deepEqual(groupStarts(html), [true, true, true, true, true]);
+  assert.match(html, /外部评论/);
+  assert.match(html, /href="\/cards\/card-src-a"/);
+  assert.match(html, /href="\/cards\/card-src-b"/);
 });
