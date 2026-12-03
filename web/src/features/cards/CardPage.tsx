@@ -38,6 +38,7 @@ import { useAgentStatus } from "../models/useAgentStatus";
 import { activeCardAutoReadSuppression } from "../../shared/lib/card-read-state";
 import {
   ConversationView,
+  type ChoiceSelection,
   type QuotedMessage,
 } from "../timeline/ConversationView";
 import { useUnreadDividerSession } from "../timeline/useUnreadDividerSession";
@@ -612,6 +613,16 @@ function CardPageContent({
     },
     onError: (error) =>
       toast.error(error instanceof Error ? error.message : t("发送失败")),
+  });
+
+  // 选择气泡的作答直接复用 Human /reply：服务端按 attempt_id + message_id 校验选项值并创建继承当前 Session 的新 Turn。
+  // 这里只提交选项 value，不做本地文本拼装，也不乐观插入气泡，避免与落库后的人类消息内容不一致。
+  const chooseOption = useMutation({
+    mutationFn: (choice: ChoiceSelection) =>
+      api.reply(cardID, choice.value, choice.attemptID, choice.messageID),
+    onSuccess: () => void sync(),
+    onError: (error) =>
+      toast.error(error instanceof Error ? error.message : t("选择失败")),
   });
 
   const cancelAttempt = useMutation({
@@ -1324,6 +1335,12 @@ function CardPageContent({
                 startingCard={startCard.isPending}
                 onStartCard={() => startCard.mutate()}
                 onReply={applyQuoteToComposer}
+                onChooseOption={(choice) => chooseOption.mutate(choice)}
+                choosingMessageID={
+                  chooseOption.isPending
+                    ? chooseOption.variables?.messageID
+                    : undefined
+                }
                 onSelectionQuoteChange={setSelectionQuote}
                 onEditMessage={
                   !blocked && card.todo_state !== "done"

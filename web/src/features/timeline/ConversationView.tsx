@@ -209,16 +209,10 @@ function getSystemCardStyle(type: string) {
 function formatEventContent(event: TimelineEvent): string {
   const message = event.type === "message" ? event.message : undefined;
   if (message?.type === "choice" && message.widget) {
+    // 选项由独立按钮渲染，这里只拼开场说明与问题；否则复制、引用和正文会混入一份伪造的编号列表。
     const parts: string[] = [];
     if (message.content?.trim()) parts.push(message.content.trim());
     if (message.widget.question?.trim()) parts.push(message.widget.question.trim());
-    if (message.widget.options?.length) {
-      parts.push(
-        message.widget.options
-          .map((opt, i) => `${i + 1}. ${opt.label || opt.value}`)
-          .join("\n"),
-      );
-    }
     return parts.join("\n\n");
   }
   return message?.content || event.content || "";
@@ -251,6 +245,14 @@ export type QuotedMessage = {
   text: string;
 };
 
+/** 选择气泡的一次作答：题目由消息与 Attempt 锁定，value 是服务端认可的选项值。 */
+export type ChoiceSelection = {
+  value: string;
+  label: string;
+  attemptID: string;
+  messageID: string;
+};
+
 const MAX_QUOTE_JUMP_HISTORY_PAGES = 10;
 
 type ExecutionActions = {
@@ -268,6 +270,10 @@ type ExecutionActions = {
   onReply?: (quote: QuotedMessage) => void;
   onJumpToEvent?: (eventID: string) => void;
   onEditMessage?: (eventID: string, content: string) => Promise<void>;
+  /** 选择气泡作答：以选项 value 走 Human /reply，服务端据此创建继承当前 Session 的新 Turn。 */
+  onChooseOption?: (choice: ChoiceSelection) => void;
+  /** 正在提交的选择气泡消息 ID；提交过程中禁用全部选项，避免重复作答。 */
+  choosingMessageID?: string;
   canApproveReview?: boolean;
   approvingReview?: boolean;
   onApproveReview?: () => void;
@@ -675,6 +681,7 @@ function EventRow({
   isLatest = false,
   willTruncateFollowing = false,
   cardRunning = false,
+  lastHumanSequence = 0,
   compact = false,
   ...actions
 }: {
@@ -693,6 +700,8 @@ function EventRow({
   isLatest?: boolean;
   willTruncateFollowing?: boolean;
   cardRunning?: boolean;
+  /** 时间线上最后一条人类消息的序号，用于判断选择气泡是否仍未被回答。 */
+  lastHumanSequence?: number;
   compact?: boolean;
 } & ExecutionActions) {
   const { t } = useTranslation();
@@ -732,6 +741,16 @@ function EventRow({
   const message = event.type === "message" ? event.message : undefined;
   const commentAttachments =
     event.type === "comment" ? event.message?.attachments : undefined;
+  // 选择气泡的选项渲染成按钮：点击即以 value 走 Human /reply，由服务端校验后创建继承当前 Session 的新 Turn。
+  // 只有「本题之后还没有人类新消息」且卡片没在运行时保持可点；历史问题保留按钮但置灰，避免误以为可以重新作答。
+  const choiceOptions =
+    message?.type === "choice" ? message.widget?.options ?? [] : [];
+  const choiceOpen =
+    Boolean(actions.onChooseOption) &&
+    choiceOptions.length > 0 &&
+    !cardRunning &&
+    event.sequence > lastHumanSequence &&
+    Boolean(event.attempt_id);
   if (event.type === "tool_approval") {
     return (
       <div id={"event-" + event.id} data-sequence={event.sequence}>
@@ -1267,6 +1286,34 @@ function EventRow({
                 )}
               </>
             )}
+            {choiceOptions.length > 0 && (
+              <div
+                data-quote-ignore="true"
+                data-choice-options="true"
+                className="mt-2.5 flex flex-col gap-1.5"
+              >
+                {choiceOptions.map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    data-choice-option={option.value}
+                    disabled={!choiceOpen || Boolean(actions.choosingMessageID)}
+                    onClick={() => {
+                      if (!choiceOpen || !event.attempt_id) return;
+                      actions.onChooseOption?.({
+                        value: option.value,
+                        label: option.label || option.value,
+                        attemptID: event.attempt_id,
+                        messageID: event.id,
+                      });
+                    }}
+                    className="rounded-xl border border-primary/30 bg-surface px-3 py-2 text-left text-sm text-foreground transition hover:border-primary/60 hover:bg-primary/5 disabled:cursor-default disabled:opacity-55"
+                  >
+                    {option.label || option.value}
+                  </button>
+                ))}
+              </div>
+            )}
             {commentAttachments && commentAttachments.length > 0 && (
               <div data-quote-ignore="true">
                 <MessageAttachmentGrid attachments={commentAttachments} />
@@ -1777,6 +1824,11 @@ export function ConversationView({
   const latestCheckinID = displayEvents.findLast(
     (event) => event.type === "checkin",
   )?.id;
+  // 选择气泡只在「本题之后还没有人类新消息」时可点：人类一旦回复就会产生继承 Session 的新 Turn，
+  // 服务端 /reply 也只接受尚未被回答的已完成 Attempt，这里提前收敛界面上的可点范围。
+  const lastHumanSequence =
+    displayEvents.findLast((event) => event.actor_kind === "human")?.sequence ??
+    0;
   const currentClaim = getCardClaim(card);
   const runningSenderName = currentClaim?.external
     ? currentClaim.runnerName || t("外部认领")
@@ -2435,6 +2487,7 @@ export function ConversationView({
                 isLatest={!running && index === timelineItems.length - 1}
                 willTruncateFollowing={hasFollowingDialogue}
                 cardRunning={Boolean(running)}
+                lastHumanSequence={lastHumanSequence}
                 compact={compact}
                 {...actions}
                 onJumpToEvent={(targetEventID) => {
