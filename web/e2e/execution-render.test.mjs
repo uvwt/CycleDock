@@ -132,6 +132,7 @@ function render(events, execution = attempt, live = null) {
       attemptHistory: current ? [] : [execution],
       onCancelTurn() {},
       onRetryAttempt() {},
+      onChooseOption() {},
     }),
   );
 }
@@ -217,7 +218,7 @@ test("最终 Message 展示完成耗时，过程消息不重复附加状态", ()
   assert.equal((html.match(/data-execution-id=/g) || []).length, 1);
 });
 
-test("选择消息只展示一次问题正文", () => {
+test("选择气泡把选项渲染成按钮，不再拼编号文本", () => {
   const choice = {
     ...result,
     type: "message",
@@ -240,8 +241,44 @@ test("选择消息只展示一次问题正文", () => {
     progress_summary: "请选择部署目标",
   });
   assert.equal((html.match(/请选择部署目标/g) || []).length, 1);
-  assert.match(html, /目标 A/);
-  assert.match(html, /目标 B/);
+  // 选项必须渲染成按钮，且当前问题尚未被回答时保持可点
+  assert.match(html, /<button[^>]*data-choice-option="a"[^>]*>目标 A<\/button>/);
+  assert.match(html, /<button[^>]*data-choice-option="b"[^>]*>目标 B<\/button>/);
+  assert.doesNotMatch(html, /data-choice-option="a"[^>]*disabled=""/);
+  // 正文与引用里不应再出现旧的编号列表写法
+  assert.doesNotMatch(html, /1\. 目标 A/);
+});
+
+test("选择气泡被人类回答后选项保留但置灰", () => {
+  const choice = {
+    ...result,
+    id: "choice",
+    type: "message",
+    content: "",
+    sequence: 2,
+    message: {
+      type: "choice",
+      end_turn: true,
+      widget: {
+        question: "请选择部署目标",
+        options: [{ value: "a", label: "目标 A" }],
+      },
+    },
+  };
+  const answered = {
+    id: "input-2",
+    type: "comment",
+    actor_kind: "human",
+    content: "a",
+    sequence: 3,
+    created_at: "2026-10-29T00:01:00Z",
+  };
+  const html = render([comment, choice, answered], {
+    ...attempt,
+    status: "completed",
+    progress_summary: "请选择部署目标",
+  });
+  assert.match(html, /data-choice-option="a"[^>]*disabled=""/);
 });
 
 function chatEvent(
@@ -819,6 +856,7 @@ test("选择气泡正常完成并展示耗时，不占用等待状态", () => {
   assert.doesNotMatch(html, /等待你的回复|系统触发/);
   assert.match(html, /请选择主题/);
   assert.match(html, /生活/);
+  assert.match(html, /data-choice-option="a"/);
   assert.doesNotMatch(html, /border-l-2/);
   assert.equal((html.match(/执行完成/g) || []).length, 1);
   assert.equal((html.match(/data-execution-id=/g) || []).length, 1);
