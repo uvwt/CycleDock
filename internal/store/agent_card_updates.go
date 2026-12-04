@@ -40,6 +40,9 @@ type UpdateCardFromAttemptResult struct {
 	Card          db.Card
 	Changed       bool
 	StatusChanged bool
+	// PreviousDescription 是本次真正被替换掉的旧描述。
+	// 描述是交接便签，旧值需要留在调用方可见的编辑记录里，便于人工恢复。
+	PreviousDescription *string
 }
 
 // UpdateCardFromAgentAttempt 在单个数据库事务中校验当前运行中的 Attempt，
@@ -137,19 +140,10 @@ func (s *Store) UpdateCardFromAgentAttempt(
 		return UpdateCardFromAttemptResult{}, err
 	}
 
-	// 项目主讨论的标题、描述、置顶与激活态受项目级约束保护，不允许修改；
-	// 仅调整 builtin_agent_enabled 开关时不受主讨论文本/状态保护限制。
-	mutatesProtectedFields := p.Title != nil ||
-		p.Description != nil ||
-		p.Pinned != nil ||
-		p.TodoState != nil ||
-		p.OngoingState != nil ||
-		p.DiscussionState != nil ||
-		p.RequiredConfirmations != nil
-	if mutatesProtectedFields {
-		if err := rejectMainDiscussionMutation(ctx, tx, p.WorkspaceID, p.TargetCardID); err != nil {
-			return UpdateCardFromAttemptResult{}, err
-		}
+	// 主聊天只允许当前会话更新描述（交接便签）；标题、置顶、生命周期、
+	// 项目级开关与跨卡写入都在写库前整体拒绝。
+	if err := guardMainDiscussionAgentUpdate(ctx, tx, p); err != nil {
+		return UpdateCardFromAttemptResult{}, err
 	}
 
 	// 远程通道专属讨论卡的标题与描述由系统托管，禁止 Agent 修改（但仍允许置顶或归档）。
@@ -194,8 +188,11 @@ func (s *Store) UpdateCardFromAgentAttempt(
 		metadataChanged = true
 	}
 
+	var previousDescription *string
 	newDesc := current.Description
 	if p.Description != nil && normalizedDesc != current.Description {
+		previous := current.Description
+		previousDescription = &previous
 		newDesc = normalizedDesc
 		metadataChanged = true
 	}
@@ -416,8 +413,40 @@ func (s *Store) UpdateCardFromAgentAttempt(
 	}
 
 	return UpdateCardFromAttemptResult{
-		Card:          updated,
-		Changed:       metadataChanged || statusChanged,
-		StatusChanged: statusChanged,
+		Card:                updated,
+		Changed:             metadataChanged || statusChanged,
+		StatusChanged:       statusChanged,
+		PreviousDescription: previousDescription,
 	}, nil
+}
+
+// guardMainDiscussionAgentUpdate 收敛主聊天的 Agent 可写范围。
+//
+// 主聊天由 Project 持有：标题、置顶、生命周期、确认阈值与项目指令都是项目级约束，
+// 只有「当前会话自己」的描述（交接便签）允许 Agent 更新。卡片内置 Agent 开关
+// 沿用既有的单独放行语义，但描述不得与该开关或其他任何字段混在一次请求里提交。
+// 跨卡写主聊天、混合请求都在任何写库动作之前整体拒绝，保证不会出现只改了一半
+// 的混合修改。
+func guardMainDiscussionAgentUpdate(ctx context.Context, q db.DBTX, p UpdateCardFromAttemptParams) error {
+	isMain, err := isMainDiscussion(ctx, q, p.WorkspaceID, p.TargetCardID)
+	if err != nil {
+		return err
+	}
+	if !isMain {
+		return nil
+	}
+	if p.Title != nil || p.Pinned != nil || p.TodoState != nil || p.OngoingState != nil ||
+		p.DiscussionState != nil || p.RequiredConfirmations != nil {
+		return fmt.Errorf("%w: main discussion only accepts description updates; title, pinned, lifecycle and other fields stay with the project", domain.ErrConflict)
+	}
+	if p.Description == nil {
+		return nil
+	}
+	if p.TargetCardID != p.AttemptCardID {
+		return fmt.Errorf("%w: main discussion description can only be updated by the running session of that card", domain.ErrConflict)
+	}
+	if p.BuiltInAgentEnabled != nil {
+		return fmt.Errorf("%w: main discussion description cannot be mixed with builtin_agent_enabled", domain.ErrConflict)
+	}
+	return nil
 }

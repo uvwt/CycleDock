@@ -70,6 +70,17 @@ func (r attemptToolRuntime) updateCardTool(ctx adkagent.Context, args map[string
 		return nil, err
 	}
 	var input updateCardToolInput
+	// 不得静默丢弃受保护字段，否则混合请求可能只执行描述更新。
+	for key, value := range args {
+		switch key {
+		case "card_id", "title", "description", "pinned", "builtin_agent_enabled", "todo_state", "ongoing_state", "discussion_state", "required_confirmations":
+			if value == nil {
+				return nil, fmt.Errorf("invalid update_card arguments: %s cannot be null", key)
+			}
+		default:
+			return nil, fmt.Errorf("invalid update_card arguments: unknown field %q", key)
+		}
+	}
 	if err := json.Unmarshal(raw, &input); err != nil {
 		return nil, fmt.Errorf("invalid update_card arguments: %w", err)
 	}
@@ -117,12 +128,17 @@ func (r attemptToolRuntime) updateCardTool(ctx adkagent.Context, args map[string
 		r.live.Publish(targetCardID, realtime.Event{Type: "card.updated"})
 	}
 
-	return map[string]any{
+	out := map[string]any{
 		"ok":             true,
 		"changed":        result.Changed,
 		"status_changed": result.StatusChanged,
 		"card":           cardToolView(result.Card),
-	}, nil
+	}
+	// 描述是交接便签，把被替换掉的旧值一并回给模型，人工需要时可以据此恢复。
+	if result.PreviousDescription != nil {
+		out["previous_description"] = *result.PreviousDescription
+	}
+	return out, nil
 }
 
 type listCardsToolInput struct {
