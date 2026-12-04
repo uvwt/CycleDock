@@ -10,7 +10,6 @@ import { ChatBubbleMessage, MessageLoading } from "../../shared/ui/chat";
 import { Button, HintTooltip } from "../../shared/ui/components";
 import {
   EXTERNAL_CLAIM_TEXT_CLASS,
-  formatClaimTime,
   type CardClaim,
 } from "../../shared/lib/card-claim";
 
@@ -216,7 +215,6 @@ function AgentAttempt({
   const runningSenderName = isExternalClaim
     ? runningClaim?.runnerName || t("外部认领")
     : "Cycle";
-  const runningClaimTime = formatClaimTime(runningStartedAt);
   const showRunningDevice = Boolean(
     status === "running" &&
     sameLiveAttempt &&
@@ -246,14 +244,6 @@ function AgentAttempt({
               </span>
               {retried ? <span> · {t("重试")}</span> : null}
               <span className="inline-flex items-center gap-1.5 text-[11px] font-normal text-faint">
-                {runningClaimTime && (
-                  <>
-                    <span className="tabular-nums">{runningClaimTime}</span>
-                    <span aria-hidden="true" className="opacity-45">
-                      ·
-                    </span>
-                  </>
-                )}
                 <RunDuration
                   startedAt={runningStartedAt}
                   finishedAt={execution?.finished_at}
