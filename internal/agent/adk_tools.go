@@ -323,6 +323,10 @@ func (r attemptToolRuntime) internalHandler(
 			if err != nil {
 				return nil, err
 			}
+			builtInEnabled, err := optionalBoolArg(args, "builtin_agent_enabled")
+			if err != nil {
+				return nil, err
+			}
 			result, err := r.store.GenerateWorkFromDiscussion(ctx, store.GenerateWorkParams{
 				WorkspaceID:           r.context.WorkspaceID,
 				DiscussionID:          r.context.CardID,
@@ -332,6 +336,7 @@ func (r attemptToolRuntime) internalHandler(
 				Description:           stringArg(args, "description"),
 				RequiredConfirmations: required,
 				AutoStart:             autoStart,
+				BuiltInAgentEnabled:   builtInEnabled,
 				IdempotencyKey:        stringArg(args, "idempotency_key"),
 			})
 			if err != nil {
@@ -342,11 +347,12 @@ func (r attemptToolRuntime) internalHandler(
 				started = *autoStart
 			}
 			return map[string]any{
-				"ok":         true,
-				"card_id":    result.Card.ID.String(),
-				"kind":       result.Card.Kind,
-				"auto_start": started,
-				"reused":     result.Reused,
+				"ok":                    true,
+				"card_id":               result.Card.ID.String(),
+				"kind":                  result.Card.Kind,
+				"auto_start":            started,
+				"builtin_agent_enabled": result.Card.BuiltinAgentEnabled,
+				"reused":                result.Reused,
 			}, nil
 		}, nil
 
@@ -451,11 +457,57 @@ func (r attemptToolRuntime) internalHandler(
 				limit = 200
 			}
 
+			var beforeSequence int64
+			if rawSeq, exists := args["before_sequence"]; exists && rawSeq != nil {
+				beforeSequence = int64FromAny(rawSeq)
+				if beforeSequence <= 0 {
+					return nil, errors.New("before_sequence must be a positive integer")
+				}
+			}
+			attemptIDRaw := strings.TrimSpace(stringArg(args, "attempt_id"))
+			invocationID := strings.TrimSpace(stringArg(args, "invocation_id"))
+			if mode == "simple" && (beforeSequence != 0 || attemptIDRaw != "" || invocationID != "") {
+				return nil, errors.New("before_sequence, attempt_id, and invocation_id are only supported in mode=full")
+			}
+
 			if mode == "full" {
 				if r.historyService == nil {
 					return nil, errors.New("history service is not configured for full session inspection")
 				}
-				rounds, err := r.historyService.InspectFullSession(ctx, r.context.WorkspaceID, targetCardID, limit)
+				if attemptIDRaw != "" {
+					attemptID, err := uuid.Parse(attemptIDRaw)
+					if err != nil {
+						return nil, fmt.Errorf("invalid attempt_id: %w", err)
+					}
+					attempt, err := r.store.GetAttemptWithCard(ctx, r.context.WorkspaceID, targetCardID, attemptID)
+					if err != nil {
+						return nil, fmt.Errorf("target attempt not found on card: %w", err)
+					}
+					if attempt.InvocationID == "" {
+						if invocationID != "" {
+							return nil, errors.New("attempt_id has no built-in invocation_id matching the provided invocation_id")
+						}
+						return map[string]any{
+							"card_id":    targetCardID.String(),
+							"card_title": targetCard.Title,
+							"card_kind":  string(targetCard.Kind),
+							"mode":       "full",
+							"count":      0,
+							"has_more":   false,
+							"rounds":     []agentsession.SessionRound{},
+							"note":       "该 Attempt 暂无保留的内置底层执行记录（可能为外部执行或尚未产生会话事件）；如需查看可见对话结论，可改用 mode=simple。",
+						}, nil
+					}
+					if invocationID != "" && invocationID != attempt.InvocationID {
+						return nil, errors.New("attempt_id and invocation_id refer to different executions")
+					}
+					invocationID = attempt.InvocationID
+				}
+				page, err := r.historyService.InspectFullSession(ctx, r.context.WorkspaceID, targetCardID, agentsession.FullSessionQuery{
+					Limit:          limit,
+					BeforeSequence: beforeSequence,
+					InvocationID:   invocationID,
+				})
 				if err != nil {
 					return nil, err
 				}
@@ -464,11 +516,19 @@ func (r attemptToolRuntime) internalHandler(
 					"card_title": targetCard.Title,
 					"card_kind":  string(targetCard.Kind),
 					"mode":       "full",
-					"count":      len(rounds),
-					"rounds":     rounds,
+					"count":      len(page.Rounds),
+					"has_more":   page.HasMore,
+					"rounds":     page.Rounds,
 				}
-				if len(rounds) == 0 {
-					result["note"] = "该卡片暂无保留的底层执行记录（可能尚未执行，或历史过程事件已超过保留期被自动清理）；如需查看历史对话结论，可改用 mode=simple。"
+				if page.HasMore && page.NextBeforeSequence > 0 {
+					result["next_before_sequence"] = page.NextBeforeSequence
+					result["note"] = fmt.Sprintf("还有更早的执行记录，可传 before_sequence=%d 继续向前翻页，或按 attempt_id/invocation_id 精确过滤。", page.NextBeforeSequence)
+				} else if len(page.Rounds) == 0 {
+					if beforeSequence > 0 || attemptIDRaw != "" || invocationID != "" {
+						result["note"] = "指定游标或过滤条件下暂无保留的底层执行记录（历史过程事件可能已超过保留期被清理）；如需查看历史对话结论，可改用 mode=simple。"
+					} else {
+						result["note"] = "该卡片暂无保留的底层执行记录（可能尚未执行，或历史过程事件已超过保留期被自动清理）；如需查看历史对话结论，可改用 mode=simple。"
+					}
 				}
 				return result, nil
 			}

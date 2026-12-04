@@ -2165,16 +2165,26 @@ class CycleDockSmoke(unittest.TestCase):
 
             dots = inspect_dots(page)
             self.assertEqual(len(dots), 3)
-            tops = [d["top"] for d in dots]
+            self.assertEqual([d["delay"] for d in dots], ["-0.32s", "-0.16s", "0s"])
             for d in dots:
-                self.assertEqual(d["iterationCount"], "1")
-                self.assertAlmostEqual(float(d["duration"].rstrip("s")), 1e-5, places=7)
-                self.assertEqual(d["running"], 0)
+                self.assertEqual(d["iterationCount"], "infinite")
+                self.assertEqual(d["duration"], "1s")
+                self.assertGreaterEqual(d["running"], 1)
                 self.assertEqual(d["opacity"], "1")
-                self.assertEqual(d["transform"], "none")
                 self.assertGreater(d["width"], 0)
                 self.assertGreater(d["height"], 0)
-            self.assertLessEqual(max(tops) - min(tops), 0.5)
+            # 跨帧检查：三个等待点在 reduce 模式下仍保持错峰跳动（既不完全静止也不三点同步抖动）
+            staggered_observed = False
+            for _ in range(5):
+                tops = [d["top"] for d in inspect_dots(page)]
+                if max(tops) - min(tops) > 0.05:
+                    staggered_observed = True
+                    break
+                page.wait_for_timeout(50)
+            self.assertTrue(
+                staggered_observed,
+                "Expected loading dots to keep staggered bounce under reduced motion",
+            )
 
             indicators = inspect_running_indicators(page)
             self.assertGreater(len(indicators["pings"]), 0)
@@ -2216,9 +2226,7 @@ class CycleDockSmoke(unittest.TestCase):
             page.get_by_role("menu").get_by_role("menuitem", name="编辑信息").click()
             dialog = page.get_by_role("dialog", name="编辑讨论信息")
             dialog.wait_for()
-            page.wait_for_timeout(50)
-            dialog_opacity = dialog.evaluate("el => getComputedStyle(el).opacity")
-            self.assertEqual(dialog_opacity, "1")
+            expect(dialog).to_have_css("opacity", "1")
             page.keyboard.press("Escape")
             dialog.wait_for(state="hidden")
             self.assertEqual(errors, [], "Browser JS errors in reduced_motion=reduce")
@@ -2455,6 +2463,89 @@ class CycleDockSmoke(unittest.TestCase):
             self.assertEqual(merrors, [], "Browser JS errors on mobile quick switcher")
         finally:
             mobile_ctx.close()
+
+    def test_card_builtin_agent_switch_flow(self):
+        # 创建独立待办卡验证单卡开关，避免污染共享的 todo-1 夹具状态。
+        created = self.page.request.post(
+            BASE + "/api/v1/projects/demo-project/todos",
+            data={
+                "title": "单卡内置开关验证卡",
+                "description": "用于端到端验证卡片级内置 Cycle Agent 开关",
+                "auto_start": False,
+            },
+        )
+        self.assertTrue(created.ok, f"create todo failed: {created.status}")
+        card_id = created.json()["id"]
+        try:
+            # 1. 顶部不再提供快捷开关，详情抽屉仍保留开关并默认开启。
+            self.page.goto(BASE + f"/cards/demo-project/{card_id}")
+            device_button = self.page.get_by_role("button", name="设备在线列表")
+            device_button.click()
+            expect(self.page.get_by_role("menu", name="设备在线列表")).to_be_visible()
+            self.page.keyboard.press("Escape")
+            self.card_details_button().click()
+            expect(self.page.get_by_test_id("card-header-builtin-agent-control")).to_have_count(0)
+            detail_switch = self.page.get_by_test_id("card-detail-builtin-agent-switch")
+            expect(detail_switch).to_have_attribute("aria-checked", "true")
+            expect(detail_switch).to_be_enabled()
+
+            # 2. 关闭单卡开关：卡片头部与左侧列表出现外部认领标识，输入框出现非阻塞排队提示
+            with self.page.expect_response(f"**/api/v1/cards/{card_id}/builtin-agent"):
+                detail_switch.click()
+            expect(detail_switch).to_have_attribute("aria-checked", "false")
+            self.card_details_button().click()
+            expect(self.page.get_by_test_id("card-header-external-badge")).to_be_visible()
+            expect(self.page.get_by_test_id("sidebar-external-badge").first).to_be_visible()
+            expect(self.page.get_by_test_id("card-builtin-agent-disabled-notice")).to_be_visible()
+
+            # 3. 即使未配置模型路由，单卡关闭时仍允许发送消息进入待处理队列
+            self.page.route(
+                "**/api/v1/agent/status",
+                lambda route: route.fulfill(
+                    json={
+                        "model_configured": False,
+                        "builtin_agent_enabled": True,
+                        "builtin_agent_runtime_enabled": True,
+                    }
+                ),
+            )
+            self.page.reload()
+            expect(self.page.get_by_test_id("card-builtin-agent-disabled-notice")).to_be_visible()
+            composer = self.page.get_by_placeholder("发送消息，继续推进任务…")
+            composer.fill("外部 MCP 客户端请认领这条消息")
+            send_btn = self.page.get_by_role("button", name="发送", exact=True)
+            expect(send_btn).to_be_enabled()
+            with self.page.expect_response(f"**/api/v1/cards/{card_id}/comments"):
+                send_btn.click()
+            self.page.get_by_text("外部 MCP 客户端请认领这条消息", exact=True).first.wait_for()
+            self.page.unroute("**/api/v1/agent/status")
+
+            # 4. 切回开启，然后模拟工作区全局关闭：单卡开关置灰禁用、给出明确提示，且保留单卡偏好（aria-checked="true"）
+            self.card_details_button().click()
+            with self.page.expect_response(f"**/api/v1/cards/{card_id}/builtin-agent"):
+                detail_switch.click()
+            expect(detail_switch).to_have_attribute("aria-checked", "true")
+
+            self.page.route(
+                "**/api/v1/agent/status",
+                lambda route: route.fulfill(
+                    json={
+                        "model_configured": True,
+                        "builtin_agent_enabled": False,
+                        "builtin_agent_runtime_enabled": True,
+                    }
+                ),
+            )
+            self.page.reload()
+            self.card_details_button().click()
+            expect(detail_switch).to_be_disabled()
+            expect(detail_switch).to_have_attribute("aria-checked", "true")
+            self.page.get_by_test_id("card-detail-builtin-agent-row").get_by_text(
+                "工作区或服务端已关闭内置 Cycle Agent"
+            ).wait_for()
+        finally:
+            self.page.unroute("**/api/v1/agent/status")
+            self.page.request.delete(BASE + f"/api/v1/cards/{card_id}")
 
 
 if __name__ == "__main__":

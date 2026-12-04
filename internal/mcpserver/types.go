@@ -62,8 +62,9 @@ type DeleteScheduleOutput struct {
 }
 
 type CreateDiscussionInput struct {
-	ProjectID      string `json:"project_id" jsonschema:"Project UUID"`
-	IdempotencyKey string `json:"idempotency_key" jsonschema:"Stable unique key for safe retries"`
+	ProjectID           string `json:"project_id" jsonschema:"Project UUID"`
+	BuiltInAgentEnabled *bool  `json:"builtin_agent_enabled,omitempty" jsonschema:"Whether CycleDock's built-in Cycle Agent may claim Turns on this Discussion; defaults to true. Pass false to leave this Discussion for external MCP clients."`
+	IdempotencyKey      string `json:"idempotency_key" jsonschema:"Stable unique key for safe retries"`
 }
 
 type GenerateWorkInput struct {
@@ -73,13 +74,15 @@ type GenerateWorkInput struct {
 	Description           string `json:"description,omitempty"`
 	RequiredConfirmations int32  `json:"required_confirmations,omitempty" jsonschema:"Todo confirmation threshold; default 1"`
 	AutoStart             *bool  `json:"auto_start,omitempty" jsonschema:"Whether to immediately enqueue the initial Turn when called by the built-in Cycle Agent; default true. Pass false to create/backlog the card without starting execution immediately."`
+	BuiltInAgentEnabled   *bool  `json:"builtin_agent_enabled,omitempty" jsonschema:"Whether CycleDock's built-in Cycle Agent may claim Turns on the generated Card; default true. Pass false to leave the Card for external MCP clients."`
 	IdempotencyKey        string `json:"idempotency_key" jsonschema:"Stable unique key for safe retries"`
 }
 
 type UpdateCardInput struct {
-	CardID      string  `json:"card_id"`
-	Title       *string `json:"title,omitempty"`
-	Description *string `json:"description,omitempty"`
+	CardID              string  `json:"card_id"`
+	Title               *string `json:"title,omitempty"`
+	Description         *string `json:"description,omitempty"`
+	BuiltInAgentEnabled *bool   `json:"builtin_agent_enabled,omitempty" jsonschema:"Whether CycleDock's built-in Cycle Agent may claim Turns on this Card. Set false to leave this Card for external MCP clients."`
 }
 
 type MoveCardInput struct {
@@ -123,10 +126,11 @@ type AddFindingInput struct {
 }
 
 type CheckInInput struct {
-	AttemptID      string `json:"attempt_id"`
+	AttemptID      string `json:"attempt_id,omitempty" jsonschema:"Running Attempt UUID owned by this Source when reporting inside a claimed Attempt. Omit attempt_id and pass card_id to record a standalone external check-in directly on an active Ongoing Card."`
+	CardID         string `json:"card_id,omitempty" jsonschema:"Active Ongoing Card UUID for a standalone check-in without a running Attempt. If both attempt_id and card_id are provided, card_id must match the Attempt's Card."`
 	Status         string `json:"status" jsonschema:"healthy, warning, or critical"`
-	Content        string `json:"content"`
-	IdempotencyKey string `json:"idempotency_key"`
+	Content        string `json:"content" jsonschema:"Concise 1-2 sentence evidence-based highlight (key takeaways, core metrics, or anomalies)."`
+	IdempotencyKey string `json:"idempotency_key" jsonschema:"Stable unique key for safe retries"`
 }
 
 type FinishAttemptInput struct {
@@ -160,6 +164,7 @@ type CardView struct {
 	SourceDiscussionID    string `json:"source_discussion_id,omitempty"`
 	Health                string `json:"health,omitempty"`
 	RequiredConfirmations int32  `json:"required_confirmations"`
+	BuiltInAgentEnabled   bool   `json:"builtin_agent_enabled"`
 	CurrentAttemptStatus  string `json:"current_attempt_status,omitempty"`
 	PendingTurnCount      int64  `json:"pending_turn_count,omitempty"`
 }

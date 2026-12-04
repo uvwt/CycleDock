@@ -1,6 +1,6 @@
 import { Suspense, lazy, useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Link2, ListChecks, Calendar, Activity, Bell, BellOff, Check, CheckCircle2, Clock, AlertCircle, X, ChevronDown, ChevronUp } from "lucide-react";
+import { Link2, ListChecks, Calendar, Activity, Bell, BellOff, Bot, BotOff, Check, CheckCircle2, Clock, AlertCircle, X, ChevronDown, ChevronUp } from "lucide-react";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
@@ -8,7 +8,15 @@ import { api } from "../../shared/api/client";
 import { keys, queryClient } from "../../app/query";
 import type { Card, CardDetail } from "../../shared/api/types";
 import { patchCachedCard } from "../../shared/lib/card-cache";
+import { useCardBuiltInAgentToggle } from "../../shared/lib/useCardBuiltInAgentToggle";
+import {
+  EXTERNAL_CLAIM_SOLID_CLASS,
+  EXTERNAL_CLAIM_TEXT_CLASS,
+  formatClaimSummary,
+  getCardClaim,
+} from "../../shared/lib/card-claim";
 import { useCardNotificationMute } from "../../shared/lib/useCardNotificationMute";
+import { useAgentStatus } from "../models/useAgentStatus";
 import type { TaskProgress } from "../../shared/realtime/cardStreamState";
 import { Badge } from "../../shared/ui/badge";
 import { Spinner } from "../../shared/ui/components";
@@ -179,7 +187,7 @@ export function CardHeaderInfoCard({
   onSync?: () => Promise<void>;
   onClose?: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
 
   const currentHealth = detail?.health ?? card.health;
@@ -238,6 +246,19 @@ export function CardHeaderInfoCard({
   );
   const toggleMute = useCardNotificationMute(card);
   const isMuted = Boolean(card.notifications_muted);
+  const agentStatus = useAgentStatus();
+  const toggleBuiltInAgent = useCardBuiltInAgentToggle(card);
+  const globalBuiltInDisabled =
+    agentStatus.data?.builtin_agent_enabled === false;
+  const cardBuiltInEnabled = card.builtin_agent_enabled !== false;
+  // 卡片详情若已拿到 current_attempt 快照，以其实时状态为准，避免流式结束后残留旧认领信息。
+  const claim = detail
+    ? detail.current_attempt?.status === "running"
+      ? getCardClaim(card)
+      : null
+    : getCardClaim(card);
+  // 仅详情标题下方的小字使用中文年月日，其他认领提示继续用默认格式。
+  const claimDateStyle = i18n.language === "zh" ? "zh" : "iso";
 
   const showDistinctTaskTitle = Boolean(
     task?.title?.trim() && task.title.trim() !== card.title.trim(),
@@ -281,6 +302,27 @@ export function CardHeaderInfoCard({
         <h2 className="text-sm font-semibold leading-snug text-foreground break-words">
           {card.title}
         </h2>
+        {claim && (
+          // 认领来源与时间沿用元信息小字，不额外加徽章。内置 Cycle 在这里用普通中性色，
+          // 让这一行退成纯元信息；外部认领仍是青色，与上方状态点各自的语义保持一致。
+          <div
+            className={`flex items-center gap-1.5 text-[11px] tabular-nums ${
+              claim.external
+                ? EXTERNAL_CLAIM_TEXT_CLASS
+                : "text-muted-foreground"
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className={`size-1.5 shrink-0 rounded-full ${
+                claim.external
+                  ? EXTERNAL_CLAIM_SOLID_CLASS
+                  : "bg-muted-foreground/60"
+              }`}
+            />
+            <span>{formatClaimSummary(claim, t, claimDateStyle)}</span>
+          </div>
+        )}
       </div>
 
       {/* 详细描述 */}
@@ -340,6 +382,81 @@ export function CardHeaderInfoCard({
             }`}
           />
         </button>
+      </div>
+
+      {/* 卡片级内置 Cycle Agent 开关：所有卡片统一提供；工作区/服务端全局关闭时置灰禁用但保留单卡偏好值 */}
+      <div
+        data-testid="card-detail-builtin-agent-row"
+        className={`rounded-lg border px-3 py-2 transition-colors ${
+          globalBuiltInDisabled
+            ? "border-line/50 bg-muted/40"
+            : !cardBuiltInEnabled
+              ? "border-amber-500/30 bg-amber-500/5"
+              : "border-line/50 bg-canvas/50"
+        }`}
+      >
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2">
+            {globalBuiltInDisabled ? (
+              <BotOff className="size-3.5 shrink-0 text-muted-foreground" />
+            ) : cardBuiltInEnabled ? (
+              <Bot className="size-3.5 shrink-0 text-primary" />
+            ) : (
+              <BotOff className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+            )}
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-foreground">
+                {t("内置 Cycle Agent")}
+              </div>
+              <div className="text-[11px] leading-snug text-muted-foreground">
+                {globalBuiltInDisabled
+                  ? t("工作区或服务端已关闭内置 Cycle Agent")
+                  : cardBuiltInEnabled
+                    ? t("自动认领本卡待处理任务")
+                    : t("已关闭，待处理队列留给外部 MCP 客户端")}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            data-testid="card-detail-builtin-agent-switch"
+            aria-checked={cardBuiltInEnabled}
+            aria-label={t("内置 Cycle Agent")}
+            title={
+              globalBuiltInDisabled
+                ? t("工作区或服务端已关闭内置 Cycle Agent")
+                : cardBuiltInEnabled
+                  ? t("关闭本卡内置 Cycle Agent")
+                  : t("开启本卡内置 Cycle Agent")
+            }
+            disabled={globalBuiltInDisabled || toggleBuiltInAgent.isPending}
+            onClick={() =>
+              toggleBuiltInAgent.mutate({
+                id: card.id,
+                enabled: !cardBuiltInEnabled,
+                projectID: card.project_id,
+              })
+            }
+            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors focus:outline-none focus:ring-2 focus:ring-ring ${
+              globalBuiltInDisabled
+                ? "cursor-not-allowed opacity-50"
+                : "cursor-pointer disabled:opacity-50"
+            } ${
+              cardBuiltInEnabled
+                ? globalBuiltInDisabled
+                  ? "border-line bg-muted-foreground/40"
+                  : "border-primary/80 bg-primary"
+                : "border-line bg-muted"
+            }`}
+          >
+            <span
+              className={`pointer-events-none inline-block size-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                cardBuiltInEnabled ? "translate-x-4.5" : "translate-x-0.5"
+              }`}
+            />
+          </button>
+        </div>
       </div>
 
       {card.kind === "ongoing" && detail?.last_checkin && (

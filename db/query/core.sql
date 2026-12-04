@@ -17,9 +17,10 @@ RETURNING *;
 INSERT INTO cards (
     id, workspace_id, project_id, kind, title, description,
     discussion_state, todo_state, ongoing_state, source_discussion_id,
-    required_confirmations, created_by_source_id, preferred_model_route_id
+    required_confirmations, created_by_source_id, preferred_model_route_id,
+    builtin_agent_enabled
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 RETURNING *;
 
 -- name: GetCard :one

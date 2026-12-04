@@ -34,6 +34,7 @@ type cardUpdate struct {
 	Kind                   string `json:"kind"`
 	Title                  string `json:"title"`
 	NotificationsMuted     bool   `json:"notifications_muted"`
+	BuiltInAgentEnabled    bool   `json:"builtin_agent_enabled"`
 	NotificationSuppressed bool   `json:"notification_suppressed"`
 	Revision               string `json:"revision"`
 	ReadRevision           string `json:"read_revision,omitempty"`
@@ -265,6 +266,7 @@ func (api *API) loadWorkspaceCardUpdates(ctx context.Context, workspaceID uuid.U
 			&update.Kind,
 			&update.Title,
 			&update.NotificationsMuted,
+			&update.BuiltInAgentEnabled,
 			&cardUpdatedAt,
 			&todoState,
 			&discussionState,
@@ -300,11 +302,12 @@ func (api *API) loadWorkspaceCardUpdates(ctx context.Context, workspaceID uuid.U
 		}
 
 		// 在 Go 侧计算确定性的 MD5 Revision，保持 PostgreSQL 与 SQLite 口径完全一致。
-		revParts := make([]string, 0, 11)
+		revParts := make([]string, 0, 12)
 		if cardUpdatedAt.Valid {
 			revParts = append(revParts, cardUpdatedAt.Time.UTC().Format(sqldb.SQLiteTimeLayout))
 		}
 		revParts = append(revParts, strconv.FormatBool(update.NotificationsMuted))
+		revParts = append(revParts, strconv.FormatBool(update.BuiltInAgentEnabled))
 		if latestEventSeq.Valid {
 			revParts = append(revParts, strconv.FormatInt(latestEventSeq.Int64, 10))
 		}
@@ -461,6 +464,7 @@ base AS MATERIALIZED (
     c.kind,
     c.title,
     c.notifications_muted,
+    c.builtin_agent_enabled,
     c.updated_at,
     COALESCE(c.todo_state, '') AS todo_state,
     COALESCE(c.discussion_state, '') AS discussion_state,
@@ -580,6 +584,7 @@ SELECT
   r.kind,
   r.title,
   r.notifications_muted,
+  r.builtin_agent_enabled,
   r.updated_at,
   r.todo_state,
   r.discussion_state,
@@ -630,6 +635,7 @@ WITH card_base AS (
     c.kind,
     c.title,
     c.notifications_muted,
+    c.builtin_agent_enabled,
     c.updated_at,
     COALESCE(c.todo_state, '') AS todo_state,
     COALESCE(c.discussion_state, '') AS discussion_state,
@@ -724,6 +730,7 @@ SELECT
   cb.kind,
   cb.title,
   cb.notifications_muted,
+  cb.builtin_agent_enabled,
   cb.updated_at,
   cb.todo_state,
   cb.discussion_state,

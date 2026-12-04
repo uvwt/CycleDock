@@ -3,8 +3,12 @@ import { api } from "../../shared/api/client";
 import type { AgentStatus } from "../../shared/api/types";
 import { keys } from "../../app/query";
 
-// 关闭内置 Cycle Agent 后，用户仍应能向卡片发送消息以排队等待外部 MCP 客户端认领。
-export function canSendWithAgentStatus(data?: AgentStatus): boolean {
+// 工作区/部署级或当前卡片关闭内置 Cycle Agent 后，用户仍应能向卡片发送消息以排队等待外部 MCP 客户端认领。
+export function canSendWithAgentStatus(
+  data?: AgentStatus,
+  cardBuiltInEnabled?: boolean,
+): boolean {
+  if (cardBuiltInEnabled === false) return true;
   if (!data) return false;
   return data.model_configured === true || data.builtin_agent_enabled === false;
 }

@@ -261,6 +261,8 @@ export const api = {
     request<Card>(`/cards/${id}/pin`, "POST", { pinned }),
   toggleCardNotifications: (id: string, muted: boolean) =>
     request<Card>(`/cards/${id}/notifications`, "POST", { muted }),
+  setCardBuiltInAgentEnabled: (id: string, enabled: boolean) =>
+    request<Card>(`/cards/${id}/builtin-agent`, "PUT", { enabled }),
   moveTodo: (id: string, state: TodoState) =>
     request<Card>(`/cards/${id}/move`, "POST", { state }),
   archiveDiscussion: (id: string) =>

@@ -462,12 +462,16 @@ export function PlanSidebar({
 
                       const itemIcon = isInactive ? (
                         visualStatus === "answering" ? (
-                          <CardStatusDot status="answering" />
+                          <CardStatusDot status="answering" claim={card} />
                         ) : (
                           <CirclePause className="size-4 text-faint" />
                         )
                       ) : visualStatus !== "idle" ? (
-                        <CardStatusDot status={visualStatus} muted={isMuted} />
+                        <CardStatusDot
+                          status={visualStatus}
+                          muted={isMuted}
+                          claim={card}
+                        />
                       ) : (
                         <CalendarClock className="size-4 text-faint" />
                       );
@@ -478,6 +482,7 @@ export function PlanSidebar({
                           active={isActive}
                           pinned={Boolean(card.pinned_at)}
                           muted={isMuted}
+                          externalOnly={card.builtin_agent_enabled === false}
                           onClick={() => handleSelect(card)}
                           onLongPress={() => setSheetTargetID(card.id)}
                           swipeActions={swipeActions}

@@ -250,6 +250,7 @@ export function DiscussionSidebar({
         active={isActive}
         pinned={isPinned}
         muted={isMuted}
+        externalOnly={card.builtin_agent_enabled === false}
         onClick={() => handleSelect(card)}
         onLongPress={() => setSheetTargetID(card.id)}
         swipeActions={swipeActions.length ? swipeActions : undefined}
@@ -257,6 +258,7 @@ export function DiscussionSidebar({
           <CardStatusDot
             status={getCardVisualStatus(card, isActive, activeAttemptStatus)}
             muted={isMuted}
+            claim={card}
           />
         }
         title={card.title || t("新讨论")}

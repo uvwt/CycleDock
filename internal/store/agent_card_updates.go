@@ -27,6 +27,7 @@ type UpdateCardFromAttemptParams struct {
 	Title                 *string
 	Description           *string
 	Pinned                *bool
+	BuiltInAgentEnabled   *bool
 	TodoState             *domain.TodoState
 	OngoingState          *domain.OngoingState
 	DiscussionState       *domain.DiscussionState
@@ -53,6 +54,7 @@ func (s *Store) UpdateCardFromAgentAttempt(
 	if p.Title == nil &&
 		p.Description == nil &&
 		p.Pinned == nil &&
+		p.BuiltInAgentEnabled == nil &&
 		p.TodoState == nil &&
 		p.OngoingState == nil &&
 		p.DiscussionState == nil &&
@@ -138,7 +140,8 @@ func (s *Store) UpdateCardFromAgentAttempt(
 		return UpdateCardFromAttemptResult{}, err
 	}
 
-	// 主聊天只允许当前会话更新描述；标题、置顶、生命周期与跨卡写入整体拒绝。
+	// 主聊天只允许当前会话更新描述（交接便签）；标题、置顶、生命周期、
+	// 项目级开关与跨卡写入都在写库前整体拒绝。
 	if err := guardMainDiscussionAgentUpdate(ctx, tx, p); err != nil {
 		return UpdateCardFromAttemptResult{}, err
 	}
@@ -214,6 +217,12 @@ func (s *Store) UpdateCardFromAgentAttempt(
 			return UpdateCardFromAttemptResult{}, fmt.Errorf("%w: cannot change required_confirmations while todo card is in %s", domain.ErrInvalidTransition, current.TodoState.String)
 		}
 		newRequiredConfirmations = *p.RequiredConfirmations
+		metadataChanged = true
+	}
+
+	newBuiltInAgentEnabled := current.BuiltinAgentEnabled
+	if p.BuiltInAgentEnabled != nil && *p.BuiltInAgentEnabled != current.BuiltinAgentEnabled {
+		newBuiltInAgentEnabled = *p.BuiltInAgentEnabled
 		metadataChanged = true
 	}
 
@@ -352,9 +361,10 @@ func (s *Store) UpdateCardFromAgentAttempt(
 			    description = $4,
 			    pinned_at = $5,
 			    required_confirmations = $6,
+			    builtin_agent_enabled = $7,
 			    updated_at = now()
 			WHERE workspace_id = $1 AND id = $2
-		`, p.WorkspaceID, p.TargetCardID, newTitle, newDesc, newPinnedAt, newRequiredConfirmations); err != nil {
+		`, p.WorkspaceID, p.TargetCardID, newTitle, newDesc, newPinnedAt, newRequiredConfirmations, newBuiltInAgentEnabled); err != nil {
 			return UpdateCardFromAttemptResult{}, mapConstraintError(err)
 		}
 	}
@@ -377,6 +387,14 @@ func (s *Store) UpdateCardFromAgentAttempt(
 		}
 	}
 
+	shouldWakeBuiltIn := false
+	if !current.BuiltinAgentEnabled && newBuiltInAgentEnabled {
+		shouldWakeBuiltIn, err = shouldWakeBuiltInForCardTx(ctx, tx, p.WorkspaceID, p.TargetCardID)
+		if err != nil {
+			return UpdateCardFromAttemptResult{}, err
+		}
+	}
+
 	updated, err := q.GetCard(ctx, db.GetCardParams{
 		WorkspaceID: p.WorkspaceID,
 		ID:          p.TargetCardID,
@@ -390,7 +408,7 @@ func (s *Store) UpdateCardFromAgentAttempt(
 	if metadataChanged || statusChanged {
 		s.notifyWorkspaceChanged(p.WorkspaceID)
 	}
-	if p.OngoingState != nil && *p.OngoingState == domain.OngoingStateActive {
+	if (p.OngoingState != nil && *p.OngoingState == domain.OngoingStateActive) || shouldWakeBuiltIn {
 		s.notifyWorkReady()
 	}
 
@@ -404,10 +422,11 @@ func (s *Store) UpdateCardFromAgentAttempt(
 
 // guardMainDiscussionAgentUpdate 收敛主聊天的 Agent 可写范围。
 //
-// 主聊天由 Project 持有：标题、置顶、生命周期与项目指令都是项目级约束，
-// 只有「当前会话自己」的描述（交接便签）允许 Agent 更新。跨卡写主聊天、
-// 以及描述与其他字段混在一次请求里提交，都在任何写库动作之前整体拒绝，
-// 保证不会出现只改了一半的混合修改。
+// 主聊天由 Project 持有：标题、置顶、生命周期、确认阈值与项目指令都是项目级约束，
+// 只有「当前会话自己」的描述（交接便签）允许 Agent 更新。卡片内置 Agent 开关
+// 沿用既有的单独放行语义，但描述不得与该开关或其他任何字段混在一次请求里提交。
+// 跨卡写主聊天、混合请求都在任何写库动作之前整体拒绝，保证不会出现只改了一半
+// 的混合修改。
 func guardMainDiscussionAgentUpdate(ctx context.Context, q db.DBTX, p UpdateCardFromAttemptParams) error {
 	isMain, err := isMainDiscussion(ctx, q, p.WorkspaceID, p.TargetCardID)
 	if err != nil {
@@ -416,12 +435,18 @@ func guardMainDiscussionAgentUpdate(ctx context.Context, q db.DBTX, p UpdateCard
 	if !isMain {
 		return nil
 	}
-	if p.TargetCardID != p.AttemptCardID {
-		return fmt.Errorf("%w: main discussion description can only be updated by the running session of that card", domain.ErrConflict)
-	}
 	if p.Title != nil || p.Pinned != nil || p.TodoState != nil || p.OngoingState != nil ||
 		p.DiscussionState != nil || p.RequiredConfirmations != nil {
 		return fmt.Errorf("%w: main discussion only accepts description updates; title, pinned, lifecycle and other fields stay with the project", domain.ErrConflict)
+	}
+	if p.Description == nil {
+		return nil
+	}
+	if p.TargetCardID != p.AttemptCardID {
+		return fmt.Errorf("%w: main discussion description can only be updated by the running session of that card", domain.ErrConflict)
+	}
+	if p.BuiltInAgentEnabled != nil {
+		return fmt.Errorf("%w: main discussion description cannot be mixed with builtin_agent_enabled", domain.ErrConflict)
 	}
 	return nil
 }

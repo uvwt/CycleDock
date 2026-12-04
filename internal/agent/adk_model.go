@@ -117,6 +117,15 @@ func (e *MultiRouteError) Unwrap() []error {
 	return errs
 }
 
+// turnReasoningStep 保存当前 Attempt 内存态中某一步工具调用附带的思考文本、
+// Responses 加密推理条目及工具调用签名，并严格绑定产出它的路由标识。
+// 随 adkRouteModel 实例生命周期释放，永不落库、永不跨 Turn。
+type turnReasoningStep struct {
+	routeKey       string
+	reasoning      *modelclient.MessageReasoning
+	toolSignatures map[string]string
+}
+
 // adkRouteModel adapts CycleDock's production model transports and ordered
 // credential routes to ADK's model.LLM interface. ADK owns the conversation and
 // tool loop; CycleDock keeps credential refresh, route failover and converts
@@ -138,10 +147,11 @@ type adkRouteModel struct {
 	sharedActiveIndex  *atomic.Int32
 	ownActiveIndexSlot atomic.Int32
 
-	mu              sync.Mutex
-	modelCalls      int
-	lastObservation RouteCallObservation
-	hasObservation  bool
+	mu                    sync.Mutex
+	modelCalls            int
+	lastObservation       RouteCallObservation
+	hasObservation        bool
+	turnReasoningByCallID map[string]*turnReasoningStep
 }
 
 func prioritizeRoutes(
@@ -403,6 +413,21 @@ func (m *adkRouteModel) GenerateContent(
 				continue
 			}
 
+			// 仅对产出过本轮前序工具步骤的同一路由回填内存态推理上下文；
+			// 发生故障切换到其他路由/模型时自动跳过，避免跨厂商协议污染。
+			routeKey := reasoningRouteKey(matchedRoute, config)
+			routeMessages, reasoningTokens := m.attachTurnReasoning(messages, routeKey)
+			if reasoningTokens > 0 && ValidateRoutePromptCapacity(
+				matchedRoute,
+				routeBudget,
+				estimatedPromptTokens+reasoningTokens,
+				step > 0,
+				m.budgetPolicy,
+			) != nil {
+				// 内存态思考属于增强能力；当基础上下文可容纳但附带思考会触及窗口上限时主动丢弃思考，避免误伤可用路由。
+				routeMessages = messages
+			}
+
 			var routeErr error
 			for requestAttempt := 0; requestAttempt < 2; requestAttempt++ {
 				config.OutputSchema = outputSchema
@@ -430,13 +455,13 @@ func (m *adkRouteModel) GenerateContent(
 					config.OnToolCall = previewToolCalls(generation, modelCall, emit)
 				}
 				callStarted := time.Now().UTC()
-				completion, err := m.client.Complete(requestCtx, config, messages, tools)
-				if err != nil && messagesContainImages(messages) && isUnsupportedImageModelError(err) {
+				completion, err := m.client.Complete(requestCtx, config, routeMessages, tools)
+				if err != nil && messagesContainImages(routeMessages) && isUnsupportedImageModelError(err) {
 					// 当目标模型不支持视觉输入时，把图片优雅降级为文本占位后重试，避免中断对话。
 					if stream {
 						emit(modelStageResponse("当前模型不支持图片输入，已降级为文本上下文重试"))
 					}
-					completion, err = m.client.Complete(requestCtx, config, degradeMessagesImagesToText(messages), tools)
+					completion, err = m.client.Complete(requestCtx, config, degradeMessagesImagesToText(routeMessages), tools)
 				}
 				cancel()
 				if stopped {
@@ -458,6 +483,7 @@ func (m *adkRouteModel) GenerateContent(
 					response.CustomMetadata = buildModelResponseMetadata(matchedRoute, usageSource)
 
 					m.storeActiveRouteIndex(i)
+					m.recordTurnReasoning(routeKey, completion)
 					m.mu.Lock()
 					m.lastObservation = RouteCallObservation{
 						RouteIndex:  i,
@@ -559,6 +585,127 @@ func (m *adkRouteModel) recordTraceModelCall(ctx context.Context, params store.R
 	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	_, _ = m.store.RecordModelCall(recordCtx, params)
+}
+
+func reasoningRouteKey(route store.ModelRoute, config modelclient.Config) string {
+	return strings.Join([]string{
+		route.ID.String(),
+		normalizedProviderType(route.ProviderType),
+		strings.TrimRight(strings.TrimSpace(config.BaseURL), "/"),
+		strings.TrimSpace(config.Model),
+		string(config.Transport),
+	}, "\x00")
+}
+
+func (m *adkRouteModel) recordTurnReasoning(routeKey string, completion modelclient.Completion) {
+	// 仅记录会触发下一轮工具循环的中间步骤；无 tool_calls 表示本 Turn 结束，无需缓存。
+	if m == nil || routeKey == "" || len(completion.ToolCalls) == 0 {
+		return
+	}
+	var toolSignatures map[string]string
+	for _, call := range completion.ToolCalls {
+		if call.ID != "" && strings.TrimSpace(call.ThoughtSignature) != "" {
+			if toolSignatures == nil {
+				toolSignatures = make(map[string]string)
+			}
+			toolSignatures[call.ID] = call.ThoughtSignature
+		}
+	}
+	if !completion.Reasoning.HasContent() && len(toolSignatures) == 0 {
+		return
+	}
+	step := &turnReasoningStep{
+		routeKey:       routeKey,
+		reasoning:      completion.Reasoning.Clone(),
+		toolSignatures: toolSignatures,
+	}
+	m.mu.Lock()
+	if m.turnReasoningByCallID == nil {
+		m.turnReasoningByCallID = make(map[string]*turnReasoningStep)
+	}
+	for _, call := range completion.ToolCalls {
+		if call.ID != "" {
+			m.turnReasoningByCallID[call.ID] = step
+		}
+	}
+	m.mu.Unlock()
+}
+
+func (m *adkRouteModel) attachTurnReasoning(messages []modelclient.Message, routeKey string) ([]modelclient.Message, int) {
+	if m == nil || routeKey == "" || len(messages) == 0 {
+		return messages, 0
+	}
+	m.mu.Lock()
+	if len(m.turnReasoningByCallID) == 0 {
+		m.mu.Unlock()
+		return messages, 0
+	}
+	// 复制索引映射以尽快释放锁；turnReasoningStep 本身创建后只读。
+	stepsByCallID := make(map[string]*turnReasoningStep, len(m.turnReasoningByCallID))
+	for k, v := range m.turnReasoningByCallID {
+		stepsByCallID[k] = v
+	}
+	m.mu.Unlock()
+
+	var cloned []modelclient.Message
+	extraTokenUnits := 0
+	for i, msg := range messages {
+		if msg.Role != "assistant" || len(msg.ToolCalls) == 0 {
+			continue
+		}
+		var matchedStep *turnReasoningStep
+		for _, tc := range msg.ToolCalls {
+			if step, ok := stepsByCallID[tc.ID]; ok {
+				matchedStep = step
+				break
+			}
+		}
+		if matchedStep == nil || matchedStep.routeKey != routeKey {
+			continue
+		}
+		if cloned == nil {
+			cloned = make([]modelclient.Message, len(messages))
+			copy(cloned, messages)
+		}
+		updated := msg
+		if matchedStep.reasoning.HasContent() {
+			updated.Reasoning = matchedStep.reasoning.Clone()
+			extraTokenUnits += estimateMessageReasoningTokenUnits(updated.Reasoning)
+		}
+		if len(matchedStep.toolSignatures) > 0 {
+			calls := make([]modelclient.ToolCall, len(msg.ToolCalls))
+			copy(calls, msg.ToolCalls)
+			for j := range calls {
+				if sig := matchedStep.toolSignatures[calls[j].ID]; sig != "" {
+					calls[j].ThoughtSignature = sig
+					extraTokenUnits += estimateTextTokenUnits(sig)
+				}
+			}
+			updated.ToolCalls = calls
+		}
+		cloned[i] = updated
+	}
+	if cloned == nil {
+		return messages, 0
+	}
+	return cloned, unitsToEstimatedTokens(extraTokenUnits)
+}
+
+func estimateMessageReasoningTokenUnits(reasoning *modelclient.MessageReasoning) int {
+	if reasoning == nil {
+		return 0
+	}
+	units := estimateTextTokenUnits(reasoning.Text)
+	for _, item := range reasoning.ResponsesItems {
+		units += estimateTextTokenUnits(item.EncryptedContent)
+		if len(item.Summary) > 0 {
+			units += estimateTextTokenUnits(string(item.Summary))
+		}
+		if len(item.Content) > 0 {
+			units += estimateTextTokenUnits(string(item.Content))
+		}
+	}
+	return units
 }
 
 func (m *adkRouteModel) routeConfig(

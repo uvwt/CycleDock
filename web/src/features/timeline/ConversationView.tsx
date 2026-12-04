@@ -25,6 +25,7 @@ import {
   CornerDownRight,
   CornerUpLeft,
   Loader2,
+  MessageSquareText,
   ChevronDown,
   ChevronUp,
 } from "lucide-react";
@@ -47,6 +48,7 @@ import type {
 } from "../../shared/api/types";
 import type { LiveReply } from "../../shared/realtime/cardStreamState";
 import type { LiveAttempt } from "../../shared/realtime/useCardStream";
+import { getCardClaim } from "../../shared/lib/card-claim";
 import {
   ChatBubble,
   ChatBubbleAction,
@@ -207,16 +209,10 @@ function getSystemCardStyle(type: string) {
 function formatEventContent(event: TimelineEvent): string {
   const message = event.type === "message" ? event.message : undefined;
   if (message?.type === "choice" && message.widget) {
+    // 选项由独立按钮渲染，这里只拼开场说明与问题；否则复制、引用和正文会混入一份伪造的编号列表。
     const parts: string[] = [];
     if (message.content?.trim()) parts.push(message.content.trim());
     if (message.widget.question?.trim()) parts.push(message.widget.question.trim());
-    if (message.widget.options?.length) {
-      parts.push(
-        message.widget.options
-          .map((opt, i) => `${i + 1}. ${opt.label || opt.value}`)
-          .join("\n"),
-      );
-    }
     return parts.join("\n\n");
   }
   return message?.content || event.content || "";
@@ -229,10 +225,32 @@ function senderLabel(actorKind: string, actorName?: string) {
   return actorName;
 }
 
+type AgentCommentKind = "delegate" | "external" | null;
+
+/**
+ * 区分非人类 comment 的语义来源：
+ * - 携带 source_card_id 才表示来自其他卡片的跨卡片委派（cycledock_send_card_message）；
+ * - 其余为外部 MCP 客户端或 Agent 直接发表到当前卡片的评论（add_comment / create_turn）。
+ */
+function resolveAgentCommentKind(event: TimelineEvent): AgentCommentKind {
+  if (event.actor_kind === "human" || event.type !== "comment") {
+    return null;
+  }
+  return event.source_card_id?.trim() ? "delegate" : "external";
+}
+
 export type QuotedMessage = {
   id: string;
   sender: string;
   text: string;
+};
+
+/** 选择气泡的一次作答：题目由消息与 Attempt 锁定，value 是服务端认可的选项值。 */
+export type ChoiceSelection = {
+  value: string;
+  label: string;
+  attemptID: string;
+  messageID: string;
 };
 
 const MAX_QUOTE_JUMP_HISTORY_PAGES = 10;
@@ -252,6 +270,10 @@ type ExecutionActions = {
   onReply?: (quote: QuotedMessage) => void;
   onJumpToEvent?: (eventID: string) => void;
   onEditMessage?: (eventID: string, content: string) => Promise<void>;
+  /** 选择气泡作答：以选项 value 走 Human /reply，服务端据此创建继承当前 Session 的新 Turn。 */
+  onChooseOption?: (choice: ChoiceSelection) => void;
+  /** 正在提交的选择气泡消息 ID；提交过程中禁用全部选项，避免重复作答。 */
+  choosingMessageID?: string;
   canApproveReview?: boolean;
   approvingReview?: boolean;
   onApproveReview?: () => void;
@@ -659,6 +681,7 @@ function EventRow({
   isLatest = false,
   willTruncateFollowing = false,
   cardRunning = false,
+  lastHumanSequence = 0,
   compact = false,
   ...actions
 }: {
@@ -677,6 +700,8 @@ function EventRow({
   isLatest?: boolean;
   willTruncateFollowing?: boolean;
   cardRunning?: boolean;
+  /** 时间线上最后一条人类消息的序号，用于判断选择气泡是否仍未被回答。 */
+  lastHumanSequence?: number;
   compact?: boolean;
 } & ExecutionActions) {
   const { t } = useTranslation();
@@ -711,10 +736,21 @@ function EventRow({
 
   const system = systemTypes.has(event.type);
   const human = event.actor_kind === "human";
-  const isDelegate = !human && event.type === "comment";
+  const commentKind = resolveAgentCommentKind(event);
+  const sourceCardID = event.source_card_id?.trim() || "";
   const message = event.type === "message" ? event.message : undefined;
   const commentAttachments =
     event.type === "comment" ? event.message?.attachments : undefined;
+  // 选择气泡的选项渲染成按钮：点击即以 value 走 Human /reply，由服务端校验后创建继承当前 Session 的新 Turn。
+  // 只有「本题之后还没有人类新消息」且卡片没在运行时保持可点；历史问题保留按钮但置灰，避免误以为可以重新作答。
+  const choiceOptions =
+    message?.type === "choice" ? message.widget?.options ?? [] : [];
+  const choiceOpen =
+    Boolean(actions.onChooseOption) &&
+    choiceOptions.length > 0 &&
+    !cardRunning &&
+    event.sequence > lastHumanSequence &&
+    Boolean(event.attempt_id);
   if (event.type === "tool_approval") {
     return (
       <div id={"event-" + event.id} data-sequence={event.sequence}>
@@ -987,7 +1023,7 @@ function EventRow({
   );
 
   // 支持对已落库的 AI 回复气泡（含 finding/result）以及人类消息气泡触发重试/换模型重跑；
-  // 排除尚未落库或正在流式输出的预览气泡（无 persisted eventID），以及非对话消息（如卡片间委托 comment）。
+  // 排除尚未落库或正在流式输出的预览气泡（无 persisted eventID），以及非对话消息（如跨卡片委派与外部评论 comment）。
   const isStreamingPreview = Boolean(preview && !preview.eventID);
   const canRegenerate = Boolean(
     actions.onRegenerateMessage &&
@@ -1102,30 +1138,29 @@ function EventRow({
           className={`flex min-w-0 flex-col ${human ? "items-end" : "items-start"}`}
         >
           {showSender && !human && (
-            <div className="mb-1.5 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+            <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
               <span className="font-semibold text-foreground/80">
                 {senderLabel(event.actor_kind, event.actor_name)}
               </span>
-              {isDelegate && (
-                event.source_card_id ? (
-                  <Link
-                    to={`/cards/${event.source_card_id}`}
-                    className="inline-flex items-center gap-1 rounded-full border border-indigo-200/80 bg-indigo-50/80 px-2 py-0.5 text-[11px] font-medium text-indigo-700 transition hover:bg-indigo-100 hover:text-indigo-800 dark:border-indigo-800/80 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-900/60 dark:hover:text-indigo-200"
-                    title={t("查看来源会话: {{title}}", {
-                      title: event.source_card_title || t("未命名卡片"),
-                    })}
-                  >
-                    <CornerDownRight className="h-3 w-3 shrink-0" />
-                    <span>
-                      {t("跨卡片委派")}: 「{event.source_card_title || t("来源卡片")}」
-                    </span>
-                  </Link>
-                ) : (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-indigo-200/80 bg-indigo-50/80 px-2 py-0.5 text-[11px] font-medium text-indigo-700 dark:border-indigo-800/80 dark:bg-indigo-950/50 dark:text-indigo-300">
-                    <CornerDownRight className="h-3 w-3" />
-                    {t("跨卡片委派")}
+              {commentKind === "delegate" && sourceCardID && (
+                <Link
+                  to={`/cards/${sourceCardID}`}
+                  className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-full border border-indigo-200/80 bg-indigo-50/80 px-2 py-0.5 text-[11px] font-medium text-indigo-700 transition hover:bg-indigo-100 hover:text-indigo-800 dark:border-indigo-800/80 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-900/60 dark:hover:text-indigo-200"
+                  title={t("查看来源会话: {{title}}", {
+                    title: event.source_card_title || t("未命名卡片"),
+                  })}
+                >
+                  <CornerDownRight className="h-3 w-3 shrink-0" />
+                  <span className="truncate">
+                    {t("跨卡片委派")}: 「{event.source_card_title || t("来源卡片")}」
                   </span>
-                )
+                </Link>
+              )}
+              {commentKind === "external" && (
+                <span className="inline-flex max-w-full items-center gap-1 rounded-full border border-teal-200/90 bg-teal-50/85 px-2 py-0.5 text-[11px] font-medium text-teal-700 dark:border-teal-700/70 dark:bg-teal-950/55 dark:text-teal-300">
+                  <MessageSquareText className="h-3 w-3 shrink-0" />
+                  <span>{t("外部评论")}</span>
+                </span>
               )}
               {hasMetadata && (
                 <div
@@ -1189,9 +1224,11 @@ function EventRow({
                 setTouchActive((prev) => !prev);
               }}
               className={`w-fit max-w-full ${
-                isDelegate
+                commentKind === "delegate"
                   ? "border border-indigo-200/70 bg-indigo-50/40 text-foreground dark:border-indigo-800/60 dark:bg-indigo-950/20"
-                  : ""
+                  : commentKind === "external"
+                    ? "border border-teal-200/80 bg-teal-50/45 text-foreground dark:border-teal-800/70 dark:bg-teal-950/25"
+                    : ""
               }`}
             >
             {messageQuote &&
@@ -1248,6 +1285,34 @@ function EventRow({
                   </div>
                 )}
               </>
+            )}
+            {choiceOptions.length > 0 && (
+              <div
+                data-quote-ignore="true"
+                data-choice-options="true"
+                className="mt-2.5 flex flex-col gap-1.5"
+              >
+                {choiceOptions.map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    data-choice-option={option.value}
+                    disabled={!choiceOpen || Boolean(actions.choosingMessageID)}
+                    onClick={() => {
+                      if (!choiceOpen || !event.attempt_id) return;
+                      actions.onChooseOption?.({
+                        value: option.value,
+                        label: option.label || option.value,
+                        attemptID: event.attempt_id,
+                        messageID: event.id,
+                      });
+                    }}
+                    className="rounded-xl border border-primary/30 bg-surface px-3 py-2 text-left text-sm text-foreground transition hover:border-primary/60 hover:bg-primary/5 disabled:cursor-default disabled:opacity-55"
+                  >
+                    {option.label || option.value}
+                  </button>
+                ))}
+              </div>
             )}
             {commentAttachments && commentAttachments.length > 0 && (
               <div data-quote-ignore="true">
@@ -1715,7 +1780,8 @@ export function ConversationView({
       ? Date.parse(event.created_at) - Date.parse(previousEvent.created_at)
       : NaN;
     // 执行信息归到消息组首，避免在连续回复中重复展示发送者；
-    // 未读消息分隔符之后的首条未读消息视为新组起点，避免隔着分隔符隐藏发送者头像与名称。
+    // 未读消息分隔符之后的首条未读消息视为新组起点，避免隔着分隔符隐藏发送者头像与名称；
+    // 跨卡片委派、外部评论与普通回复（以及不同来源卡片的委派）不能跨语义合并，避免来源标签被隐藏或归属错位。
     const continuesGroup =
       !startsUnreadSection &&
       !!previousEvent &&
@@ -1729,6 +1795,10 @@ export function ConversationView({
       previousEvent.actor_kind === event.actor_kind &&
       senderLabel(previousEvent.actor_kind, previousEvent.actor_name) ===
         senderLabel(event.actor_kind, event.actor_name) &&
+      resolveAgentCommentKind(previousEvent) ===
+        resolveAgentCommentKind(event) &&
+      (previousEvent.source_card_id?.trim() || "") ===
+        (event.source_card_id?.trim() || "") &&
       interval >= 0 &&
       interval <= FIVE_MINUTES_MS;
     if (!continuesGroup) {
@@ -1754,15 +1824,25 @@ export function ConversationView({
   const latestCheckinID = displayEvents.findLast(
     (event) => event.type === "checkin",
   )?.id;
-  // 运行圆点是当前 Attempt 的下一条气泡。紧挨着本轮 Cycle 回复时不再重复头像和名称。
-  // 必须是同一 Attempt：新的一轮即使发送者仍是 Cycle，也要重新带头像。
+  // 选择气泡只在「本题之后还没有人类新消息」时可点：人类一旦回复就会产生继承 Session 的新 Turn，
+  // 服务端 /reply 也只接受尚未被回答的已完成 Attempt，这里提前收敛界面上的可点范围。
+  const lastHumanSequence =
+    displayEvents.findLast((event) => event.actor_kind === "human")?.sequence ??
+    0;
+  const currentClaim = getCardClaim(card);
+  const runningSenderName = currentClaim?.external
+    ? currentClaim.runnerName || t("外部认领")
+    : "Cycle";
+  // 运行圆点是当前 Attempt 的下一条气泡。紧挨着本轮同一执行方回复时不再重复头像和名称。
+  // 必须是同一 Attempt：新的一轮即使发送者相同，也要重新带发送者头。
   const runningContinues = Boolean(
     running &&
       lastEvent &&
       !systemTypes.has(lastEvent.type) &&
       lastEvent.actor_kind !== "human" &&
       lastEvent.attempt_id === running.value.id &&
-      senderLabel(lastEvent.actor_kind, lastEvent.actor_name) === "Cycle",
+      senderLabel(lastEvent.actor_kind, lastEvent.actor_name) ===
+        runningSenderName,
   );
 
   // 当运行状态紧接着本轮气泡时，将正在执行的时长挂载到当前组首气泡，气泡下方圆点不重复展示孤立时间
@@ -2407,6 +2487,7 @@ export function ConversationView({
                 isLatest={!running && index === timelineItems.length - 1}
                 willTruncateFollowing={hasFollowingDialogue}
                 cardRunning={Boolean(running)}
+                lastHumanSequence={lastHumanSequence}
                 compact={compact}
                 {...actions}
                 onJumpToEvent={(targetEventID) => {
@@ -2429,6 +2510,7 @@ export function ConversationView({
             <ExecutionStatus
               attempts={[running]}
               live={displayLive}
+              claim={currentClaim}
               showSender={!runningContinues}
               cardKind={cardKind}
               cardPreferredRouteID={card?.preferred_model_route_id}

@@ -139,7 +139,7 @@ Artifact 使用 ADK artifact.Service 兼容的 versioned PostgreSQL 实现，sco
 
 1. **`cycledock_inspect_card_session` 权限收敛**：
    - 仅供 **Discussion（主聊天/全局协调）** 会话挂载和调用。
-   - 目标仅限同工作区内的 **Todo** 与 **Ongoing** 卡片（支持 `simple` 消息气泡模式与 `full` 全量轮次/工具调用模式），严禁反查 Discussion。
+   - 目标仅限同工作区内的 **Todo** 与 **Ongoing** 卡片（支持 `simple` 消息气泡模式与 `full` 持久化执行轮次/工具调用模式，不含未落库的 chain-of-thought；`full` 模式支持 `before_sequence` 向前翻页及 `attempt_id`/`invocation_id` 精确过滤），严禁反查 Discussion。
    - **Todo 与 Ongoing 等具体执行卡片不挂载此工具**，禁止在具体任务卡片之间互相翻阅底层 Session，避免上下文隐式耦合与 Token 膨胀。
 2. **任务卡片之间的显式委派**：
    - Todo 与 Ongoing 之间的协同必须通过 `cycledock_send_card_message` 进行显式交接，仅入队结构化消息与必要交接上下文，不共享或复制完整 Session。
@@ -232,6 +232,8 @@ CycleDock model adapter 仍负责 OpenAI-compatible、ChatGPT SIWC、Grok OAuth�
 模型适配层同时解析 Chat Completions（非流式 `usage` 与流式 `stream_options.include_usage` 尾部统计块；遇到不支持 `stream_options` 的兼容端点时自动降级重发并按 `BaseURL` 缓存能力）和 Responses（`response.completed` 的 `usage`）中的输入、输出、缓存输入与推理输出 Token，并映射为 ADK `UsageMetadata`（`PromptTokenCount`、`CandidatesTokenCount`、`CachedContentTokenCount`、`ThoughtsTokenCount`、`TotalTokenCount`）。若上游中转未返回 `Usage`，则基于当前请求内容与输出写入本地估算值，并在响应元数据与路由观测状态中明确区分 `actual`（实际统计）、`estimated`（本地估算）与 `unknown`（未知），同时记录真正命中响应的模型路由（`RouteID` / `Provider` / `Model`），避免发生故障切换后仍将原始路由的用量用于后续判断。
 
 同一路由遇到空响应、响应格式异常、网络错误、超时或 HTTP 408 / 429 / 5xx 时，退避 500ms 后再请求一次，仍失败才尝试后续路由。认证、额度及路由不存在等路由级错误直接切换备用路由。重试沿用原始模型输入，每次重新建立流式预览批次；不重复执行工具、不创建新 Turn / Attempt，也不额外消耗工具轮数。
+
+同一 Attempt 的多步工具循环内，模型适配层支持**单 Turn 内存态推理上下文透传**：Chat Completions 解析并按原字段回传 `reasoning_content` / `reasoning` 以及工具调用上的 `extra_content.google.thought_signature`；Responses（`store=false`）在带工具请求时按需附带 `include=["reasoning.encrypted_content"]` 并在同轮后续步骤回传携带 `encrypted_content` 的无状态 `reasoning` 条目。该状态仅存于当前 Attempt 的模型适配器内存中，严格绑定产出路由：发生故障切换到其他路由/模型时自动丢弃原路由推理状态，遇到不支持入参回传或 `include` 的上游端点（HTTP 400 / 422）时自动降级重发并缓存该模型能力；Attempt 结束后立即释放，绝不写入数据库、不进入上下文压缩、不向前端流式展示、也不跨 Turn 留存。
 
 ADK experimental model routing 可以辅助，但不替代已有更强的产品语义。
 

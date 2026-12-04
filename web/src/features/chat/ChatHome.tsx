@@ -7,6 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import {
   BellOff,
+  BotOff,
   CalendarClock,
   ChevronRight,
   CheckCircle2,
@@ -25,6 +26,11 @@ import { keys } from "../../app/query";
 import { ErrorView, Sheet, Skeleton } from "../../shared/ui/components";
 import { ContextSidebarSkeleton } from "../../shared/ui/ContextSidebar";
 import { CardStatusDot } from "../../shared/ui/CardStatusDot";
+import {
+  EXTERNAL_CLAIM_BADGE_CLASS,
+  formatClaimSummary,
+  getCardClaim,
+} from "../../shared/lib/card-claim";
 import {
   buildFocusSummary,
   getCardFocusReason,
@@ -295,6 +301,7 @@ export default function ChatHome() {
                       {focusSummary.cards.slice(0, 6).map((card, index) => {
                         const visualStatus = getFocusCardVisualStatus(card);
                         const reason = getCardFocusReason(card);
+                        const claim = getCardClaim(card);
                         const kindLabel =
                           card.kind === "discussion"
                             ? t("讨论")
@@ -316,6 +323,7 @@ export default function ChatHome() {
                                 <CardStatusDot
                                   status={visualStatus}
                                   className="size-2.5"
+                                  claim={card}
                                 />
                               ) : card.kind === "discussion" ? (
                                 <MessageSquare className="size-3.5 shrink-0 text-indigo-500" />
@@ -353,6 +361,15 @@ export default function ChatHome() {
                                   className="size-3 shrink-0 text-muted-foreground/75"
                                 />
                               )}
+                              {card.builtin_agent_enabled === false && (
+                                <span
+                                  title={t("已关闭内置 Cycle Agent，仅外部认领")}
+                                  className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-500/12 px-1 py-0.2 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                                >
+                                  <BotOff className="size-2.5 shrink-0" />
+                                  <span>{t("外部")}</span>
+                                </span>
+                              )}
                             </div>
 
                             <div className="flex shrink-0 items-center gap-1.5">
@@ -372,7 +389,18 @@ export default function ChatHome() {
                                 </span>
                               )}
                               {reason === "answering" && (
-                                <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                                <span
+                                  title={
+                                    claim
+                                      ? formatClaimSummary(claim, t)
+                                      : undefined
+                                  }
+                                  className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                                    claim?.external
+                                      ? EXTERNAL_CLAIM_BADGE_CLASS
+                                      : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                                  }`}
+                                >
                                   {t("运行中")}
                                 </span>
                               )}

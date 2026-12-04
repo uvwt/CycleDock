@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   BellOff,
+  BotOff,
   CalendarClock,
   CheckCheck,
   ChevronDown,
@@ -26,6 +27,11 @@ import {
   CardStatusDot,
   getCardVisualStatus,
 } from "../../shared/ui/CardStatusDot";
+import {
+  EXTERNAL_CLAIM_BADGE_CLASS,
+  formatClaimSummary,
+  getCardClaim,
+} from "../../shared/lib/card-claim";
 import { OngoingHealthBadge } from "../../shared/ui/OngoingHealthBadge";
 import {
   buildPlanSidebarGroups,
@@ -146,6 +152,7 @@ export default function PlanPage() {
     const active = card.ongoing_state === "active";
     const isMuted = Boolean(card.notifications_muted);
     const visualStatus = getCardVisualStatus(card);
+    const claim = getCardClaim(card);
     const cardSchedules = schedulesByCard.get(card.id) || [];
     const summary = summarizePlanSchedules(cardSchedules, {
       ongoingState: card.ongoing_state || "active",
@@ -165,8 +172,8 @@ export default function PlanPage() {
             <CirclePause className="size-[18px]" />
           )}
           {visualStatus !== "idle" && (
-            <span className="pointer-events-none absolute -top-0.5 -right-0.5 rounded-full bg-surface p-0.5">
-              <CardStatusDot status={visualStatus} muted={isMuted} />
+            <span className="absolute -top-0.5 -right-0.5 rounded-full bg-surface p-0.5">
+              <CardStatusDot status={visualStatus} muted={isMuted} claim={card} />
             </span>
           )}
         </span>
@@ -189,10 +196,27 @@ export default function PlanPage() {
                   <BellOff className="size-3.5 shrink-0 text-muted-foreground/75" />
                 </span>
               )}
+              {card.builtin_agent_enabled === false && (
+                <span
+                  data-testid="plan-card-external-badge"
+                  title={t("已关闭内置 Cycle Agent，仅外部认领")}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/12 px-2 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300"
+                >
+                  <BotOff className="size-3 shrink-0" />
+                  <span>{t("仅外部认领")}</span>
+                </span>
+              )}
             </span>
             <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
               {visualStatus === "answering" && (
-                <span className="shrink-0 whitespace-nowrap rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                <span
+                  title={claim ? formatClaimSummary(claim, t) : undefined}
+                  className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                    claim?.external
+                      ? EXTERNAL_CLAIM_BADGE_CLASS
+                      : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                  }`}
+                >
                   {t("正在执行")}
                 </span>
               )}

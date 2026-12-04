@@ -1,5 +1,4 @@
 import { DeviceSelectionProvider } from "../features/devices/DeviceSelectionProvider";
-import { ModelSelectionProvider } from "../features/models/ModelSelectionProvider";
 import { Suspense, lazy, startTransition, useEffect, useRef, useState } from "react";
 import {
   Navigate,
@@ -212,60 +211,58 @@ function Authenticated() {
   return (
     <ProjectProvider>
       <DeviceSelectionProvider key={me.data.workspace.id}>
-        <ModelSelectionProvider key={me.data.workspace.id}>
-          <Shell>
-            <NotificationPermissionPrompt />
-            <Suspense
-              fallback={
-                <div className="flex h-full min-h-0 w-full animate-pulse p-6">
-                  <div className="mx-auto w-full max-w-5xl space-y-6">
-                    <div className="flex items-center justify-between">
-                      <div className="h-8 w-44 rounded-xl bg-muted/70" />
-                      <div className="h-8 w-24 rounded-lg bg-muted/60" />
-                    </div>
-                    <div className="h-32 w-full rounded-2xl bg-muted/40" />
-                    <div className="h-64 w-full rounded-2xl bg-muted/30" />
+        <Shell>
+          <NotificationPermissionPrompt />
+          <Suspense
+            fallback={
+              <div className="flex h-full min-h-0 w-full animate-pulse p-6">
+                <div className="mx-auto w-full max-w-5xl space-y-6">
+                  <div className="flex items-center justify-between">
+                    <div className="h-8 w-44 rounded-xl bg-muted/70" />
+                    <div className="h-8 w-24 rounded-lg bg-muted/60" />
                   </div>
+                  <div className="h-32 w-full rounded-2xl bg-muted/40" />
+                  <div className="h-64 w-full rounded-2xl bg-muted/30" />
                 </div>
+              </div>
+            }
+          >
+            <Routes>
+            <Route
+              path="/"
+              element={
+                <RootRoute ready={pendingNavigationChecked} />
               }
-            >
-              <Routes>
-              <Route
-                path="/"
-                element={
-                  <RootRoute ready={pendingNavigationChecked} />
-                }
-              />
-              <Route path="/chat" element={<ChatHome />} />
-              <Route path="/chat/:projectID/:cardID" element={<CardPage />} />
-              <Route path="/board" element={<BoardPage />} />
-              <Route path="/board/:projectID" element={<BoardPage />} />
-              <Route path="/plans" element={<PlanPage />} />
-              <Route path="/plans/:projectID" element={<PlanPage />} />
-              <Route path="/plans/:projectID/:cardID" element={<CardPage />} />
-              <Route path="/activity" element={<ActivityPage />} />
-              <Route path="/activity/:projectID" element={<ActivityPage />} />
-              <Route path="/nexusdock" element={<NexusDockPage />} />
-              <Route path="/cards/:cardID" element={<CardIDRedirect />} />
-              <Route path="/chat/:cardID" element={<CardIDRedirect mode="chat" />} />
-              <Route path="/cards/:projectID/:cardID" element={<CardPage />} />
-              <Route
-                path="/settings/*"
-                element={<SettingsPage role={me.data.role} />}
-              />
-              <Route
-                path="/projects/:projectID/cards/:cardID"
-                element={<LegacyCardRedirect />}
-              />
-              <Route
-                path="/projects/:projectID"
-                element={<LegacyBoardRedirect />}
-              />
-              <Route path="*" element={<Navigate to="/chat" replace />} />
-            </Routes>
-          </Suspense>
-        </Shell>
-        </ModelSelectionProvider>
+            />
+            <Route path="/chat" element={<ChatHome />} />
+            <Route path="/chat/:projectID/:cardID" element={<CardPage />} />
+            <Route path="/board" element={<BoardPage />} />
+            <Route path="/board/:projectID" element={<BoardPage />} />
+            <Route path="/plans" element={<PlanPage />} />
+            <Route path="/plans/:projectID" element={<PlanPage />} />
+            <Route path="/plans/:projectID/:cardID" element={<CardPage />} />
+            <Route path="/activity" element={<ActivityPage />} />
+            <Route path="/activity/:projectID" element={<ActivityPage />} />
+            <Route path="/nexusdock" element={<NexusDockPage />} />
+            <Route path="/cards/:cardID" element={<CardIDRedirect />} />
+            <Route path="/chat/:cardID" element={<CardIDRedirect mode="chat" />} />
+            <Route path="/cards/:projectID/:cardID" element={<CardPage />} />
+            <Route
+              path="/settings/*"
+              element={<SettingsPage role={me.data.role} />}
+            />
+            <Route
+              path="/projects/:projectID/cards/:cardID"
+              element={<LegacyCardRedirect />}
+            />
+            <Route
+              path="/projects/:projectID"
+              element={<LegacyBoardRedirect />}
+            />
+            <Route path="*" element={<Navigate to="/chat" replace />} />
+          </Routes>
+        </Suspense>
+      </Shell>
       </DeviceSelectionProvider>
     </ProjectProvider>
   );

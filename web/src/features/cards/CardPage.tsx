@@ -12,7 +12,7 @@ import {
 import { useSwipeGesture, useSwipeUpGesture } from "../../shared/lib/useSwipeGesture";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
-import { BellOff, Check, Info, PanelLeft, Radar, ShieldCheck } from "lucide-react";
+import { BellOff, BotOff, Check, Info, PanelLeft, Radar, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { api } from "../../shared/api/client";
@@ -36,12 +36,18 @@ import {
 import { activeCardAutoReadSuppression } from "../../shared/lib/card-read-state";
 import {
   ConversationView,
+  type ChoiceSelection,
   type QuotedMessage,
 } from "../timeline/ConversationView";
 import { useUnreadDividerSession } from "../timeline/useUnreadDividerSession";
 import { ConversationSkeleton } from "../timeline/ConversationSkeleton";
 import { CardHeaderInfoCard } from "./CardHeaderInfoCard";
 import { CardStatusSwitch } from "./CardStatusSwitch";
+import { CardStatusDot } from "../../shared/ui/CardStatusDot";
+import {
+  formatClaimSummary,
+  getCardClaim,
+} from "../../shared/lib/card-claim";
 import { OngoingHealthBadge } from "../../shared/ui/OngoingHealthBadge";
 import { PendingTurnQueue } from "./PendingTurnQueue";
 import { ConversationComposer } from "./ConversationComposer";
@@ -602,6 +608,16 @@ function CardPageContent({
       toast.error(error instanceof Error ? error.message : t("发送失败")),
   });
 
+  // 选择气泡的作答直接复用 Human /reply：服务端按 attempt_id + message_id 校验选项值并创建继承当前 Session 的新 Turn。
+  // 这里只提交选项 value，不做本地文本拼装，也不乐观插入气泡，避免与落库后的人类消息内容不一致。
+  const chooseOption = useMutation({
+    mutationFn: (choice: ChoiceSelection) =>
+      api.reply(cardID, choice.value, choice.attemptID, choice.messageID),
+    onSuccess: () => void sync(),
+    onError: (error) =>
+      toast.error(error instanceof Error ? error.message : t("选择失败")),
+  });
+
   const cancelAttempt = useMutation({
     mutationFn: () => api.cancelAttempt(cardID, current!.id),
     onSuccess: () => {
@@ -872,6 +888,11 @@ function CardPageContent({
     liveTask?.completed_step_count || 0,
     liveTaskTotal || liveTask?.completed_step_count || 0,
   );
+  const activeClaim =
+    activeAttemptStatus === "completed" ? null : getCardClaim(card);
+  const headerTitle = activeClaim
+    ? `${card.title || t("任务详情")} · ${formatClaimSummary(activeClaim, t)}`
+    : card.title || t("任务详情");
   const titleStatusDotClass =
     card.kind === "todo"
       ? card.todo_state === "working"
@@ -929,19 +950,25 @@ function CardPageContent({
               aria-expanded={infoOpen}
               aria-label={t("任务详情")}
               onClick={() => setInfoOpen((prev) => !prev)}
-              title={card.title || t("任务详情")}
+              title={headerTitle}
               className={`pointer-events-auto inline-flex h-8 min-w-0 max-w-[64vw] items-center gap-1.5 rounded-lg border px-2.5 text-xs shadow-xs transition ${
                 infoOpen
                   ? "border-primary/40 bg-primary/10 text-primary font-semibold"
                   : "border-line bg-surface text-foreground hover:bg-muted"
               }`}
             >
-              {titleStatusDotClass && (
+              {activeClaim ? (
+                <CardStatusDot
+                  status="answering"
+                  claim={card}
+                  className="size-2"
+                />
+              ) : titleStatusDotClass ? (
                 <span
                   aria-hidden="true"
                   className={`size-1.5 shrink-0 rounded-full ${titleStatusDotClass}`}
                 />
-              )}
+              ) : null}
               <span className="truncate font-medium">
                 {card.title ||
                   (isDiscussion
@@ -954,6 +981,12 @@ function CardPageContent({
                 <BellOff
                   aria-label={t("通知已静音")}
                   className="size-3 shrink-0 text-muted-foreground/75"
+                />
+              )}
+              {card.builtin_agent_enabled === false && (
+                <BotOff
+                  aria-label={t("仅外部认领")}
+                  className="size-3 shrink-0 text-amber-600 dark:text-amber-400"
                 />
               )}
               {liveTaskTotal > 0 && (
@@ -1118,15 +1151,21 @@ function CardPageContent({
             <button
               type="button"
               onClick={() => setInfoOpen((prev) => !prev)}
-              title={card.title || t("任务详情")}
+              title={headerTitle}
               className="inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg border border-line/80 bg-surface/90 px-3 text-xs font-medium text-foreground shadow-xs backdrop-blur-xs transition hover:bg-muted"
             >
-              {titleStatusDotClass && (
+              {activeClaim ? (
+                <CardStatusDot
+                  status="answering"
+                  claim={card}
+                  className="size-2"
+                />
+              ) : titleStatusDotClass ? (
                 <span
                   aria-hidden="true"
                   className={`size-1.5 shrink-0 rounded-full ${titleStatusDotClass}`}
                 />
-              )}
+              ) : null}
               <span className="truncate">
                 {card.title ||
                   (isDiscussion
@@ -1142,6 +1181,16 @@ function CardPageContent({
                 />
               )}
             </button>
+            {card.builtin_agent_enabled === false && (
+              <span
+                data-testid="card-header-external-badge"
+                title={t("已关闭内置 Cycle Agent，新消息留给外部 MCP 客户端认领")}
+                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 text-[11px] font-medium text-amber-700 shadow-2xs dark:text-amber-300"
+              >
+                <BotOff className="size-3 shrink-0" />
+                <span>{t("仅外部认领")}</span>
+              </span>
+            )}
             {isOngoing && (
               <OngoingHealthBadge
                 health={detail.data.health ?? card.health}
@@ -1218,6 +1267,12 @@ function CardPageContent({
                 startingCard={startCard.isPending}
                 onStartCard={() => startCard.mutate()}
                 onReply={applyQuoteToComposer}
+                onChooseOption={(choice) => chooseOption.mutate(choice)}
+                choosingMessageID={
+                  chooseOption.isPending
+                    ? chooseOption.variables?.messageID
+                    : undefined
+                }
                 onSelectionQuoteChange={setSelectionQuote}
                 onEditMessage={
                   !blocked && card.todo_state !== "done"
@@ -1357,7 +1412,8 @@ function CardPageContent({
                   <ConversationComposer
                     cardID={cardID}
                     projectID={actualProjectID}
-                    selectedRouteId={card?.preferred_model_route_id}
+                    selectedRouteId={card?.preferred_model_route_id ?? null}
+                    cardBuiltInAgentEnabled={card?.builtin_agent_enabled}
                     comment={comment}
                     setComment={setComment}
                     images={composerImages.items}

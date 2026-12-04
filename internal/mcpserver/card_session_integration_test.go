@@ -525,6 +525,277 @@ func TestMCPCardSessionToolsIntegration(t *testing.T) {
 			}
 		})
 
+		t.Run("full mode supports backward sequence pagination, compaction skip, and attempt/invocation filtering", func(t *testing.T) {
+			pagedCard, err := dataStore.CreateTodoCard(ctx, wsAID, projectA.ID, humanAID, "Paged Todo", "verify paging and attempt filter", uuid.NullUUID{}, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := dataStore.SubmitSessionComment(ctx, store.SubmitSessionCommentParams{
+				WorkspaceID: wsAID, CardID: pagedCard.ID, AuthorSourceID: humanAID,
+				Content: "第一轮执行", IdempotencyKey: "paged-msg-1", DispatchMode: domain.DispatchModeEnqueue,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			attempt1Claim, err := dataStore.ClaimCardTurnAttempt(ctx, wsAID, pagedCard.ID, agentA.ID, time.Now().UTC(), time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			appName, userID, sessionID := agentsession.Identity(wsAID, pagedCard.ID)
+			sessResp, err := sessionService.Create(ctx, &session.CreateRequest{
+				AppName: appName, UserID: userID, SessionID: sessionID,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			baseTime := time.Now().UTC().Add(-20 * time.Second).Truncate(time.Millisecond)
+			attempt1Ctx := agentsession.WithAttempt(ctx, attempt1Claim.Attempt.ID)
+			for i, ev := range []*session.Event{
+				{
+					ID: "paged-a1-e1", InvocationID: "inv-paged-1", Author: "cycle_agent", Timestamp: baseTime,
+					LLMResponse: model.LLMResponse{Content: genai.NewContentFromParts([]*genai.Part{
+						genai.NewPartFromFunctionCall("step_one", map[string]any{"n": 1}),
+					}, genai.RoleModel)},
+				},
+				{
+					ID: "paged-a1-e2", InvocationID: "inv-paged-1", Author: "cycle_agent", Timestamp: baseTime.Add(time.Second),
+					LLMResponse: model.LLMResponse{Content: genai.NewContentFromParts([]*genai.Part{
+						genai.NewPartFromFunctionResponse("step_one", map[string]any{"ok": true}),
+					}, genai.RoleUser)},
+				},
+			} {
+				if err := sessionService.AppendEvent(attempt1Ctx, sessResp.Session, ev); err != nil {
+					t.Fatalf("append attempt1 event %d: %v", i, err)
+				}
+			}
+			// 插入一条 compaction 摘要事件，验证分页跳过摘要且不破坏 has_more 与 sequence 连续性。
+			if err := sessionService.AppendEvent(attempt1Ctx, sessResp.Session, &session.Event{
+				ID: "paged-compaction", InvocationID: "inv-compaction-bookkeeping", Author: "user", Timestamp: baseTime.Add(2 * time.Second),
+				Actions: session.EventActions{
+					Compaction: &session.EventCompaction{
+						StartTimestamp:   baseTime,
+						EndTimestamp:     baseTime.Add(time.Second),
+						CompactedContent: genai.NewContentFromText("summary of attempt 1", genai.RoleModel),
+					},
+				},
+			}); err != nil {
+				t.Fatalf("append compaction event: %v", err)
+			}
+			if err := dataStore.FinishAttempt(ctx, wsAID, pagedCard.ID, attempt1Claim.Attempt.ID, domain.AttemptStatusCompleted, "", time.Now().UTC()); err != nil {
+				t.Fatal(err)
+			}
+
+			// 第二轮执行（绑定 attempt2 -> inv-paged-2）
+			if _, err := dataStore.SubmitSessionComment(ctx, store.SubmitSessionCommentParams{
+				WorkspaceID: wsAID, CardID: pagedCard.ID, AuthorSourceID: humanAID,
+				Content: "第二轮执行", IdempotencyKey: "paged-msg-2", DispatchMode: domain.DispatchModeEnqueue,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			attempt2Claim, err := dataStore.ClaimCardTurnAttempt(ctx, wsAID, pagedCard.ID, agentA.ID, time.Now().UTC(), time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			attempt2Ctx := agentsession.WithAttempt(ctx, attempt2Claim.Attempt.ID)
+			for i, ev := range []*session.Event{
+				{
+					ID: "paged-a2-e1", InvocationID: "inv-paged-2", Author: "cycle_agent", Timestamp: baseTime.Add(3 * time.Second),
+					LLMResponse: model.LLMResponse{Content: genai.NewContentFromParts([]*genai.Part{
+						genai.NewPartFromFunctionCall("step_two", map[string]any{"n": 2}),
+					}, genai.RoleModel)},
+				},
+				{
+					ID: "paged-a2-e2", InvocationID: "inv-paged-2", Author: "cycle_agent", Timestamp: baseTime.Add(4 * time.Second),
+					LLMResponse: model.LLMResponse{Content: genai.NewContentFromParts([]*genai.Part{
+						genai.NewPartFromFunctionResponse("step_two", map[string]any{"ok": true}),
+					}, genai.RoleUser)},
+				},
+				{
+					ID: "paged-a2-e3", InvocationID: "inv-paged-2", Author: "cycle_agent", Timestamp: baseTime.Add(5 * time.Second),
+					LLMResponse: model.LLMResponse{Content: genai.NewContentFromParts([]*genai.Part{
+						genai.NewPartFromText("attempt 2 done"),
+					}, genai.RoleModel)},
+				},
+			} {
+				if err := sessionService.AppendEvent(attempt2Ctx, sessResp.Session, ev); err != nil {
+					t.Fatalf("append attempt2 event %d: %v", i, err)
+				}
+			}
+			if err := dataStore.FinishAttempt(ctx, wsAID, pagedCard.ID, attempt2Claim.Attempt.ID, domain.AttemptStatusCompleted, "", time.Now().UTC()); err != nil {
+				t.Fatal(err)
+			}
+
+			// 第三轮为无 ADK invocation_id 的外部 Attempt，验证按 attempt_id 查询返回空并给出清晰提示。
+			if _, err := dataStore.SubmitSessionComment(ctx, store.SubmitSessionCommentParams{
+				WorkspaceID: wsAID, CardID: pagedCard.ID, AuthorSourceID: humanAID,
+				Content: "第三轮外部执行", IdempotencyKey: "paged-msg-3", DispatchMode: domain.DispatchModeEnqueue,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			externalClaim, err := dataStore.ClaimCardTurnAttempt(ctx, wsAID, pagedCard.ID, agentA.ID, time.Now().UTC(), time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// 1) 逐页向前翻页（limit=2），应按 2 -> 2 -> 1 完整遍历全部 5 条非压缩事件，无重复无遗漏。
+			page1, errText, isErr := callToolJSON[GetCardSessionOutput](t, clientA, "get_card_session", map[string]any{
+				"card_id": pagedCard.ID.String(),
+				"mode":    "full",
+				"limit":   2,
+			})
+			if isErr {
+				t.Fatalf("page1 error: %s", errText)
+			}
+			if page1.Count != 2 || !page1.HasMore || page1.NextBeforeSequence <= 0 ||
+				page1.Rounds[0].EventID != "paged-a2-e2" || page1.Rounds[1].EventID != "paged-a2-e3" {
+				t.Fatalf("unexpected page1: %+v", page1)
+			}
+
+			page2, errText, isErr := callToolJSON[GetCardSessionOutput](t, clientA, "get_card_session", map[string]any{
+				"card_id":         pagedCard.ID.String(),
+				"mode":            "full",
+				"limit":           2,
+				"before_sequence": page1.NextBeforeSequence,
+			})
+			if isErr {
+				t.Fatalf("page2 error: %s", errText)
+			}
+			if page2.Count != 2 || !page2.HasMore || page2.NextBeforeSequence <= 0 ||
+				page2.Rounds[0].EventID != "paged-a1-e2" || page2.Rounds[1].EventID != "paged-a2-e1" {
+				t.Fatalf("unexpected page2: %+v", page2)
+			}
+
+			page3, errText, isErr := callToolJSON[GetCardSessionOutput](t, clientA, "get_card_session", map[string]any{
+				"card_id":         pagedCard.ID.String(),
+				"mode":            "full",
+				"limit":           2,
+				"before_sequence": page2.NextBeforeSequence,
+			})
+			if isErr {
+				t.Fatalf("page3 error: %s", errText)
+			}
+			if page3.Count != 1 || page3.HasMore || page3.NextBeforeSequence != 0 || page3.Rounds[0].EventID != "paged-a1-e1" {
+				t.Fatalf("unexpected page3: %+v", page3)
+			}
+
+			// 2) 按 attempt_id 精准定位 attempt1（仅返回 inv-paged-1 的 2 条事件）。
+			byAttempt, errText, isErr := callToolJSON[GetCardSessionOutput](t, clientA, "get_card_session", map[string]any{
+				"card_id":    pagedCard.ID.String(),
+				"mode":       "full",
+				"attempt_id": attempt1Claim.Attempt.ID.String(),
+			})
+			if isErr {
+				t.Fatalf("filter by attempt_id error: %s", errText)
+			}
+			if byAttempt.Count != 2 || byAttempt.HasMore ||
+				byAttempt.Rounds[0].EventID != "paged-a1-e1" || byAttempt.Rounds[1].EventID != "paged-a1-e2" {
+				t.Fatalf("unexpected byAttempt: %+v", byAttempt)
+			}
+
+			// 3) 按 invocation_id + before_sequence 组合翻页。
+			byInv1, errText, isErr := callToolJSON[GetCardSessionOutput](t, clientA, "get_card_session", map[string]any{
+				"card_id":       pagedCard.ID.String(),
+				"mode":          "full",
+				"invocation_id": "inv-paged-2",
+				"limit":         2,
+			})
+			if isErr || byInv1.Count != 2 || !byInv1.HasMore || byInv1.Rounds[0].EventID != "paged-a2-e2" {
+				t.Fatalf("unexpected byInv1: out=%+v err=%s", byInv1, errText)
+			}
+			byInv2, errText, isErr := callToolJSON[GetCardSessionOutput](t, clientA, "get_card_session", map[string]any{
+				"card_id":         pagedCard.ID.String(),
+				"mode":            "full",
+				"invocation_id":   "inv-paged-2",
+				"limit":           2,
+				"before_sequence": byInv1.NextBeforeSequence,
+			})
+			if isErr || byInv2.Count != 1 || byInv2.HasMore || byInv2.Rounds[0].EventID != "paged-a2-e1" {
+				t.Fatalf("unexpected byInv2: out=%+v err=%s", byInv2, errText)
+			}
+
+			// 4) 无 invocation_id 的外部 Attempt 返回空并带说明。
+			extOut, errText, isErr := callToolJSON[GetCardSessionOutput](t, clientA, "get_card_session", map[string]any{
+				"card_id":    pagedCard.ID.String(),
+				"mode":       "full",
+				"attempt_id": externalClaim.Attempt.ID.String(),
+			})
+			if isErr || extOut.Count != 0 || extOut.Note == "" {
+				t.Fatalf("unexpected external attempt output: out=%+v err=%s", extOut, errText)
+			}
+
+			// 5) 跨卡片 attempt_id 与冲突 attempt_id/invocation_id 必须报错。
+			_, crossCardErr, isCrossErr := callToolJSON[map[string]any](t, clientA, "get_card_session", map[string]any{
+				"card_id":    todoCard.ID.String(),
+				"mode":       "full",
+				"attempt_id": attempt1Claim.Attempt.ID.String(),
+			})
+			if !isCrossErr || !strings.Contains(crossCardErr, "NOT_FOUND:") {
+				t.Fatalf("cross-card attempt_id expected NOT_FOUND, got isErr=%v err=%q", isCrossErr, crossCardErr)
+			}
+			_, conflictErr, isConflictErr := callToolJSON[map[string]any](t, clientA, "get_card_session", map[string]any{
+				"card_id":       pagedCard.ID.String(),
+				"mode":          "full",
+				"attempt_id":    attempt1Claim.Attempt.ID.String(),
+				"invocation_id": "inv-paged-2",
+			})
+			if !isConflictErr || !strings.Contains(conflictErr, "INVALID_REQUEST:") {
+				t.Fatalf("conflicting attempt_id/invocation_id expected INVALID_REQUEST, got isErr=%v err=%q", isConflictErr, conflictErr)
+			}
+		})
+
+		t.Run("full mode 60k budget truncation sets has_more and next_before_sequence to oldest kept round", func(t *testing.T) {
+			budgetCard, err := dataStore.CreateTodoCard(ctx, wsAID, projectA.ID, humanAID, "Budget Paged Todo", "verify 60k budget cursor", uuid.NullUUID{}, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// 写入 25 条大输出事件（每条截断后约 4000+ 字符），总计 > 100k 字符，必然触发 60k 整体预算丢弃旧轮次。
+			largeEvents := make([]*session.Event, 0, 25)
+			base := time.Now().UTC().Add(-time.Minute)
+			for i := 0; i < 25; i++ {
+				largeEvents = append(largeEvents, &session.Event{
+					ID:           "budget-evt-" + string(rune('a'+i)),
+					InvocationID: "inv-budget",
+					Author:       "cycle_agent",
+					Timestamp:    base.Add(time.Duration(i) * time.Second),
+					LLMResponse: model.LLMResponse{Content: genai.NewContentFromParts([]*genai.Part{
+						genai.NewPartFromText(strings.Repeat("B", 3800)),
+					}, genai.RoleModel)},
+				})
+			}
+			appendSessionEvents(t, sessionService, wsAID, budgetCard.ID, largeEvents...)
+
+			firstPage, errText, isErr := callToolJSON[GetCardSessionOutput](t, clientA, "get_card_session", map[string]any{
+				"card_id": budgetCard.ID.String(),
+				"mode":    "full",
+				"limit":   50,
+			})
+			if isErr {
+				t.Fatalf("budget firstPage error: %s", errText)
+			}
+			if !firstPage.Truncated || !firstPage.HasMore || firstPage.Count == 0 || firstPage.Count >= 25 {
+				t.Fatalf("expected budget-truncated partial first page, got count=%d truncated=%v hasMore=%v", firstPage.Count, firstPage.Truncated, firstPage.HasMore)
+			}
+			if firstPage.NextBeforeSequence != firstPage.Rounds[0].Sequence {
+				t.Fatalf("NextBeforeSequence=%d, want oldest returned round sequence %d", firstPage.NextBeforeSequence, firstPage.Rounds[0].Sequence)
+			}
+
+			secondPage, errText, isErr := callToolJSON[GetCardSessionOutput](t, clientA, "get_card_session", map[string]any{
+				"card_id":         budgetCard.ID.String(),
+				"mode":            "full",
+				"limit":           50,
+				"before_sequence": firstPage.NextBeforeSequence,
+			})
+			if isErr {
+				t.Fatalf("budget secondPage error: %s", errText)
+			}
+			if secondPage.Count == 0 {
+				t.Fatalf("expected remaining older rounds on secondPage, got %+v", secondPage)
+			}
+			if secondPage.Rounds[secondPage.Count-1].Sequence >= firstPage.Rounds[0].Sequence {
+				t.Fatalf("secondPage overlapped firstPage: prev_oldest=%d next_newest=%d", firstPage.Rounds[0].Sequence, secondPage.Rounds[secondPage.Count-1].Sequence)
+			}
+		})
+
 		t.Run("parameter validation rejects invalid inputs", func(t *testing.T) {
 			cases := []struct {
 				tool string
@@ -534,6 +805,10 @@ func TestMCPCardSessionToolsIntegration(t *testing.T) {
 				{"get_card_session", map[string]any{"card_id": todoCard.ID.String(), "mode": "verbose"}},
 				{"get_card_session", map[string]any{"card_id": todoCard.ID.String(), "limit": -1}},
 				{"get_card_session", map[string]any{"card_id": todoCard.ID.String(), "limit": 201}},
+				{"get_card_session", map[string]any{"card_id": todoCard.ID.String(), "mode": "simple", "before_sequence": 10}},
+				{"get_card_session", map[string]any{"card_id": todoCard.ID.String(), "mode": "simple", "invocation_id": "inv-1"}},
+				{"get_card_session", map[string]any{"card_id": todoCard.ID.String(), "mode": "full", "before_sequence": -5}},
+				{"get_card_session", map[string]any{"card_id": todoCard.ID.String(), "mode": "full", "attempt_id": "not-a-uuid"}},
 				{"search_card_session", map[string]any{"card_id": "bad-id", "query": "abc"}},
 				{"search_card_session", map[string]any{"card_id": todoCard.ID.String(), "query": "   "}},
 				{"search_card_session", map[string]any{"card_id": todoCard.ID.String(), "query": strings.Repeat("q", 241)}},

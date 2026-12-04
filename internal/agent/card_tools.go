@@ -21,6 +21,7 @@ type updateCardToolInput struct {
 	Title                 *string `json:"title"`
 	Description           *string `json:"description"`
 	Pinned                *bool   `json:"pinned"`
+	BuiltInAgentEnabled   *bool   `json:"builtin_agent_enabled"`
 	TodoState             *string `json:"todo_state"`
 	OngoingState          *string `json:"ongoing_state"`
 	DiscussionState       *string `json:"discussion_state"`
@@ -35,6 +36,7 @@ func cardToolView(card db.Card) map[string]any {
 		"title":                  card.Title,
 		"description":            card.Description,
 		"pinned":                 card.PinnedAt.Valid,
+		"builtin_agent_enabled":  card.BuiltinAgentEnabled,
 		"required_confirmations": card.RequiredConfirmations,
 	}
 	if card.PinnedAt.Valid {
@@ -71,7 +73,7 @@ func (r attemptToolRuntime) updateCardTool(ctx adkagent.Context, args map[string
 	// 不得静默丢弃受保护字段，否则混合请求可能只执行描述更新。
 	for key, value := range args {
 		switch key {
-		case "card_id", "title", "description", "pinned", "todo_state", "ongoing_state", "discussion_state", "required_confirmations":
+		case "card_id", "title", "description", "pinned", "builtin_agent_enabled", "todo_state", "ongoing_state", "discussion_state", "required_confirmations":
 			if value == nil {
 				return nil, fmt.Errorf("invalid update_card arguments: %s cannot be null", key)
 			}
@@ -101,6 +103,7 @@ func (r attemptToolRuntime) updateCardTool(ctx adkagent.Context, args map[string
 		Title:                 input.Title,
 		Description:           input.Description,
 		Pinned:                input.Pinned,
+		BuiltInAgentEnabled:   input.BuiltInAgentEnabled,
 		RequiredConfirmations: input.RequiredConfirmations,
 		Now:                   time.Now().UTC(),
 	}
@@ -209,6 +212,7 @@ func (r attemptToolRuntime) listCardsTool(ctx adkagent.Context, args map[string]
 			"pending_tool_approval_count": item.PendingToolApprovalCount,
 			"pinned":                      item.Pinned,
 			"notifications_muted":         item.NotificationsMuted,
+			"builtin_agent_enabled":       item.BuiltInAgentEnabled,
 			"is_main_discussion":          item.IsMainDiscussion,
 			"updated_at":                  updatedAt,
 		})

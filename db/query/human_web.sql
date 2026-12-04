@@ -49,6 +49,9 @@ SELECT
         LIMIT 1
     ), 'unknown')::text AS health,
     current_attempt.status AS current_attempt_status,
+    current_attempt.started_at AS current_attempt_started_at,
+    current_attempt_runner.name AS current_attempt_runner_name,
+    current_attempt_runner.kind AS current_attempt_runner_kind,
     COALESCE((
         SELECT a.status
         FROM turn_attempts a
@@ -97,6 +100,9 @@ LEFT JOIN turn_attempts current_attempt
   ON current_attempt.workspace_id = c.workspace_id
  AND current_attempt.card_id = c.id
  AND current_attempt.status IN ('queued', 'running')
+LEFT JOIN sources current_attempt_runner
+  ON current_attempt_runner.workspace_id = current_attempt.workspace_id
+ AND current_attempt_runner.id = current_attempt.runner_source_id
 LEFT JOIN card_read_cursors read_cursor
   ON read_cursor.workspace_id = c.workspace_id
  AND read_cursor.card_id = c.id
@@ -128,6 +134,9 @@ SELECT
         LIMIT 1
     ), 'unknown')::text AS health,
     current_attempt.status AS current_attempt_status,
+    current_attempt.started_at AS current_attempt_started_at,
+    current_attempt_runner.name AS current_attempt_runner_name,
+    current_attempt_runner.kind AS current_attempt_runner_kind,
     COALESCE((
         SELECT a.status
         FROM turn_attempts a
@@ -176,6 +185,9 @@ LEFT JOIN turn_attempts current_attempt
   ON current_attempt.workspace_id = c.workspace_id
  AND current_attempt.card_id = c.id
  AND current_attempt.status IN ('queued', 'running')
+LEFT JOIN sources current_attempt_runner
+  ON current_attempt_runner.workspace_id = current_attempt.workspace_id
+ AND current_attempt_runner.id = current_attempt.runner_source_id
 LEFT JOIN card_read_cursors read_cursor
   ON read_cursor.workspace_id = c.workspace_id
  AND read_cursor.card_id = c.id
@@ -208,6 +220,9 @@ SELECT
         LIMIT 1
     ), 'unknown')::text AS health,
     current_attempt.status AS current_attempt_status,
+    current_attempt.started_at AS current_attempt_started_at,
+    current_attempt_runner.name AS current_attempt_runner_name,
+    current_attempt_runner.kind AS current_attempt_runner_kind,
     COALESCE((
         SELECT a.status
         FROM turn_attempts a
@@ -256,6 +271,9 @@ LEFT JOIN turn_attempts current_attempt
   ON current_attempt.workspace_id = c.workspace_id
  AND current_attempt.card_id = c.id
  AND current_attempt.status IN ('queued', 'running')
+LEFT JOIN sources current_attempt_runner
+  ON current_attempt_runner.workspace_id = current_attempt.workspace_id
+ AND current_attempt_runner.id = current_attempt.runner_source_id
 LEFT JOIN card_read_cursors read_cursor
   ON read_cursor.workspace_id = c.workspace_id
  AND read_cursor.card_id = c.id
@@ -671,6 +689,14 @@ RETURNING *;
 -- name: SetCardNotificationsMuted :one
 UPDATE cards
 SET notifications_muted = sqlc.arg(notifications_muted),
+    updated_at = now()
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND id = sqlc.arg(id)
+RETURNING *;
+
+-- name: SetCardBuiltInAgentEnabled :one
+UPDATE cards
+SET builtin_agent_enabled = sqlc.arg(builtin_agent_enabled),
     updated_at = now()
 WHERE workspace_id = sqlc.arg(workspace_id)
   AND id = sqlc.arg(id)

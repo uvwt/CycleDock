@@ -38,23 +38,24 @@ type SupersededToolApproval struct {
 }
 
 type AgentCardContext struct {
-	DeviceNodeID          string
-	DeviceName            string
-	WorkspaceID           uuid.UUID
-	WorkspaceName         string
-	ProjectID             uuid.UUID
-	ProjectName           string
-	ProjectDescription    string
-	CardID                uuid.UUID
-	CardKind              domain.CardKind
-	CardTitle             string
-	CardDescription       string
-	CardAttachments       []CommentAttachmentRef
-	IsMainDiscussion      bool
-	DiscussionState       string
-	TodoState             string
-	OngoingState          string
-	RequiredConfirmations int32
+	DeviceNodeID            string
+	DeviceName              string
+	WorkspaceID             uuid.UUID
+	WorkspaceName           string
+	ProjectID               uuid.UUID
+	ProjectName             string
+	ProjectDescription      string
+	CardID                  uuid.UUID
+	CardKind                domain.CardKind
+	CardTitle               string
+	CardDescription         string
+	CardAttachments         []CommentAttachmentRef
+	IsMainDiscussion        bool
+	CardBuiltInAgentEnabled bool
+	DiscussionState         string
+	TodoState               string
+	OngoingState            string
+	RequiredConfirmations   int32
 
 	TurnID             uuid.UUID
 	TurnSequence       int64 // 全库全局自增序列，仅用于相对先后排序与游标比较，切勿当作卡片内轮次号
@@ -101,7 +102,7 @@ func (s *Store) LoadAgentCardContext(
 		SELECT
 			w.id, w.name,
 			p.id, p.name, p.description,
-			c.id, c.kind, c.title, c.description, COALESCE(p.main_discussion_id = c.id, false),
+			c.id, c.kind, c.title, c.description, COALESCE(p.main_discussion_id = c.id, false), c.builtin_agent_enabled,
 			c.discussion_state, c.todo_state, c.ongoing_state,
 			c.required_confirmations,
 			t.id, t.sequence,
@@ -152,7 +153,7 @@ func (s *Store) LoadAgentCardContext(
 	`, workspaceID, attemptID, runnerSourceID).Scan(
 		&out.WorkspaceID, &out.WorkspaceName,
 		&out.ProjectID, &out.ProjectName, &out.ProjectDescription,
-		&out.CardID, &out.CardKind, &out.CardTitle, &out.CardDescription, &out.IsMainDiscussion,
+		&out.CardID, &out.CardKind, &out.CardTitle, &out.CardDescription, &out.IsMainDiscussion, &out.CardBuiltInAgentEnabled,
 		&discussionState, &todoState, &ongoingState, &out.RequiredConfirmations,
 		&out.TurnID, &out.TurnSequence, &out.CardTurnNumber, &turnSource, &out.TurnContent, &dispatchMode, &createdAt, &out.DeviceNodeID, &out.DeviceName, &turnIdempotencyKey, &out.PreferredModelRouteID,
 		&sourceEventMessage,

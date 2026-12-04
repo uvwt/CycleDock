@@ -20,22 +20,22 @@ func registerTools(server *mcp.Server, dataStore *store.Store, sessionService *a
 	mcp.AddTool(server, &mcp.Tool{Name: "list_projects", Description: "List Projects in the authenticated CycleDock Workspace. A Project is the board."}, listProjectsHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "list_cards", Description: "List Cards in the authenticated Workspace with current Attempt status, pending Turn count, and Ongoing health."}, listCardsHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "get_card", Description: "Get one Card with bounded durable Timeline, pending Turns, current Attempt, and recent Attempt history."}, getCardHandler(dataStore))
-	mcp.AddTool(server, &mcp.Tool{Name: "get_card_session", Description: "Read a Card's session history (supports discussion, todo, and ongoing cards). Default mode=simple returns clean human-agent conversation bubbles; mode=full returns persisted execution rounds with thinking, tool calls, and tool results (bounded and sanitized)."}, getCardSessionHandler(dataStore, sessionService))
+	mcp.AddTool(server, &mcp.Tool{Name: "get_card_session", Description: "Read a Card's session history (supports discussion, todo, and ongoing cards). Default mode=simple returns clean human-agent conversation bubbles; mode=full returns persisted execution rounds (text, tool calls, and tool results; chain-of-thought is never persisted) with backward sequence pagination (before_sequence) and optional attempt_id/invocation_id filtering."}, getCardSessionHandler(dataStore, sessionService))
 	mcp.AddTool(server, &mcp.Tool{Name: "search_card_session", Description: "Search persisted execution history events of a Card (discussion, todo, or ongoing) by keyword or phrase to recover exact historical evidence."}, searchCardSessionHandler(dataStore, sessionService))
 	mcp.AddTool(server, &mcp.Tool{Name: "list_schedules", Description: "List recurring schedules and their next trigger times for one Ongoing Card. Inspect before creating or changing schedules."}, listSchedulesHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "create_schedule", Description: "Create a daily, weekly, or monthly recurring schedule for an Ongoing Card. Check list_schedules first to avoid duplicate schedules; creation is not retry-idempotent."}, createScheduleHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "update_schedule", Description: "Replace an Ongoing Card schedule rule and set enabled. Read list_schedules first and retain unchanged rule fields; enabled=false pauses a schedule without deleting history."}, updateScheduleHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "delete_schedule", Description: "Remove a schedule from an Ongoing Card. Schedules without Turn history are deleted permanently; schedules with execution history are archived (disabled and hidden) while preserving historical Turns."}, deleteScheduleHandler(dataStore))
-	mcp.AddTool(server, &mcp.Tool{Name: "create_discussion", Description: "Create a Discussion as the entry point for new work. idempotency_key is required for safe retries."}, createDiscussionHandler(dataStore))
-	mcp.AddTool(server, &mcp.Tool{Name: "generate_work", Description: "Generate one Todo or Ongoing Card from an active Discussion. kind is the agent's semantic classification; Todo/Ongoing Cards cannot generate more work. Optional auto_start defaults to true; pass false to backlog the card without auto-starting execution."}, generateWorkHandler(dataStore))
-	mcp.AddTool(server, &mcp.Tool{Name: "update_card", Description: "Update a Card title and/or description without changing workflow state."}, updateCardHandler(dataStore))
+	mcp.AddTool(server, &mcp.Tool{Name: "create_discussion", Description: "Create a Discussion as the entry point for new work. idempotency_key is required for safe retries. Optional builtin_agent_enabled defaults to true."}, createDiscussionHandler(dataStore))
+	mcp.AddTool(server, &mcp.Tool{Name: "generate_work", Description: "Generate one Todo or Ongoing Card from an active Discussion. kind is the agent's semantic classification; Todo/Ongoing Cards cannot generate more work. Optional auto_start and builtin_agent_enabled default to true; pass auto_start=false to backlog without starting execution, or builtin_agent_enabled=false to leave the Card for external MCP clients."}, generateWorkHandler(dataStore))
+	mcp.AddTool(server, &mcp.Tool{Name: "update_card", Description: "Update a Card title, description, and/or builtin_agent_enabled without changing workflow state."}, updateCardHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "move_card", Description: "Move a Todo between todo and working. Agents cannot move directly to Review or Done; use confirm_card for Review and a human for Done."}, moveCardHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "add_comment", Description: "Append durable context to a Card without creating a new Turn. Use create_turn when new work should be queued."}, addCommentHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "create_turn", Description: "Create a durable queued Turn on a Card. It never interrupts the current Attempt and is idempotent by source/key."}, createTurnHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "claim_attempt", Description: "Atomically claim/start the oldest pending Turn for this Card. Repeated claim by the same OAuth Source reuses its current Attempt."}, claimAttemptHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "heartbeat_attempt", Description: "Extend the lease of a running Attempt owned by this OAuth Source. Heartbeat never writes Timeline."}, heartbeatAttemptHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "reply_message", Description: "Publish one separate user-visible message bubble for the authenticated Attempt; may be called multiple times. To send images, use type=text with the images field (direct HTTPS image URLs, up to 8; content may be omitted for an image-only bubble)—never use Markdown ![alt](url) or type=attachment for images (attachment is only for non-image file downloads). end_turn finishes the Attempt, including choice messages; a human answer starts a new Turn."}, replyMessageHandler(dataStore))
-	mcp.AddTool(server, &mcp.Tool{Name: "check_in", Description: "Record healthy, warning, or critical status for an Ongoing Card through the current Attempt. Keep content concise (1-2 sentences of key takeaways or anomalies) and put detailed issues or full context in reply_message bubbles."}, checkInHandler(dataStore))
+	mcp.AddTool(server, &mcp.Tool{Name: "check_in", Description: "Record healthy, warning, or critical status for an active Ongoing Card. Pass attempt_id when reporting inside a claimed running Attempt, or omit attempt_id and pass card_id to record a standalone external check-in directly without creating a Turn. Keep content concise (1-2 sentences of key takeaways or anomalies) and put detailed issues or full context in reply_message or add_comment."}, checkInHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "finish_attempt", Description: "Finish the authenticated Source's current Attempt as completed or failed."}, finishAttemptHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "confirm_card", Description: "Confirm a Working Todo after verification. When required confirmations are reached, CycleDock moves it to Review; only a human can move Review to Done."}, confirmCardHandler(dataStore))
 }
@@ -151,7 +151,7 @@ func createDiscussionHandler(dataStore *store.Store) mcp.ToolHandlerFor[CreateDi
 		}
 		result, err := dataStore.CreateAgentDiscussion(ctx, store.AgentDiscussionCreateParams{
 			WorkspaceID: actor.WorkspaceID, ProjectID: projectID, SourceID: actor.SourceID,
-			IdempotencyKey: input.IdempotencyKey,
+			BuiltInAgentEnabled: input.BuiltInAgentEnabled, IdempotencyKey: input.IdempotencyKey,
 		})
 		if err != nil {
 			return nil, CardOutput{}, stableToolError(err)
@@ -173,7 +173,8 @@ func generateWorkHandler(dataStore *store.Store) mcp.ToolHandlerFor[GenerateWork
 		result, err := dataStore.GenerateWorkFromDiscussion(ctx, store.GenerateWorkParams{
 			WorkspaceID: actor.WorkspaceID, DiscussionID: discussionID, SourceID: actor.SourceID,
 			Kind: domain.CardKind(input.Kind), Title: input.Title, Description: input.Description,
-			RequiredConfirmations: input.RequiredConfirmations, AutoStart: input.AutoStart, IdempotencyKey: input.IdempotencyKey,
+			RequiredConfirmations: input.RequiredConfirmations, AutoStart: input.AutoStart,
+			BuiltInAgentEnabled: input.BuiltInAgentEnabled, IdempotencyKey: input.IdempotencyKey,
 		})
 		if err != nil {
 			return nil, CardOutput{}, stableToolError(err)
@@ -196,21 +197,24 @@ func updateCardHandler(dataStore *store.Store) mcp.ToolHandlerFor[UpdateCardInpu
 		if err != nil {
 			return nil, CardOutput{}, err
 		}
-		current, err := dataStore.GetCard(ctx, actor.WorkspaceID, cardID)
-		if err != nil {
-			return nil, CardOutput{}, stableToolError(err)
+		if input.Title == nil && input.Description == nil && input.BuiltInAgentEnabled == nil {
+			return nil, CardOutput{}, errors.New("INVALID_REQUEST: at least one of title, description, or builtin_agent_enabled is required")
 		}
-		title, description := current.Title, current.Description
+		var params store.UpdateCardParams
 		if input.Title != nil {
-			title = strings.TrimSpace(*input.Title)
+			title := strings.TrimSpace(*input.Title)
+			if title == "" {
+				return nil, CardOutput{}, errors.New("INVALID_REQUEST: title cannot be empty")
+			}
+			params.Title = &title
 		}
 		if input.Description != nil {
-			description = strings.TrimSpace(*input.Description)
+			desc := strings.TrimSpace(*input.Description)
+			params.Description = &desc
 		}
-		if title == "" {
-			return nil, CardOutput{}, errors.New("INVALID_REQUEST: title cannot be empty")
-		}
-		card, err := dataStore.UpdateCardText(ctx, actor.WorkspaceID, cardID, title, description)
+		params.BuiltInAgentEnabled = input.BuiltInAgentEnabled
+
+		card, err := dataStore.UpdateCard(ctx, actor.WorkspaceID, cardID, params)
 		if err != nil {
 			return nil, CardOutput{}, stableToolError(err)
 		}
@@ -404,22 +408,59 @@ func checkInHandler(dataStore *store.Store) mcp.ToolHandlerFor[CheckInInput, Eve
 		if err != nil {
 			return nil, EventOutput{}, err
 		}
-		attemptID, err := parseUUID(input.AttemptID, "attempt_id")
-		if err != nil {
-			return nil, EventOutput{}, err
-		}
-		attempt, err := dataStore.GetAttempt(ctx, actor.WorkspaceID, attemptID)
-		if err != nil {
-			return nil, EventOutput{}, stableToolError(err)
-		}
-		status := domain.CheckinStatus(input.Status)
+		status := domain.CheckinStatus(strings.TrimSpace(input.Status))
 		if status != domain.CheckinHealthy && status != domain.CheckinWarning && status != domain.CheckinCritical {
 			return nil, EventOutput{}, errors.New("INVALID_REQUEST: status must be healthy, warning, or critical")
 		}
-		eventID, reused, err := dataStore.AddAttemptEvent(ctx, store.AttemptEventParams{
-			WorkspaceID: actor.WorkspaceID, CardID: attempt.CardID,
-			AttemptID: attemptID, RunnerSourceID: actor.SourceID,
-			Type: domain.EventTypeCheckin, Content: input.Content, Checkin: &status,
+
+		attemptIDRaw := strings.TrimSpace(input.AttemptID)
+		cardIDRaw := strings.TrimSpace(input.CardID)
+		if attemptIDRaw == "" && cardIDRaw == "" {
+			return nil, EventOutput{}, errors.New("INVALID_REQUEST: either attempt_id or card_id is required")
+		}
+
+		if attemptIDRaw != "" {
+			attemptID, err := parseUUID(attemptIDRaw, "attempt_id")
+			if err != nil {
+				return nil, EventOutput{}, err
+			}
+			var expectedCardID uuid.UUID
+			if cardIDRaw != "" {
+				expectedCardID, err = parseUUID(cardIDRaw, "card_id")
+				if err != nil {
+					return nil, EventOutput{}, err
+				}
+			}
+			attempt, err := dataStore.GetAttempt(ctx, actor.WorkspaceID, attemptID)
+			if err != nil {
+				return nil, EventOutput{}, stableToolError(err)
+			}
+			// 同时传 attempt_id 和 card_id 时显式核对归属，避免写错卡片却静默成功。
+			if expectedCardID != uuid.Nil && attempt.CardID != expectedCardID {
+				return nil, EventOutput{}, errors.New("INVALID_REQUEST: card_id does not match attempt_id")
+			}
+			eventID, reused, err := dataStore.AddAttemptEvent(ctx, store.AttemptEventParams{
+				WorkspaceID: actor.WorkspaceID, CardID: attempt.CardID,
+				AttemptID: attemptID, RunnerSourceID: actor.SourceID,
+				Type: domain.EventTypeCheckin, Content: input.Content, Checkin: &status,
+				IdempotencyKey: input.IdempotencyKey,
+			})
+			if err != nil {
+				return nil, EventOutput{}, stableToolError(err)
+			}
+			return nil, EventOutput{EventID: eventID.String(), Reused: reused}, nil
+		}
+
+		cardID, err := parseUUID(cardIDRaw, "card_id")
+		if err != nil {
+			return nil, EventOutput{}, err
+		}
+		eventID, reused, err := dataStore.AddAgentCheckIn(ctx, store.AgentCheckInParams{
+			WorkspaceID:    actor.WorkspaceID,
+			CardID:         cardID,
+			SourceID:       actor.SourceID,
+			Status:         status,
+			Content:        input.Content,
 			IdempotencyKey: input.IdempotencyKey,
 		})
 		if err != nil {
@@ -499,7 +540,8 @@ func cardView(card db.Card, projectName, health string) CardView {
 	view := CardView{
 		ID: card.ID.String(), ProjectID: card.ProjectID.String(), ProjectName: projectName,
 		Kind: card.Kind, Title: card.Title, Description: card.Description,
-		RequiredConfirmations: card.RequiredConfirmations, Health: health,
+		RequiredConfirmations: card.RequiredConfirmations, BuiltInAgentEnabled: card.BuiltinAgentEnabled,
+		Health: health,
 	}
 	if card.DiscussionState.Valid {
 		view.DiscussionState = card.DiscussionState.String
@@ -520,7 +562,8 @@ func cardSummaryView(card db.ListWorkspaceCardSummariesRow) CardView {
 	view := CardView{
 		ID: card.ID.String(), ProjectID: card.ProjectID.String(), ProjectName: card.ProjectName,
 		Kind: card.Kind, Title: card.Title, Description: card.Description,
-		RequiredConfirmations: card.RequiredConfirmations, Health: card.Health,
+		RequiredConfirmations: card.RequiredConfirmations, BuiltInAgentEnabled: card.BuiltinAgentEnabled,
+		Health:           card.Health,
 		PendingTurnCount: card.PendingTurnCount,
 	}
 	if card.DiscussionState.Valid {

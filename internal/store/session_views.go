@@ -32,6 +32,10 @@ type SessionAttemptView struct {
 	CreatedAt        time.Time
 	StartedAt        *time.Time
 	FinishedAt       *time.Time
+
+	// 认领执行方，仅由 CurrentAttemptView 填充，用于卡片详情展示当前认领来源。
+	RunnerName string
+	RunnerKind domain.SourceKind
 }
 
 type PendingTurnView struct {
@@ -141,10 +145,13 @@ func (s *Store) CurrentAttemptView(
 			a.attempt_number, a.reason, a.retry_of_attempt_id, a.status,
 			false,
 			a.current_stage, a.progress_summary,
-			a.error_summary, a.created_at, a.started_at, a.finished_at
+			a.error_summary, a.created_at, a.started_at, a.finished_at,
+			COALESCE(runner.name, ''), COALESCE(runner.kind, '')
 		FROM turn_attempts a
 		JOIN card_turns t
 		  ON t.workspace_id=a.workspace_id AND t.card_id=a.card_id AND t.id=a.turn_id
+		LEFT JOIN sources runner
+		  ON runner.workspace_id=a.workspace_id AND runner.id=a.runner_source_id
 		WHERE a.workspace_id=$1 AND a.card_id=$2
 		  AND a.status IN ('queued','running')
 		  AND COALESCE(t.idempotency_key, '') NOT LIKE 'builtin-proactive:%'
@@ -156,6 +163,7 @@ func (s *Store) CurrentAttemptView(
 		&out.AttemptNumber, &out.Reason, &out.RetryOfAttemptID, &out.Status, &out.CanRetry,
 		&out.CurrentStage, &out.ProgressSummary,
 		&out.ErrorSummary, &out.CreatedAt, &startedAt, &finishedAt,
+		&out.RunnerName, &out.RunnerKind,
 	)
 	if errors.Is(err, sqldb.ErrNoRows) {
 		return nil, nil

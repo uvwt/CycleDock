@@ -113,3 +113,26 @@ func TestChatStreamParsesResponseModel(t *testing.T) {
 	}
 }
 
+func TestChatStreamCapturesReasoningAndThoughtSignatureWithoutLeakingToTextDelta(t *testing.T) {
+	data := strings.Join([]string{
+		`data: {"choices":[{"delta":{"reasoning_content":"先检查"}}]}`,
+		`data: {"choices":[{"delta":{"reasoning_content":"状态再调用工具"}}]}`,
+		`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_sig","type":"function","function":{"name":"inspect","arguments":"{\"id\":1}"},"extra_content":{"google":{"thought_signature":"sig-token-abc"}}}]}}]}`,
+		`data: {"choices":[{"delta":{"content":"正在检查"}}]}`,
+		`data: [DONE]`,
+	}, "\n")
+	var deltas []string
+	got, err := readChatStream(strings.NewReader(data), func(s string) { deltas = append(deltas, s) }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(deltas, "") != "正在检查" {
+		t.Fatalf("onDelta leaked reasoning text: %v", deltas)
+	}
+	if got.Reasoning == nil || got.Reasoning.Field != ReasoningFieldContent || got.Reasoning.Text != "先检查状态再调用工具" {
+		t.Fatalf("unexpected reasoning: %+v", got.Reasoning)
+	}
+	if len(got.ToolCalls) != 1 || got.ToolCalls[0].ThoughtSignature != "sig-token-abc" {
+		t.Fatalf("unexpected tool calls: %+v", got.ToolCalls)
+	}
+}

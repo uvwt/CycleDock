@@ -9,7 +9,7 @@ import {
 } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
-import { BellOff, Expand, ShieldCheck, X } from "lucide-react";
+import { BellOff, BotOff, Expand, ShieldCheck, X } from "lucide-react";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { api } from "../../shared/api/client";
@@ -71,6 +71,7 @@ const BUBBLE_BOTTOM_STORAGE_KEY = "cycledock.main-chat.bubble-bottom";
 export interface MainChatDockHeaderProps {
   title: string;
   isMainMuted: boolean;
+  isExternalOnly?: boolean;
   canExpand: boolean;
   whitelistCount?: number;
   whitelistsOpen?: boolean;
@@ -87,6 +88,7 @@ export interface MainChatDockHeaderProps {
 export function MainChatDockHeader({
   title,
   isMainMuted,
+  isExternalOnly = false,
   canExpand,
   whitelistCount = 0,
   whitelistsOpen = false,
@@ -119,6 +121,12 @@ export function MainChatDockHeader({
           <BellOff
             aria-label={t("通知已静音")}
             className="size-3 shrink-0 text-muted-foreground/80"
+          />
+        )}
+        {isExternalOnly && (
+          <BotOff
+            aria-label={t("仅外部认领")}
+            className="size-3 shrink-0 text-amber-600 dark:text-amber-400"
           />
         )}
       </div>
@@ -986,6 +994,10 @@ export function MainChatDock() {
           <MainChatDockHeader
             title={card?.title || t("主聊天")}
             isMainMuted={isMainMuted}
+            isExternalOnly={
+              (card?.builtin_agent_enabled ?? main.data?.builtin_agent_enabled) ===
+              false
+            }
             canExpand={Boolean(cardID)}
             whitelistCount={toolWhitelistCount}
             whitelistsOpen={showWhitelistsPopover}
@@ -1117,7 +1129,11 @@ export function MainChatDock() {
               <ConversationComposer
                 cardID={cardID}
                 projectID={projectID}
-                selectedRouteId={main.data?.preferred_model_route_id}
+                selectedRouteId={main.data?.preferred_model_route_id ?? null}
+                cardBuiltInAgentEnabled={
+                  card?.builtin_agent_enabled ??
+                  main.data?.builtin_agent_enabled
+                }
                 comment={comment}
                 setComment={setComment}
                 images={composerImages.items}

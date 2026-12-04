@@ -1,4 +1,12 @@
+import { useTranslation } from "react-i18next";
 import { getCardVisualStatus, type CardVisualStatus } from "../lib/card-focus";
+import {
+  EXTERNAL_CLAIM_DOT_CLASS,
+  EXTERNAL_CLAIM_PING_CLASS,
+  formatClaimSummary,
+  getCardClaim,
+  type CardClaimFields,
+} from "../lib/card-claim";
 
 export { getCardVisualStatus, type CardVisualStatus };
 
@@ -7,23 +15,41 @@ export function CardStatusDot({
   muted = false,
   className = "",
   animateAnswering = true,
+  claim,
 }: {
   status: CardVisualStatus;
   muted?: boolean;
   className?: string;
   animateAnswering?: boolean;
+  /** 传入卡片摘要后，回答中的状态点会按认领来源换色并在悬停提示认领时间。 */
+  claim?: CardClaimFields;
 }) {
+  const { t } = useTranslation();
+
   if (status === "answering") {
+    // 内置 Cycle 保持原有翡翠绿；外部客户端认领改用紫罗兰，一眼区分执行方。
+    const cardClaim = getCardClaim(claim);
+    const external = cardClaim?.external ?? false;
     return (
       <span
         className={`relative flex size-2.5 shrink-0 items-center justify-center ${className}`}
-        title="Agent 正在回答…"
+        title={cardClaim ? formatClaimSummary(cardClaim, t) : t("Agent 正在回答…")}
         aria-label="Agent 正在回答…"
       >
         {animateAnswering ? (
-          <span className="absolute inline-flex size-2 animate-ping rounded-full bg-emerald-400 opacity-75" />
+          <span
+            className={`absolute inline-flex size-2 animate-ping rounded-full opacity-75 ${
+              external ? EXTERNAL_CLAIM_PING_CLASS : "bg-emerald-400"
+            }`}
+          />
         ) : null}
-        <span className="relative inline-flex size-2 rounded-full bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.5)]" />
+        <span
+          className={`relative inline-flex size-2 rounded-full ${
+            external
+              ? EXTERNAL_CLAIM_DOT_CLASS
+              : "bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.5)]"
+          }`}
+        />
       </span>
     );
   }

@@ -44,10 +44,11 @@ const { TooltipProvider } = await server.ssrLoadModule(
 const { ProjectContext } = await server.ssrLoadModule(
   "/src/app/project-context.ts",
 );
-const { ModelSelection } = await server.ssrLoadModule(
-  "/src/features/models/model-selection.ts",
-);
 const { api: apiClient } = await server.ssrLoadModule("/src/shared/api/client.ts");
+const { canSendWithAgentStatus } = await server.ssrLoadModule(
+  "/src/features/models/useAgentStatus.ts",
+);
+const { keys: queryKeys } = await server.ssrLoadModule("/src/app/query.ts");
 const { default: SettingsPage } = await server.ssrLoadModule(
   "/src/features/settings/SettingsPage.tsx",
 );
@@ -59,6 +60,7 @@ const {
 const { ToolApprovalCard } = await server.ssrLoadModule(
   "/src/features/timeline/ToolApprovalCard.tsx",
 );
+const { i18n } = await server.ssrLoadModule("/src/shared/preferences.ts");
 const queryClient = new QueryClient();
 queryClient.setQueryData(["agent-status"], { model_configured: true });
 function renderToStaticMarkup(element) {
@@ -81,9 +83,9 @@ function renderToStaticMarkup(element) {
             },
           },
           createElement(
-            ModelSelection.Provider,
-            { value: { selectedRouteId: null, selectRouteId() {} } },
-            createElement(TooltipProvider, null, element),
+            TooltipProvider,
+            null,
+            element,
           ),
         ),
       ),
@@ -127,6 +129,7 @@ function render(events, execution = attempt, live = null) {
       attemptHistory: current ? [] : [execution],
       onCancelTurn() {},
       onRetryAttempt() {},
+      onChooseOption() {},
     }),
   );
 }
@@ -212,7 +215,7 @@ test("最终 Message 展示完成耗时，过程消息不重复附加状态", ()
   assert.equal((html.match(/data-execution-id=/g) || []).length, 1);
 });
 
-test("选择消息只展示一次问题正文", () => {
+test("选择气泡把选项渲染成按钮，不再拼编号文本", () => {
   const choice = {
     ...result,
     type: "message",
@@ -235,8 +238,44 @@ test("选择消息只展示一次问题正文", () => {
     progress_summary: "请选择部署目标",
   });
   assert.equal((html.match(/请选择部署目标/g) || []).length, 1);
-  assert.match(html, /目标 A/);
-  assert.match(html, /目标 B/);
+  // 选项必须渲染成按钮，且当前问题尚未被回答时保持可点
+  assert.match(html, /<button[^>]*data-choice-option="a"[^>]*>目标 A<\/button>/);
+  assert.match(html, /<button[^>]*data-choice-option="b"[^>]*>目标 B<\/button>/);
+  assert.doesNotMatch(html, /data-choice-option="a"[^>]*disabled=""/);
+  // 正文与引用里不应再出现旧的编号列表写法
+  assert.doesNotMatch(html, /1\. 目标 A/);
+});
+
+test("选择气泡被人类回答后选项保留但置灰", () => {
+  const choice = {
+    ...result,
+    id: "choice",
+    type: "message",
+    content: "",
+    sequence: 2,
+    message: {
+      type: "choice",
+      end_turn: true,
+      widget: {
+        question: "请选择部署目标",
+        options: [{ value: "a", label: "目标 A" }],
+      },
+    },
+  };
+  const answered = {
+    id: "input-2",
+    type: "comment",
+    actor_kind: "human",
+    content: "a",
+    sequence: 3,
+    created_at: "2026-10-29T00:01:00Z",
+  };
+  const html = render([comment, choice, answered], {
+    ...attempt,
+    status: "completed",
+    progress_summary: "请选择部署目标",
+  });
+  assert.match(html, /data-choice-option="a"[^>]*disabled=""/);
 });
 
 function chatEvent(
@@ -814,6 +853,7 @@ test("选择气泡正常完成并展示耗时，不占用等待状态", () => {
   assert.doesNotMatch(html, /等待你的回复|系统触发/);
   assert.match(html, /请选择主题/);
   assert.match(html, /生活/);
+  assert.match(html, /data-choice-option="a"/);
   assert.doesNotMatch(html, /border-l-2/);
   assert.equal((html.match(/执行完成/g) || []).length, 1);
   assert.equal((html.match(/data-execution-id=/g) || []).length, 1);
@@ -2543,4 +2583,407 @@ test("气泡轻引用按正文复杂度自动切换行内混排与顶部单行�
   assert.ok(composerHtml.includes('data-testid="chat-reply-bar"'));
   assert.ok(composerHtml.includes("请确认暗色模式下的对比度与浮层边界夹紧"));
   assert.equal(composerHtml.includes("border-l-3"), false);
+});
+
+test("卡片级内置 Cycle Agent 开关：单卡关闭允许无模型排队发送，全局关闭时单卡开关禁用且保留单卡偏好", () => {
+  // 1. 纯逻辑：单卡关闭或全局关闭时，即使未配置模型路由（model_configured=false）也允许发送消息排队。
+  assert.equal(
+    canSendWithAgentStatus(
+      {
+        model_configured: false,
+        builtin_agent_enabled: true,
+        builtin_agent_runtime_enabled: true,
+      },
+      true,
+    ),
+    false,
+  );
+  assert.equal(
+    canSendWithAgentStatus(
+      {
+        model_configured: false,
+        builtin_agent_enabled: true,
+        builtin_agent_runtime_enabled: true,
+      },
+      false,
+    ),
+    true,
+  );
+  assert.equal(
+    canSendWithAgentStatus(
+      {
+        model_configured: false,
+        builtin_agent_enabled: false,
+        builtin_agent_runtime_enabled: true,
+      },
+      true,
+    ),
+    true,
+  );
+
+  const prevStatus = queryClient.getQueryData(queryKeys.agentStatus);
+  try {
+    // 2. 工作区开启但未配置模型路由 + 单卡关闭：展示非阻塞单卡队列提示，发送按钮不被锁定。
+    queryClient.setQueryData(queryKeys.agentStatus, {
+      model_configured: false,
+      builtin_agent_enabled: true,
+      builtin_agent_runtime_enabled: true,
+    });
+    const offComposerHtml = renderToStaticMarkup(
+      createElement(ConversationComposer, {
+        cardID: "card-off",
+        projectID: "proj-1",
+        cardBuiltInAgentEnabled: false,
+        comment: "等待外部认领的指令",
+        setComment() {},
+        blocked: false,
+        hasCurrent: false,
+        sendPending: false,
+        streamConnected: true,
+        cancelPending: false,
+        onSubmit() {},
+        onCancel() {},
+      }),
+    );
+    assert.ok(
+      offComposerHtml.includes('data-testid="card-builtin-agent-disabled-notice"'),
+    );
+    assert.ok(
+      offComposerHtml.includes(
+        "本卡片已关闭内置 Cycle Agent，新消息将保留在待处理队列，等待外部 MCP 客户端认领。",
+      ),
+    );
+    const submitButtonMatch = offComposerHtml.match(/<button[^>]*type="submit"[^>]*>/);
+    assert.ok(submitButtonMatch, "expected submit button");
+    assert.doesNotMatch(submitButtonMatch[0], /\sdisabled(?:=""|\s|>)/);
+
+    // 3. 详情卡片：单卡开启态 vs 单卡关闭态 vs 全局关闭时单卡置灰但保留偏好值（aria-checked="true"）。
+    const baseCard = {
+      id: "todo-card-switch",
+      project_id: "proj-1",
+      kind: "todo",
+      title: "验证单卡开关",
+      description: "",
+      todo_state: "todo",
+      builtin_agent_enabled: true,
+      created_at: "2026-12-02T10:00:00Z",
+      updated_at: "2026-12-02T10:00:00Z",
+    };
+
+    const enabledDetailHtml = renderToStaticMarkup(
+      createElement(CardHeaderInfoCard, {
+        card: baseCard,
+        projectCards: [baseCard],
+      }),
+    );
+    assert.ok(
+      enabledDetailHtml.includes('data-testid="card-detail-builtin-agent-switch"'),
+    );
+    assert.ok(enabledDetailHtml.includes('aria-checked="true"'));
+    assert.ok(enabledDetailHtml.includes("自动认领本卡待处理任务"));
+
+    const disabledCardHtml = renderToStaticMarkup(
+      createElement(CardHeaderInfoCard, {
+        card: { ...baseCard, builtin_agent_enabled: false },
+        projectCards: [{ ...baseCard, builtin_agent_enabled: false }],
+      }),
+    );
+    assert.ok(disabledCardHtml.includes('aria-checked="false"'));
+    assert.ok(disabledCardHtml.includes("已关闭，待处理队列留给外部 MCP 客户端"));
+
+    queryClient.setQueryData(queryKeys.agentStatus, {
+      model_configured: true,
+      builtin_agent_enabled: false,
+      builtin_agent_runtime_enabled: true,
+    });
+    const globalDisabledHtml = renderToStaticMarkup(
+      createElement(CardHeaderInfoCard, {
+        card: baseCard, // 单卡自身仍为 true，不得被全局关闭覆盖
+        projectCards: [baseCard],
+      }),
+    );
+    assert.ok(
+      globalDisabledHtml.includes("工作区或服务端已关闭内置 Cycle Agent"),
+    );
+    const switchMatch = globalDisabledHtml.match(
+      /<button[^>]*data-testid="card-detail-builtin-agent-switch"[^>]*>/,
+    );
+    assert.ok(switchMatch, "expected card-detail-builtin-agent-switch button");
+    assert.ok(switchMatch[0].includes('aria-checked="true"'));
+    assert.match(switchMatch[0], /\sdisabled(?:=""|\s|>)/);
+
+    // 4. WorkSidebar：单卡关闭时展示轻量外部认领标识。
+    const sidebarHtml = renderToStaticMarkup(
+      createElement(WorkSidebar, {
+        cards: [
+          {
+            ...baseCard,
+            id: "todo-ext",
+            title: "外部执行卡",
+            todo_state: "working",
+            builtin_agent_enabled: false,
+          },
+        ],
+        activeCardID: "todo-ext",
+        onSelect() {},
+      }),
+    );
+    assert.ok(sidebarHtml.includes('data-testid="sidebar-external-badge"'));
+  } finally {
+    queryClient.setQueryData(queryKeys.agentStatus, prevStatus);
+  }
+});
+
+test("跨卡片委派与非跨卡片外部评论在标签、链接和颜色样式上严格区分", async () => {
+  const delegated = {
+    id: "evt-delegate-1",
+    sequence: 1,
+    type: "comment",
+    actor_kind: "cycle_agent",
+    actor_name: "Cycle Agent",
+    source_card_id: "card-source-42",
+    source_card_title: "主控讨论：前端样式排查",
+    content: "请协助核查发布前样式清单。",
+    created_at: "2026-12-02T10:00:00Z",
+  };
+  const externalMcp = {
+    id: "evt-external-mcp-1",
+    sequence: 2,
+    type: "comment",
+    actor_kind: "oauth_client",
+    actor_name: "Google Antigravity",
+    content: "已接手本任务，先排查时间线渲染逻辑。",
+    created_at: "2026-12-02T10:01:00Z",
+  };
+  const directAgent = {
+    id: "evt-direct-agent-1",
+    sequence: 3,
+    type: "comment",
+    actor_kind: "cycle_agent",
+    actor_name: "Cycle Agent",
+    content: "补充说明：已完成本卡片上下文同步。",
+    created_at: "2026-12-02T10:02:00Z",
+  };
+
+  const renderEvents = (events) =>
+    renderToStaticMarkup(
+      createElement(ConversationView, {
+        events,
+        live: null,
+        cardKind: "todo",
+        pendingTurns: [],
+        currentAttempt: null,
+        attemptHistory: [],
+        onRetryAttempt() {},
+      }),
+    );
+
+  // 1. 跨卡片委派：保留 indigo 靛蓝色、来源卡片链接与「跨卡片委派」标签
+  const delegateHtml = renderEvents([delegated]);
+  assert.match(delegateHtml, /跨卡片委派/);
+  assert.match(delegateHtml, /主控讨论：前端样式排查/);
+  assert.match(delegateHtml, /href="\/cards\/card-source-42"/);
+  assert.match(delegateHtml, /border-indigo-200/);
+  assert.match(delegateHtml, /bg-indigo-50/);
+  assert.doesNotMatch(delegateHtml, /外部评论|border-teal-|bg-teal-/);
+
+  // 2. 外部 MCP 客户端直接评论：展示「外部评论」与 teal 青绿色，不误标为跨卡片委派
+  const externalHtml = renderEvents([externalMcp]);
+  assert.match(externalHtml, /Google Antigravity/);
+  assert.match(externalHtml, /外部评论/);
+  assert.match(externalHtml, /border-teal-200/);
+  assert.match(externalHtml, /bg-teal-50/);
+  assert.match(externalHtml, /dark:border-teal-700/);
+  assert.match(externalHtml, /dark:bg-teal-950/);
+  assert.doesNotMatch(externalHtml, /跨卡片委派|border-indigo-|bg-indigo-/);
+
+  // 3. 非跨卡片的普通 Agent comment（无 source_card_id）同样归入外部评论样式
+  const directAgentHtml = renderEvents([directAgent]);
+  assert.match(directAgentHtml, /外部评论/);
+  assert.match(directAgentHtml, /border-teal-200/);
+  assert.doesNotMatch(directAgentHtml, /跨卡片委派|border-indigo-/);
+
+  // 4. 英文 i18n 同步区分 Delegated 与 External comment
+  const prevLang = i18n.language;
+  await i18n.changeLanguage("en");
+  try {
+    const enHtml = renderEvents([delegated, externalMcp]);
+    assert.match(enHtml, /Delegated/);
+    assert.match(enHtml, /External comment/);
+    assert.match(enHtml, /View source session: 主控讨论：前端样式排查/);
+  } finally {
+    await i18n.changeLanguage(prevLang || "zh");
+  }
+});
+
+test("跨卡片委派、外部评论与常规回复不跨语义合并，保留各自来源标签", () => {
+  const events = [
+    {
+      id: "evt-grp-1",
+      sequence: 1,
+      type: "message",
+      actor_kind: "oauth_client",
+      actor_name: "Google Antigravity",
+      content: "上一轮回复内容",
+      created_at: "2026-12-02T10:00:00Z",
+    },
+    {
+      id: "evt-grp-2",
+      sequence: 2,
+      type: "comment",
+      actor_kind: "oauth_client",
+      actor_name: "Google Antigravity",
+      content: "外部客户端补充备注",
+      created_at: "2026-12-02T10:01:00Z",
+    },
+    {
+      id: "evt-grp-3",
+      sequence: 3,
+      type: "comment",
+      actor_kind: "cycle_agent",
+      actor_name: "Cycle Agent",
+      source_card_id: "card-src-a",
+      source_card_title: "源卡片 A",
+      content: "来自源卡片 A 的委派",
+      created_at: "2026-12-02T10:02:00Z",
+    },
+    {
+      id: "evt-grp-4",
+      sequence: 4,
+      type: "comment",
+      actor_kind: "cycle_agent",
+      actor_name: "Cycle Agent",
+      source_card_id: "card-src-b",
+      source_card_title: "源卡片 B",
+      content: "来自源卡片 B 的委派",
+      created_at: "2026-12-02T10:03:00Z",
+    },
+    {
+      id: "evt-grp-5",
+      sequence: 5,
+      type: "message",
+      actor_kind: "cycle_agent",
+      actor_name: "Cycle Agent",
+      content: "当前卡片自身回复",
+      created_at: "2026-12-02T10:04:00Z",
+    },
+  ];
+
+  const html = renderToStaticMarkup(
+    createElement(ConversationView, {
+      events,
+      live: null,
+      cardKind: "todo",
+      pendingTurns: [],
+      currentAttempt: null,
+      attemptHistory: [],
+      onRetryAttempt() {},
+    }),
+  );
+
+  assert.deepEqual(groupStarts(html), [true, true, true, true, true]);
+  assert.match(html, /外部评论/);
+  assert.match(html, /href="\/cards\/card-src-a"/);
+  assert.match(html, /href="\/cards\/card-src-b"/);
+});
+
+test("外部 MCP 客户端写入的原生气泡与内置 Agent 共用同一套渲染", () => {
+  // 外部 AI 通过 MCP reply_message 写入时 actor_kind 落 oauth_client，
+  // 气泡字段与内置 Agent 完全一致，这里逐类断言四类气泡都能正常渲染。
+  const externalEvents = [
+    {
+      id: "evt-ext-text",
+      sequence: 1,
+      type: "message",
+      actor_kind: "oauth_client",
+      actor_name: "Antigravity",
+      content: "外部客户端写入的正文",
+      created_at: "2026-12-02T10:00:00Z",
+      message: { type: "text", content: "外部客户端写入的正文" },
+    },
+    {
+      id: "evt-ext-images",
+      sequence: 2,
+      type: "message",
+      actor_kind: "oauth_client",
+      actor_name: "Antigravity",
+      content: "外部客户端附带的截图",
+      created_at: "2026-12-02T10:01:00Z",
+      message: {
+        type: "text",
+        content: "外部客户端附带的截图",
+        images: [
+          "https://example.com/ext-a.png",
+          "https://example.com/ext-b.png",
+        ],
+      },
+    },
+    {
+      id: "evt-ext-choice",
+      sequence: 3,
+      type: "message",
+      actor_kind: "oauth_client",
+      actor_name: "Antigravity",
+      content: "",
+      created_at: "2026-12-02T10:02:00Z",
+      message: {
+        type: "choice",
+        end_turn: true,
+        widget: {
+          question: "外部客户端请你选择",
+          options: [
+            { value: "a", label: "继续" },
+            { value: "b", label: "停止" },
+          ],
+        },
+      },
+    },
+    {
+      id: "evt-ext-attachment",
+      sequence: 4,
+      type: "message",
+      actor_kind: "oauth_client",
+      actor_name: "Antigravity",
+      content: "外部客户端附带的文件",
+      created_at: "2026-12-02T10:03:00Z",
+      message: {
+        type: "attachment",
+        content: "外部客户端附带的文件",
+        url: "https://example.com/ext-report.pdf",
+        alt: "外部报告 PDF",
+      },
+    },
+  ];
+
+  const html = renderToStaticMarkup(
+    createElement(ConversationView, {
+      events: externalEvents,
+      live: null,
+      cardKind: "discussion",
+      pendingTurns: [],
+      currentAttempt: null,
+      attemptHistory: [],
+      onRetryAttempt() {},
+    }),
+  );
+
+  // text：正文可见，发送者展示外部客户端名称
+  assert.ok(html.includes("外部客户端写入的正文"));
+  assert.ok(html.includes("Antigravity"));
+
+  // images：走统一图片网格，数量与直链都落到 DOM 上
+  assert.ok(html.includes('data-testid="message-image-gallery"'));
+  assert.ok(html.includes('data-image-count="2"'));
+  assert.ok(html.includes("https://example.com/ext-a.png"));
+  assert.ok(html.includes("https://example.com/ext-b.png"));
+
+  // choice：问题正文与选项按钮都要出现
+  assert.ok(html.includes("外部客户端请你选择"));
+  assert.ok(html.includes("继续"));
+  assert.ok(html.includes("停止"));
+
+  // attachment：渲染成可点击下载链接，文案优先用 alt
+  assert.ok(html.includes('href="https://example.com/ext-report.pdf"'));
+  assert.ok(html.includes("外部报告 PDF"));
+  assert.ok(html.includes('rel="noopener noreferrer"'));
 });

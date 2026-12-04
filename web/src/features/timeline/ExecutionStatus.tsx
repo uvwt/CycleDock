@@ -8,6 +8,10 @@ import { BubbleRetryMenu } from "./BubbleRetryMenu";
 import { RichText } from "./RichText";
 import { ChatBubbleMessage, MessageLoading } from "../../shared/ui/chat";
 import { Button, HintTooltip } from "../../shared/ui/components";
+import {
+  EXTERNAL_CLAIM_TEXT_CLASS,
+  type CardClaim,
+} from "../../shared/lib/card-claim";
 
 const attemptLabels: Record<string, string> = {
   queued: "等待执行",
@@ -165,6 +169,7 @@ export function AttemptMetadata({
 function AgentAttempt({
   attempt,
   live,
+  claim,
   showSender = true,
   cardKind,
   cardPreferredRouteID,
@@ -174,6 +179,7 @@ function AgentAttempt({
 }: {
   attempt: ExecutionAttempt;
   live?: LiveAttempt | null;
+  claim?: CardClaim | null;
   showSender?: boolean;
   cardKind?: CardKind;
   cardPreferredRouteID?: string | null;
@@ -204,6 +210,11 @@ function AgentAttempt({
   );
   const runningStartedAt =
     execution?.started_at || (sameLiveAttempt ? live?.startedAt : undefined);
+  const runningClaim = attempt.kind === "current" ? claim : null;
+  const isExternalClaim = Boolean(runningClaim?.external);
+  const runningSenderName = isExternalClaim
+    ? runningClaim?.runnerName || t("外部认领")
+    : "Cycle";
   const showRunningDevice = Boolean(
     status === "running" &&
     sameLiveAttempt &&
@@ -219,7 +230,15 @@ function AgentAttempt({
         <div className="min-w-0 flex-1">
           {showRunningHeader && (
             <div className="flex flex-wrap items-center gap-x-2 text-xs font-medium text-sky-700">
-              <span className="font-semibold text-muted-foreground">Cycle</span>
+              <span
+                className={
+                  isExternalClaim
+                    ? `font-semibold ${EXTERNAL_CLAIM_TEXT_CLASS}`
+                    : "font-semibold text-muted-foreground"
+                }
+              >
+                {runningSenderName}
+              </span>
               <span className="select-none text-[10px] text-muted-foreground/40">
                 •
               </span>
@@ -386,6 +405,7 @@ function AgentAttempt({
 
 type ExecutionActions = {
   live?: LiveAttempt | null;
+  claim?: CardClaim | null;
   cardKind?: CardKind;
   cardPreferredRouteID?: string | null;
   retryingAttemptID?: string;

@@ -353,6 +353,16 @@ const cards = [
     updated_at: now(),
   },
   {
+    id: "discussion-2",
+    project_id: project.id,
+    kind: "discussion",
+    title: "讨论告警通知渠道",
+    description: "确认告警走邮件还是即时通知。",
+    discussion_state: "active",
+    created_at: now(),
+    updated_at: now(),
+  },
+  {
     id: "discussion-b",
     project_id: secondProject.id,
     kind: "discussion",
@@ -382,6 +392,9 @@ const cards = [
     description: "重点检查最近24小时的 Docker 和系统错误日志",
     todo_state: "working",
     current_attempt_status: "running",
+    current_attempt_started_at: new Date(Date.now() - 8 * 60 * 1000).toISOString(),
+    current_attempt_runner_name: "Cycle Agent",
+    current_attempt_runner_kind: "cycle_agent",
     pending_tool_approval_count: 1,
     created_at: now(),
     updated_at: now(),
@@ -459,7 +472,8 @@ const events = {
       content: "检查一下 RN 最近的错误日志。",
       actor_kind: "human",
       actor_name: "测试用户",
-      created_at: now(),
+      // 触发 attempt-running（8 分钟前开始）的人类提问，时间需早于认领开始时间以保证因果顺序。
+      created_at: hoursAgo(0.15),
     },
     {
       id: "event-4",
@@ -497,7 +511,8 @@ const events = {
       actor_kind: "cycle_agent",
       actor_name: "Cycle Agent",
       attempt_id: "attempt-completed",
-      created_at: now(),
+      // 归属上一轮 attempt-completed（hoursAgo(1) ~ hoursAgo(0.9)），与 finished_at 对齐避免压到当前轮之后。
+      created_at: hoursAgo(0.9),
     },
     {
       id: "event-tool-approval-1",
@@ -644,11 +659,27 @@ function createInitialCardSchedules() {
   };
 }
 let cardSchedules = createInitialCardSchedules();
+const cardPendingTurns = {
+  "todo-1": [
+    {
+      id: "turn-queued",
+      sequence: 6,
+      source: "human",
+      dispatch_mode: "enqueue",
+      source_event_id: "event-7",
+      content: "顺便检查磁盘空间。",
+      created_at: now(),
+    },
+  ],
+};
 function details(id) {
   const card = cards.find((x) => x.id === id);
   if (!card) return null;
   return {
-    card,
+    card: {
+      ...card,
+      builtin_agent_enabled: card.builtin_agent_enabled !== false,
+    },
     timeline: events[id] || [],
     current_attempt: card.current_attempt_status
       ? {
@@ -660,23 +691,12 @@ function details(id) {
           status: card.current_attempt_status,
           current_stage: "分析错误日志",
           created_at: now(),
-          started_at: new Date(Date.now() - 32000).toISOString(),
+          started_at:
+            card.current_attempt_started_at ||
+            new Date(Date.now() - 32000).toISOString(),
         }
       : null,
-    pending_turns:
-      id === "todo-1"
-        ? [
-            {
-              id: "turn-queued",
-              sequence: 6,
-              source: "human",
-              dispatch_mode: "enqueue",
-              source_event_id: "event-7",
-              content: "顺便检查磁盘空间。",
-              created_at: now(),
-            },
-          ]
-        : [],
+    pending_turns: cardPendingTurns[id] || [],
     attempt_history:
       id === "todo-1"
         ? [
@@ -878,13 +898,22 @@ http
             events[card.id] = [];
           }
           if (!card) return failure(res);
-          return data(res, card, req.method === "POST" ? 201 : 200);
+          return data(
+            res,
+            { ...card, builtin_agent_enabled: card.builtin_agent_enabled !== false },
+            req.method === "POST" ? 201 : 200,
+          );
         }
         const projectCards = route.match(/^\/projects\/([^/]+)\/cards$/);
         if (projectCards && req.method === "GET") {
           return data(
             res,
-            cards.filter((card) => card.project_id === projectCards[1]),
+            cards
+              .filter((card) => card.project_id === projectCards[1])
+              .map((card) => ({
+                ...card,
+                builtin_agent_enabled: card.builtin_agent_enabled !== false,
+              })),
           );
         }
         const projectDoneCards = route.match(/^\/projects\/([^/]+)\/cards\/done$/);
@@ -921,6 +950,7 @@ http
               503,
             );
           }
+          const input = await body(req).catch(() => ({}));
           const card = {
             id: "discussion-" + Date.now(),
             project_id: project.id,
@@ -928,6 +958,7 @@ http
             title: "",
             description: "",
             discussion_state: "active",
+            builtin_agent_enabled: input.builtin_agent_enabled !== false,
             created_at: now(),
             updated_at: now(),
           };
@@ -949,6 +980,7 @@ http
             description: input.description || "",
             todo_state: input.auto_start ? "working" : "todo",
             current_attempt_status: input.auto_start ? "running" : undefined,
+            builtin_agent_enabled: input.builtin_agent_enabled !== false,
             created_at: now(),
             updated_at: now(),
           };
@@ -1050,6 +1082,36 @@ http
             card.updated_at = now();
             return data(res, card);
           }
+          if (rest === "model-route" && req.method === "POST") {
+            const input = await body(req);
+            // 与真实服务端保持一致：卡上没有覆盖时该字段不出现在响应里，
+            // 前端不能把「字段缺失」理解为「沿用上一次别的会话的选择」。
+            card.preferred_model_route_id =
+              input.preferred_model_route_id || undefined;
+            card.updated_at = now();
+            return data(res, card);
+          }
+          if (rest === "builtin-agent" && req.method === "PUT") {
+            const input = await body(req);
+            if (typeof input.enabled !== "boolean") {
+              return data(
+                res,
+                {
+                  error: {
+                    code: "invalid_builtin_agent_enabled",
+                    message: "enabled is required.",
+                  },
+                },
+                400,
+              );
+            }
+            card.builtin_agent_enabled = input.enabled;
+            card.updated_at = now();
+            return data(res, {
+              ...card,
+              builtin_agent_enabled: card.builtin_agent_enabled !== false,
+            });
+          }
           if (!rest && req.method === "DELETE") {
             cards.splice(cards.indexOf(card), 1);
             return data(res, null, 204);
@@ -1146,8 +1208,10 @@ http
               }
             }
             card.pending_tool_approval_count = 0;
+            const eventID = "event-" + ++seq;
+            const turnID = "turn-" + seq;
             events[id].push({
-              id: "event-" + ++seq,
+              id: eventID,
               sequence: seq,
               type: "comment",
               content: input.content,
@@ -1155,16 +1219,35 @@ http
               actor_name: "测试用户",
               created_at: now(),
             });
+            if (
+              card.builtin_agent_enabled === false ||
+              settings.builtin_agent_enabled === false ||
+              settings.builtin_agent_runtime_enabled === false
+            ) {
+              cardPendingTurns[id] = [
+                ...(cardPendingTurns[id] || []),
+                {
+                  id: turnID,
+                  sequence: seq,
+                  source: "human",
+                  dispatch_mode: input.dispatch_mode || "enqueue",
+                  source_event_id: eventID,
+                  content: input.content,
+                  created_at: now(),
+                },
+              ];
+            }
             return data(
               res,
-              { event_id: "event-" + seq, turn_id: "turn-demo" },
+              { event_id: eventID, turn_id: turnID },
               201,
             );
           }
           if (rest === "reply" && req.method === "POST") {
             const input = await body(req);
+            const eventID = "event-" + ++seq;
             events[id].push({
-              id: "event-" + ++seq,
+              id: eventID,
               sequence: seq,
               type: "comment",
               content: input.content,
@@ -1172,11 +1255,26 @@ http
               actor_name: "测试用户",
               created_at: now(),
             });
-            return data(
-              res,
-              { event_id: "event-" + seq, turn_id: "turn-demo" },
-              201,
-            );
+            const turnID = "turn-demo-" + seq;
+            if (
+              card.builtin_agent_enabled === false ||
+              settings.builtin_agent_enabled === false ||
+              settings.builtin_agent_runtime_enabled === false
+            ) {
+              cardPendingTurns[id] = [
+                ...(cardPendingTurns[id] || []),
+                {
+                  id: turnID,
+                  sequence: seq,
+                  source: "human",
+                  dispatch_mode: input.dispatch_mode || "enqueue",
+                  source_event_id: eventID,
+                  content: input.content,
+                  created_at: now(),
+                },
+              ];
+            }
+            return data(res, { event_id: eventID, turn_id: turnID }, 201);
           }
           if (rest?.startsWith("tool-approvals/") && rest.endsWith("/resolve") && req.method === "POST") {
             const approvalID = rest.split("/")[1];
@@ -1225,8 +1323,25 @@ http
           }
           if (rest && !rest.startsWith("watchers/") && rest.includes("/cancel"))
             return data(res, {});
-          if (rest?.includes("/retry"))
+          if (rest?.includes("/retry")) {
+            if (
+              card.builtin_agent_enabled === false ||
+              settings.builtin_agent_enabled === false ||
+              settings.builtin_agent_runtime_enabled === false
+            ) {
+              return data(
+                res,
+                {
+                  error: {
+                    code: "builtin_agent_disabled",
+                    message: "Built-in Cycle Agent is disabled for this card.",
+                  },
+                },
+                409,
+              );
+            }
             return data(res, { attempt_id: "attempt-retry-demo" });
+          }
         }
         if (route === "/agent/status") {
           const runtimeEnabled = settings.builtin_agent_runtime_enabled !== false;

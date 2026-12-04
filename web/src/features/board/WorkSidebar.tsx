@@ -416,6 +416,7 @@ export function WorkSidebar({
                           active={showReviewBatch ? isSelectedInBatch : active}
                           pinned={Boolean(card.pinned_at)}
                           muted={isMuted}
+                          externalOnly={card.builtin_agent_enabled === false}
                           onClick={() => {
                             if (showReviewBatch) {
                               setSelectedReviewIDs((prev) =>
@@ -452,6 +453,7 @@ export function WorkSidebar({
                                   activeAttemptStatus,
                                 )}
                                 muted={isMuted}
+                                claim={card}
                               />
                             )
                           }
