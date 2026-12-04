@@ -255,3 +255,188 @@ func TestUpdateCardFromAgentAttempt_RespectsDomainAndScopeBoundaries(t *testing.
 		t.Fatalf("expected ErrAttemptNotCurrent for finished attempt, got %v", err)
 	}
 }
+
+// TestUpdateCardFromAgentAttempt_主聊天只允许当前会话更新描述 覆盖主聊天描述放行后的权限边界：
+// 自己的会话只改描述成功、受保护字段与混合修改整单拒绝、跨卡写主聊天拒绝、其他卡不回归。
+func TestUpdateCardFromAgentAttempt_主聊天只允许当前会话更新描述(t *testing.T) {
+	s := requireIntegration(t)
+	f := newFixture(t, s, domain.CardKindTodo)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	mainDiscussion, _, err := s.EnsureMainDiscussion(ctx, f.WorkspaceID, f.ProjectID, f.HumanID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 模拟 Agent 正在主聊天自己的会话里执行：主聊天里有一轮待认领的 Turn。
+	if _, err := s.CreateHumanTurn(ctx, f.WorkspaceID, mainDiscussion.ID, f.HumanID, "把已确认结论写进描述", "turn-main-chat-description", domain.DispatchModeEnqueue); err != nil {
+		t.Fatal(err)
+	}
+	mainClaim, err := s.ClaimNextTurnAttempt(ctx, f.WorkspaceID, f.AgentID, now, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mainClaim.Attempt.CardID != mainDiscussion.ID {
+		t.Fatalf("expected claim on main discussion, got %s", mainClaim.Attempt.CardID)
+	}
+	// 省略 card_id 与显式传同一个 Card ID 在工具层是同一个目标，这里按显式同卡 ID 覆盖。
+	mainUpdate := func(params UpdateCardFromAttemptParams) (UpdateCardFromAttemptResult, error) {
+		params.WorkspaceID = f.WorkspaceID
+		params.AttemptCardID = mainDiscussion.ID
+		params.AttemptID = mainClaim.Attempt.ID
+		params.RunnerSourceID = f.AgentID
+		params.TargetCardID = mainDiscussion.ID
+		params.Now = now
+		return s.UpdateCardFromAgentAttempt(ctx, params)
+	}
+
+	// 1. 只提交描述：成功，且标题、置顶、生命周期都保持原样。
+	handoffNote := "已确认：主聊天描述允许 Agent 更新\n进展：边界校验通过\n下一步：浏览器验收"
+	res, err := mainUpdate(UpdateCardFromAttemptParams{Description: &handoffNote})
+	if err != nil {
+		t.Fatalf("update main discussion description: %v", err)
+	}
+	if !res.Changed || res.StatusChanged {
+		t.Fatalf("expected changed=true statusChanged=false, got %+v", res)
+	}
+	if res.Card.Description != handoffNote {
+		t.Fatalf("description=%q want %q", res.Card.Description, handoffNote)
+	}
+	if res.Card.Title != mainDiscussion.Title ||
+		res.Card.PinnedAt.Valid != mainDiscussion.PinnedAt.Valid ||
+		res.Card.DiscussionState != mainDiscussion.DiscussionState {
+		t.Fatalf("更新描述不应顺带改动主聊天其它字段: %+v", res.Card)
+	}
+	if res.PreviousDescription == nil || *res.PreviousDescription != mainDiscussion.Description {
+		t.Fatalf("应回传被替换掉的旧描述，got %+v", res.PreviousDescription)
+	}
+
+	// 2. 描述与受保护字段混在一次请求里：整单拒绝，不能部分落库。
+	mixedDesc := "混合修改里的描述"
+	mixedTitle := "Agent 想改主聊天标题"
+	if _, err := mainUpdate(UpdateCardFromAttemptParams{Description: &mixedDesc, Title: &mixedTitle}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("expected ErrConflict for mixed main discussion update, got %v", err)
+	}
+	reloaded, err := s.GetCard(ctx, f.WorkspaceID, mainDiscussion.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Description != handoffNote || reloaded.Title != mainDiscussion.Title {
+		t.Fatalf("混合修改必须整体拒绝，不能部分落库: %+v", reloaded)
+	}
+
+	// 2b. 描述与内置 Agent 开关混在一次请求里：整单拒绝；开关单独提交仍按既有语义放行。
+	disabled := false
+	if _, err := mainUpdate(UpdateCardFromAttemptParams{Description: &mixedDesc, BuiltInAgentEnabled: &disabled}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("expected ErrConflict when mixing description with builtin_agent_enabled, got %v", err)
+	}
+	if afterMix, err := s.GetCard(ctx, f.WorkspaceID, mainDiscussion.ID); err != nil {
+		t.Fatal(err)
+	} else if afterMix.Description != handoffNote || afterMix.BuiltinAgentEnabled != mainDiscussion.BuiltinAgentEnabled {
+		t.Fatalf("描述与开关混合请求被拒后不应落库: %+v", afterMix)
+	}
+	toggleRes, err := mainUpdate(UpdateCardFromAttemptParams{BuiltInAgentEnabled: &disabled})
+	if err != nil {
+		t.Fatalf("单独切换主聊天内置 Agent 开关应保持放行: %v", err)
+	}
+	if toggleRes.Card.BuiltinAgentEnabled != disabled || toggleRes.Card.Description != handoffNote {
+		t.Fatalf("单独切换开关不应改动描述: %+v", toggleRes.Card)
+	}
+	// 开关会影响后续 Turn 的派发，这里恢复原值，避免污染下面的会话推进断言。
+	if mainDiscussion.BuiltinAgentEnabled != disabled {
+		restore := mainDiscussion.BuiltinAgentEnabled
+		restored, err := mainUpdate(UpdateCardFromAttemptParams{BuiltInAgentEnabled: &restore})
+		if err != nil {
+			t.Fatalf("恢复主聊天内置 Agent 开关: %v", err)
+		}
+		if restored.Card.BuiltinAgentEnabled != restore {
+			t.Fatalf("恢复后开关状态不符: %+v", restored.Card)
+		}
+	}
+
+	// 3. 其余受保护字段单独提交同样拒绝。
+	archived := domain.DiscussionStateArchived
+	pinTrue := true
+	for _, test := range []struct {
+		name   string
+		params UpdateCardFromAttemptParams
+	}{
+		{name: "title", params: UpdateCardFromAttemptParams{Title: &mixedTitle}},
+		{name: "pinned", params: UpdateCardFromAttemptParams{Pinned: &pinTrue}},
+		{name: "discussion_state", params: UpdateCardFromAttemptParams{DiscussionState: &archived}},
+	} {
+		t.Run("protected_"+test.name, func(t *testing.T) {
+			if _, err := mainUpdate(test.params); !errors.Is(err, domain.ErrConflict) {
+				t.Fatalf("expected ErrConflict when updating %s on main discussion, got %v", test.name, err)
+			}
+		})
+	}
+
+	if err := s.CompleteAttempt(ctx, f.WorkspaceID, mainDiscussion.ID, mainClaim.Attempt.ID, f.AgentID, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateHumanTurn(ctx, f.WorkspaceID, mainDiscussion.ID, f.HumanID, "继续", "turn-main-chat-followup", domain.DispatchModeEnqueue); err != nil {
+		t.Fatal(err)
+	}
+	next, err := s.ClaimNextTurnAttempt(ctx, f.WorkspaceID, f.AgentID, now, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := s.LoadAgentCardContext(ctx, f.WorkspaceID, next.Attempt.ID, f.AgentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !loaded.IsMainDiscussion || loaded.CardTurnNumber != 2 || loaded.CardDescription != handoffNote {
+		t.Fatalf("next turn loaded wrong description: main=%v turn=%d description=%q", loaded.IsMainDiscussion, loaded.CardTurnNumber, loaded.CardDescription)
+	}
+
+	// 4. 跨卡写主聊天：在 Todo 的会话里改主聊天描述必须拒绝。
+	if _, err := s.CreateHumanTurn(ctx, f.WorkspaceID, f.CardID, f.HumanID, "顺手改主聊天", "turn-other-card", domain.DispatchModeEnqueue); err != nil {
+		t.Fatal(err)
+	}
+	otherClaim, err := s.ClaimNextTurnAttempt(ctx, f.WorkspaceID, f.AgentID, now, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if otherClaim.Attempt.CardID != f.CardID {
+		t.Fatalf("expected claim on fixture card, got %s", otherClaim.Attempt.CardID)
+	}
+	crossDesc := "跨卡写入的描述"
+	if _, err := s.UpdateCardFromAgentAttempt(ctx, UpdateCardFromAttemptParams{
+		WorkspaceID:    f.WorkspaceID,
+		AttemptCardID:  f.CardID,
+		AttemptID:      otherClaim.Attempt.ID,
+		RunnerSourceID: f.AgentID,
+		TargetCardID:   mainDiscussion.ID,
+		Description:    &crossDesc,
+		Now:            now,
+	}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("expected ErrConflict for cross-card main discussion write, got %v", err)
+	}
+	if afterCross, err := s.GetCard(ctx, f.WorkspaceID, mainDiscussion.ID); err != nil {
+		t.Fatal(err)
+	} else if afterCross.Description != handoffNote {
+		t.Fatalf("跨卡写入被拒后主聊天描述不应变化: %q", afterCross.Description)
+	}
+
+	// 5. 其他卡行为不回归：Todo 仍可同时改标题与描述。
+	ownDesc := "普通待办的描述"
+	ownTitle := "普通待办的新标题"
+	ownRes, err := s.UpdateCardFromAgentAttempt(ctx, UpdateCardFromAttemptParams{
+		WorkspaceID:    f.WorkspaceID,
+		AttemptCardID:  f.CardID,
+		AttemptID:      otherClaim.Attempt.ID,
+		RunnerSourceID: f.AgentID,
+		TargetCardID:   f.CardID,
+		Title:          &ownTitle,
+		Description:    &ownDesc,
+		Now:            now,
+	})
+	if err != nil {
+		t.Fatalf("update regular discussion card: %v", err)
+	}
+	if ownRes.Card.Title != ownTitle || ownRes.Card.Description != ownDesc {
+		t.Fatalf("unexpected regular discussion result: %+v", ownRes.Card)
+	}
+}
