@@ -353,6 +353,16 @@ const cards = [
     updated_at: now(),
   },
   {
+    id: "discussion-2",
+    project_id: project.id,
+    kind: "discussion",
+    title: "讨论告警通知渠道",
+    description: "确认告警走邮件还是即时通知。",
+    discussion_state: "active",
+    created_at: now(),
+    updated_at: now(),
+  },
+  {
     id: "discussion-b",
     project_id: secondProject.id,
     kind: "discussion",
@@ -1069,6 +1079,15 @@ http
           if (rest === "notifications" && req.method === "POST") {
             const input = await body(req);
             card.notifications_muted = Boolean(input.muted);
+            card.updated_at = now();
+            return data(res, card);
+          }
+          if (rest === "model-route" && req.method === "POST") {
+            const input = await body(req);
+            // 与真实服务端保持一致：卡上没有覆盖时该字段不出现在响应里，
+            // 前端不能把「字段缺失」理解为「沿用上一次别的会话的选择」。
+            card.preferred_model_route_id =
+              input.preferred_model_route_id || undefined;
             card.updated_at = now();
             return data(res, card);
           }
