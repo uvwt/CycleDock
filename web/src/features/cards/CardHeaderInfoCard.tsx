@@ -187,7 +187,7 @@ export function CardHeaderInfoCard({
   onSync?: () => Promise<void>;
   onClose?: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
 
   const currentHealth = detail?.health ?? card.health;
@@ -257,6 +257,8 @@ export function CardHeaderInfoCard({
       ? getCardClaim(card)
       : null
     : getCardClaim(card);
+  // 仅详情标题下方的小字使用中文年月日，其他认领提示继续用默认格式。
+  const claimDateStyle = i18n.language === "zh" ? "zh" : "iso";
 
   const showDistinctTaskTitle = Boolean(
     task?.title?.trim() && task.title.trim() !== card.title.trim(),
@@ -315,7 +317,7 @@ export function CardHeaderInfoCard({
                 claim.external ? EXTERNAL_CLAIM_SOLID_CLASS : "bg-emerald-500"
               }`}
             />
-            <span>{formatClaimSummary(claim, t)}</span>
+            <span>{formatClaimSummary(claim, t, claimDateStyle)}</span>
           </div>
         )}
       </div>
