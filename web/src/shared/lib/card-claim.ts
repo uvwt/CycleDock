@@ -39,11 +39,20 @@ function pad2(value: number): string {
   return String(value).padStart(2, "0");
 }
 
-/** 本地时间 YYYY-MM-DD HH:mm；时间无效时返回空串。 */
-export function formatClaimTime(iso?: string): string {
+type ClaimTimeStyle = "iso" | "zh";
+
+/** 本地时间，24 小时制时分；时间无效时返回空串。 */
+export function formatClaimTime(
+  iso?: string,
+  style: ClaimTimeStyle = "iso",
+): string {
   const date = new Date(iso ?? "");
   if (Number.isNaN(date.getTime())) return "";
-  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+  const clock = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+  if (style === "zh") {
+    return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${clock}`;
+  }
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${clock}`;
 }
 
 /** 认领来源：外部客户端带上客户端名，内置 Cycle 不重复展示 “Cycle Agent”。 */
@@ -71,9 +80,13 @@ export const EXTERNAL_CLAIM_TEXT_CLASS = "text-cyan-600 dark:text-cyan-400";
 export const EXTERNAL_CLAIM_BADGE_CLASS =
   "bg-cyan-500/10 text-cyan-700 dark:text-cyan-300";
 
-/** 认领来源与时间沿用的元信息小字，例如「外部认领 · Claude Code · 2026-12-02 19:20」。 */
-export function formatClaimSummary(claim: CardClaim, t: Translate): string {
+/** 认领来源与本地时间；默认保持看板、侧栏等入口的既有日期格式。 */
+export function formatClaimSummary(
+  claim: CardClaim,
+  t: Translate,
+  dateStyle?: ClaimTimeStyle,
+): string {
   const source = formatClaimSource(claim, t);
-  const time = formatClaimTime(claim.startedAt);
+  const time = formatClaimTime(claim.startedAt, dateStyle);
   return time ? `${source} · ${time}` : source;
 }

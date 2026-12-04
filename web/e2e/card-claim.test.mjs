@@ -13,7 +13,7 @@ const server = await createServer({
 after(() => server.close());
 
 // 初始化 i18next，保证 SSR 中 t() 与真实浏览器使用同一份文案。
-await server.ssrLoadModule("/src/shared/preferences.ts");
+const { i18n } = await server.ssrLoadModule("/src/shared/preferences.ts");
 
 const { formatClaimSummary, formatClaimTime, getCardClaim } =
   await server.ssrLoadModule("/src/shared/lib/card-claim.ts");
@@ -84,6 +84,7 @@ function renderApp(element, cards = []) {
 const claimedDate = new Date(2026, 11, 2, 19, 20, 30);
 const claimedAt = claimedDate.toISOString();
 const claimedTime = "2026-12-02 19:20";
+const claimedTimeZh = "2026年12月2日 19:20";
 
 const externalClaimFields = {
   current_attempt_status: "running",
@@ -137,6 +138,11 @@ test("认领摘要包含来源与本地认领时间，时间缺失时只展示�
   const identity = (key) => key;
   assert.equal(formatClaimTime(claimedAt), claimedTime);
   assert.equal(formatClaimTime("not-a-date"), "");
+  assert.equal(formatClaimTime("not-a-date", "zh"), "");
+  assert.equal(
+    formatClaimTime(new Date(2026, 0, 4, 0, 5).toISOString(), "zh"),
+    "2026年1月4日 00:05",
+  );
 
   assert.equal(
     formatClaimSummary(getCardClaim(externalClaimFields), identity),
@@ -214,7 +220,7 @@ test("卡片详情信息卡用元信息小字展示认领来源与时间，并�
   );
   assert.match(
     externalHtml,
-    new RegExp(`外部认领 · Google Antigravity · ${claimedTime}`),
+    new RegExp(`外部认领 · Google Antigravity · ${claimedTimeZh}`),
   );
   assert.match(externalHtml, /text-cyan-600/);
 
@@ -223,8 +229,15 @@ test("卡片详情信息卡用元信息小字展示认领来源与时间，并�
     createElement(CardHeaderInfoCard, { card: builtinCard }),
     [builtinCard],
   );
-  assert.match(builtinHtml, new RegExp(`内置 Cycle · ${claimedTime}`));
-  assert.match(builtinHtml, /text-emerald-600/);
+  assert.match(builtinHtml, new RegExp(`内置 Cycle · ${claimedTimeZh}`));
+  // 内置认领这一行退成中性元信息色，前置圆点同样中性；外部认领与上方状态标识保持原配色。
+  const builtinClaimMarkup = builtinHtml.slice(
+    builtinHtml.lastIndexOf("<div", builtinHtml.indexOf("内置 Cycle · ")),
+    builtinHtml.indexOf("内置 Cycle · "),
+  );
+  assert.match(builtinClaimMarkup, /text-muted-foreground/);
+  assert.match(builtinClaimMarkup, /bg-muted-foreground\/60/);
+  assert.doesNotMatch(builtinClaimMarkup, /emerald|cyan/);
 
   // 详情快照已无 running Attempt 时不再残留认领信息。
   const finishedHtml = renderApp(
@@ -257,6 +270,19 @@ test("卡片详情信息卡用元信息小字展示认领来源与时间，并�
     idleHtml,
     new RegExp(`外部认领 ·|内置 Cycle ·|${claimedTime}`),
   );
+});
+
+test("英文卡片详情沿用原日期格式", async () => {
+  const originalLanguage = i18n.language;
+  await i18n.changeLanguage("en");
+  try {
+    const card = todoCard("todo-builtin", "Built-in task", builtinClaimFields);
+    const html = renderApp(createElement(CardHeaderInfoCard, { card }), [card]);
+    assert.ok(html.includes(`Built-in Cycle · ${claimedTime}`));
+    assert.ok(!html.includes(claimedTimeZh));
+  } finally {
+    await i18n.changeLanguage(originalLanguage);
+  }
 });
 
 test("时间线运行中气泡只保留执行方与实时耗时，不再输出绝对认领时间", () => {
