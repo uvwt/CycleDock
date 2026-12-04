@@ -303,18 +303,21 @@ export function CardHeaderInfoCard({
           {card.title}
         </h2>
         {claim && (
-          // 认领来源与时间沿用元信息小字，不额外加徽章；颜色与状态点保持一致（内置绿 / 外部紫）。
+          // 认领来源与时间沿用元信息小字，不额外加徽章。内置 Cycle 在这里用普通中性色，
+          // 让这一行退成纯元信息；外部认领仍是青色，与上方状态点各自的语义保持一致。
           <div
             className={`flex items-center gap-1.5 text-[11px] tabular-nums ${
               claim.external
                 ? EXTERNAL_CLAIM_TEXT_CLASS
-                : "text-emerald-600 dark:text-emerald-400"
+                : "text-muted-foreground"
             }`}
           >
             <span
               aria-hidden="true"
               className={`size-1.5 shrink-0 rounded-full ${
-                claim.external ? EXTERNAL_CLAIM_SOLID_CLASS : "bg-emerald-500"
+                claim.external
+                  ? EXTERNAL_CLAIM_SOLID_CLASS
+                  : "bg-muted-foreground/60"
               }`}
             />
             <span>{formatClaimSummary(claim, t, claimDateStyle)}</span>

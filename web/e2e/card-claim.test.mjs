@@ -227,7 +227,14 @@ test("卡片详情信息卡用元信息小字展示认领来源与时间，并�
     [builtinCard],
   );
   assert.match(builtinHtml, new RegExp(`内置 Cycle · ${claimedTimeZh}`));
-  assert.match(builtinHtml, /text-emerald-600/);
+  // 内置认领这一行退成中性元信息色，前置圆点同样中性；外部认领与上方状态标识保持原配色。
+  const builtinClaimMarkup = builtinHtml.slice(
+    builtinHtml.lastIndexOf("<div", builtinHtml.indexOf("内置 Cycle · ")),
+    builtinHtml.indexOf("内置 Cycle · "),
+  );
+  assert.match(builtinClaimMarkup, /text-muted-foreground/);
+  assert.match(builtinClaimMarkup, /bg-muted-foreground\/60/);
+  assert.doesNotMatch(builtinClaimMarkup, /emerald|cyan/);
 
   // 详情快照已无 running Attempt 时不再残留认领信息。
   const finishedHtml = renderApp(
