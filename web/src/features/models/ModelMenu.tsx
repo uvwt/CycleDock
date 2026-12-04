@@ -7,7 +7,6 @@ import { toast } from "sonner";
 import { api } from "../../shared/api/client";
 import { keys } from "../../app/query";
 import { cn } from "../../shared/lib/utils";
-import { useModelSelection } from "./model-selection";
 import { ProviderIcon } from "./provider-logos";
 import type { Card, Provider } from "../../shared/api/types";
 import { patchCachedCard } from "../../shared/lib/card-cache";
@@ -29,9 +28,16 @@ export interface ModelMenuProps {
   className?: string;
   variant?: "composer" | "toolbar";
   align?: "start" | "end" | "center";
+  /** 当前会话对应的 Card；提供时模型选择作为该卡自己的覆盖持久化。 */
   cardID?: string;
   projectID?: string;
-  selectedRouteId?: string | null;
+  /**
+   * 当前会话自己的模型覆盖；null 表示跟随默认路由。
+   * 必须由所属会话显式提供：输入框只显示目标会话自己的有效选择，
+   * 不能沿用同一个页面里其他会话刚选过的模型。
+   */
+  selectedRouteId: string | null;
+  /** 还没有 Card 的场景（新建讨论草稿）先把选择留在本地。 */
   onSelectRouteId?: (routeId: string | null) => void;
 }
 
@@ -41,10 +47,9 @@ export function ModelMenu({
   align,
   cardID,
   projectID,
-  selectedRouteId: controlledRouteId,
+  selectedRouteId,
   onSelectRouteId,
-}: ModelMenuProps = {}) {
-  const fallback = useModelSelection();
+}: ModelMenuProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -62,13 +67,8 @@ export function ModelMenu({
 
   const routes = (agentQuery.data?.routes || []).filter((r) => r.enabled);
 
-  // 优先级：外部受控指定 > Context 草稿 > null (跟随默认)
-  const currentRouteId =
-    controlledRouteId !== undefined
-      ? controlledRouteId
-      : (fallback?.selectedRouteId ?? null);
-
-  const selectedRoute = routes.find((r) => r.id === currentRouteId);
+  // 只认当前会话传入的选择：没有覆盖就是 null（跟随默认路由）。
+  const selectedRoute = routes.find((r) => r.id === selectedRouteId);
 
   // 解析当前工作区默认路由，为“跟随默认路由”选项提供明确上下文提示
   const defaultRouteId =
@@ -85,8 +85,8 @@ export function ModelMenu({
       return api.setCardModelRoute(cardID, routeId);
     },
     onMutate: (routeId: string | null) => {
-      if (!cardID) return { prevRouteId: controlledRouteId };
-      const prevRouteId = controlledRouteId ?? null;
+      if (!cardID) return { prevRouteId: selectedRouteId };
+      const prevRouteId = selectedRouteId;
       patchCachedCard(queryClient, cardID, projectID, {
         preferred_model_route_id: routeId,
       });
@@ -126,11 +126,8 @@ export function ModelMenu({
   });
 
   const handleSelectRoute = (routeId: string | null) => {
-    if (onSelectRouteId) {
-      onSelectRouteId(routeId);
-    } else if (fallback?.selectRouteId) {
-      fallback.selectRouteId(routeId);
-    }
+    // 草稿入口自己保存选择，Card 入口把选择写进这张卡；两条路径都不跨会话共享。
+    onSelectRouteId?.(routeId);
     if (cardID) {
       setModelMutation.mutate(routeId);
     }
@@ -222,7 +219,7 @@ export function ModelMenu({
           }
           className={cn(
             "group flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs cursor-pointer outline-none transition-colors",
-            currentRouteId === null
+            selectedRouteId === null
               ? "bg-muted font-medium text-foreground"
               : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
           )}
@@ -230,7 +227,7 @@ export function ModelMenu({
           <Sparkles
             className={cn(
               "size-3.5 shrink-0 transition-colors",
-              currentRouteId === null
+              selectedRouteId === null
                 ? "text-primary"
                 : "text-muted-foreground group-hover:text-foreground",
             )}
@@ -243,7 +240,7 @@ export function ModelMenu({
               </span>
             )}
           </div>
-          {currentRouteId === null && (
+          {selectedRouteId === null && (
             <Check className="size-3.5 text-primary shrink-0 ml-1" />
           )}
         </DropdownMenuItem>
@@ -254,7 +251,7 @@ export function ModelMenu({
             <DropdownMenuSeparator className="my-1 bg-line/60" />
             <div className="max-h-56 overflow-y-auto space-y-0.5">
               {routes.map((route) => {
-                const isSelected = currentRouteId === route.id;
+                const isSelected = selectedRouteId === route.id;
                 return (
                   <DropdownMenuItem
                     key={route.id}

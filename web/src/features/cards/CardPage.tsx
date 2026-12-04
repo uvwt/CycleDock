@@ -1412,7 +1412,7 @@ function CardPageContent({
                   <ConversationComposer
                     cardID={cardID}
                     projectID={actualProjectID}
-                    selectedRouteId={card?.preferred_model_route_id}
+                    selectedRouteId={card?.preferred_model_route_id ?? null}
                     cardBuiltInAgentEnabled={card?.builtin_agent_enabled}
                     comment={comment}
                     setComment={setComment}

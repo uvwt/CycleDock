@@ -42,9 +42,6 @@ const { ProjectContext } = await server.ssrLoadModule(
   "/src/app/project-context.ts",
 );
 const { keys } = await server.ssrLoadModule("/src/app/query.ts");
-const { ModelSelection } = await server.ssrLoadModule(
-  "/src/features/models/model-selection.ts",
-);
 
 function renderApp(element, cards = []) {
   const queryClient = new QueryClient();
@@ -70,9 +67,9 @@ function renderApp(element, cards = []) {
             },
           },
           createElement(
-            ModelSelection.Provider,
-            { value: { selectedRouteId: null, selectRouteId() {} } },
-            createElement(TooltipProvider, null, element),
+            TooltipProvider,
+            null,
+            element,
           ),
         ),
       ),
