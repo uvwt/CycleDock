@@ -2477,17 +2477,23 @@ class CycleDockSmoke(unittest.TestCase):
         self.assertTrue(created.ok, f"create todo failed: {created.status}")
         card_id = created.json()["id"]
         try:
-            # 1. 打开待办卡片：顶部与详情抽屉默认开启内置 Cycle Agent 开关
+            # 1. 顶部不再提供快捷开关，详情抽屉仍保留开关并默认开启。
             self.page.goto(BASE + f"/cards/demo-project/{card_id}")
-            header_switch = self.page.get_by_test_id("card-header-builtin-agent-switch")
-            header_switch.wait_for()
-            expect(header_switch).to_have_attribute("aria-checked", "true")
-            expect(header_switch).to_be_enabled()
+            device_button = self.page.get_by_role("button", name="设备在线列表")
+            device_button.click()
+            expect(self.page.get_by_role("menu", name="设备在线列表")).to_be_visible()
+            self.page.keyboard.press("Escape")
+            self.card_details_button().click()
+            expect(self.page.get_by_test_id("card-header-builtin-agent-control")).to_have_count(0)
+            detail_switch = self.page.get_by_test_id("card-detail-builtin-agent-switch")
+            expect(detail_switch).to_have_attribute("aria-checked", "true")
+            expect(detail_switch).to_be_enabled()
 
             # 2. 关闭单卡开关：卡片头部与左侧列表出现外部认领标识，输入框出现非阻塞排队提示
             with self.page.expect_response(f"**/api/v1/cards/{card_id}/builtin-agent"):
-                header_switch.click()
-            expect(header_switch).to_have_attribute("aria-checked", "false")
+                detail_switch.click()
+            expect(detail_switch).to_have_attribute("aria-checked", "false")
+            self.card_details_button().click()
             expect(self.page.get_by_test_id("card-header-external-badge")).to_be_visible()
             expect(self.page.get_by_test_id("sidebar-external-badge").first).to_be_visible()
             expect(self.page.get_by_test_id("card-builtin-agent-disabled-notice")).to_be_visible()
@@ -2515,9 +2521,10 @@ class CycleDockSmoke(unittest.TestCase):
             self.page.unroute("**/api/v1/agent/status")
 
             # 4. 切回开启，然后模拟工作区全局关闭：单卡开关置灰禁用、给出明确提示，且保留单卡偏好（aria-checked="true"）
+            self.card_details_button().click()
             with self.page.expect_response(f"**/api/v1/cards/{card_id}/builtin-agent"):
-                self.page.get_by_test_id("card-header-builtin-agent-switch").click()
-            expect(self.page.get_by_test_id("card-header-builtin-agent-switch")).to_have_attribute("aria-checked", "true")
+                detail_switch.click()
+            expect(detail_switch).to_have_attribute("aria-checked", "true")
 
             self.page.route(
                 "**/api/v1/agent/status",
@@ -2531,8 +2538,6 @@ class CycleDockSmoke(unittest.TestCase):
             )
             self.page.reload()
             self.card_details_button().click()
-            detail_switch = self.page.get_by_test_id("card-detail-builtin-agent-switch")
-            detail_switch.wait_for()
             expect(detail_switch).to_be_disabled()
             expect(detail_switch).to_have_attribute("aria-checked", "true")
             self.page.get_by_test_id("card-detail-builtin-agent-row").get_by_text(
