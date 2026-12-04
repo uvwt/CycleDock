@@ -1905,8 +1905,11 @@ export function ModelsSettings() {
         description="在所有项目和对话中都会默认生效。适合设置通用的沟通习惯、回答偏好或开发规范。"
       >
         <div className="space-y-4">
+          {/* 全局指令是长文本：桌面端按视口给足默认高度（约 40vh，翻倍于原来的 8 行），
+              只允许纵向拖拽，避免拖宽撑破窄屏布局；上限兜住下方保存按钮可达。 */}
           <TextArea
             rows={8}
+            className="min-h-40 max-h-[70vh] resize-y md:min-h-[40vh]"
             value={draft.system_instructions}
             onChange={(e) =>
               setDraft({ ...draft, system_instructions: e.target.value })
