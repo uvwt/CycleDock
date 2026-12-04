@@ -195,14 +195,20 @@ test("定时任务分组：顺序为 需关注 -> 运行中 -> 免打扰 -> 已�
   assert.deepEqual(getUnreadPlanCardIDs(groups[2].cards), ["muted-unread-1"]);
   assert.deepEqual(getUnreadPlanCardIDs(groups[2].cards, "muted-unread-1"), []);
 
-  // 默认折叠规则：muted 默认折叠，激活或搜索时自动展开
+  // 默认展开规则：免打扰只降噪不隐藏，进入列表就展开；已暂停/已归档仍折叠，激活或搜索时自动展开
   assert.deepEqual(getDefaultExpandedPlanGroups(groups), [
     "attention",
     "active",
+    "muted",
   ]);
   assert.deepEqual(
     getDefaultExpandedPlanGroups(groups, { activeCardID: "muted-unread-1" }),
     ["attention", "active", "muted"],
+  );
+  // 激活已暂停组内的免打扰卡片时，才额外展开「已暂停 / 已归档」
+  assert.deepEqual(
+    getDefaultExpandedPlanGroups(groups, { activeCardID: "muted-paused" }),
+    ["attention", "active", "muted", "inactive"],
   );
   const searched = buildPlanSidebarGroups(cards, { searchQuery: "静音未读" });
   assert.deepEqual(
@@ -348,7 +354,7 @@ test("SSR 渲染：PlanSidebar、DiscussionSidebar 与 PlanPage 正确展示免�
     );
   };
 
-  // 默认免打扰分组折叠：标题可见、未读计数与全部已读按钮可见，但组内卡片隐藏；置顶静音卡留在运行中且用浅灰点
+  // 默认进入：免打扰分组直接展开，组内卡片立即可见，未读计数与全部已读按钮继续保留；置顶静音卡留在运行中且用浅灰点
   const planDefaultHtml = renderPlanSidebar("p-active-unread");
   assert.match(planDefaultHtml, /data-plan-group="muted"/);
   assert.match(planDefaultHtml, /data-muted-unread-summary="true"/);
@@ -356,7 +362,11 @@ test("SSR 渲染：PlanSidebar、DiscussionSidebar 与 PlanPage 正确展示免�
   assert.match(planDefaultHtml, /aria-label="全部已读"/);
   assert.match(planDefaultHtml, /置顶静音巡检/);
   assert.match(planDefaultHtml, /data-muted-unread="true"/);
-  assert.doesNotMatch(planDefaultHtml, /低频日志归档/);
+  const planMutedHeader = planDefaultHtml.slice(
+    planDefaultHtml.indexOf('data-plan-group="muted"'),
+  );
+  assert.match(planMutedHeader, /aria-expanded="true"/);
+  assert.match(planDefaultHtml, /低频日志归档/);
 
   // 激活免打扰组内卡片时自动展开
   const planMutedActiveHtml = renderPlanSidebar("p-muted-1");
@@ -418,7 +428,7 @@ test("SSR 渲染：PlanSidebar、DiscussionSidebar 与 PlanPage 正确展示免�
     "免打扰入口应位于普通讨论上方",
   );
 
-  // PlanPage 总览页 SSR：置顶静音卡展示「静默未读」而非亮蓝「新消息」，未置顶免打扰收进折叠区并带「全部已读」
+  // PlanPage 总览页 SSR：置顶静音卡展示「静默未读」而非亮蓝「新消息」，免打扰分组默认展开并带「全部已读」
   const planPageClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -458,5 +468,9 @@ test("SSR 渲染：PlanSidebar、DiscussionSidebar 与 PlanPage 正确展示免�
   assert.match(planPageHtml, /data-muted-unread-badge="true"/);
   assert.match(planPageHtml, /静默未读/);
   assert.match(planPageHtml, /全部已读/);
-  assert.doesNotMatch(planPageHtml, /低频日志归档/);
+  const planPageMutedHeader = planPageHtml.slice(
+    planPageHtml.indexOf('data-plan-overview-group="muted"'),
+  );
+  assert.match(planPageMutedHeader, /aria-expanded="true"/);
+  assert.match(planPageHtml, /低频日志归档/);
 });

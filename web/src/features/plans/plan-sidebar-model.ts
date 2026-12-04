@@ -259,8 +259,9 @@ export function buildPlanSidebarGroups(
 
 /**
  * 计算定时侧边栏默认展开分组：
- * - 「需关注」与「运行中」默认展开；
- * - 「免打扰」与「已暂停 / 已归档」默认折叠，仅当包含当前激活卡片或搜索框非空时自动展开。
+ * - 「需关注」「运行中」「免打扰」默认展开：免打扰只降噪不改可见性，用户进入列表就能看到组内定时任务；
+ * - 「已暂停 / 已归档」默认折叠，仅当包含当前激活卡片或搜索框非空时自动展开。
+ * 用户手动折叠/展开后由调用方的上下文态覆盖这里的结果，本函数只提供「无显式偏好」时的默认值。
  */
 export function getDefaultExpandedPlanGroups(
   groups: readonly PlanSidebarGroup[],
@@ -270,7 +271,8 @@ export function getDefaultExpandedPlanGroups(
   const hasSearch = Boolean(options.searchQuery?.trim());
 
   for (const group of groups) {
-    if (group.key === "attention" || group.key === "active") {
+    // 只有「已暂停 / 已归档」保留默认折叠，避免陈年任务抢占首屏；其余分组默认展开。
+    if (group.key !== "inactive") {
       expanded.push(group.key);
       continue;
     }
