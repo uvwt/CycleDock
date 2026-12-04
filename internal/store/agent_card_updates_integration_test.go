@@ -326,6 +326,35 @@ func TestUpdateCardFromAgentAttempt_主聊天只允许当前会话更新描述(t
 		t.Fatalf("混合修改必须整体拒绝，不能部分落库: %+v", reloaded)
 	}
 
+	// 2b. 描述与内置 Agent 开关混在一次请求里：整单拒绝；开关单独提交仍按既有语义放行。
+	disabled := false
+	if _, err := mainUpdate(UpdateCardFromAttemptParams{Description: &mixedDesc, BuiltInAgentEnabled: &disabled}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("expected ErrConflict when mixing description with builtin_agent_enabled, got %v", err)
+	}
+	if afterMix, err := s.GetCard(ctx, f.WorkspaceID, mainDiscussion.ID); err != nil {
+		t.Fatal(err)
+	} else if afterMix.Description != handoffNote || afterMix.BuiltinAgentEnabled != mainDiscussion.BuiltinAgentEnabled {
+		t.Fatalf("描述与开关混合请求被拒后不应落库: %+v", afterMix)
+	}
+	toggleRes, err := mainUpdate(UpdateCardFromAttemptParams{BuiltInAgentEnabled: &disabled})
+	if err != nil {
+		t.Fatalf("单独切换主聊天内置 Agent 开关应保持放行: %v", err)
+	}
+	if toggleRes.Card.BuiltinAgentEnabled != disabled || toggleRes.Card.Description != handoffNote {
+		t.Fatalf("单独切换开关不应改动描述: %+v", toggleRes.Card)
+	}
+	// 开关会影响后续 Turn 的派发，这里恢复原值，避免污染下面的会话推进断言。
+	if mainDiscussion.BuiltinAgentEnabled != disabled {
+		restore := mainDiscussion.BuiltinAgentEnabled
+		restored, err := mainUpdate(UpdateCardFromAttemptParams{BuiltInAgentEnabled: &restore})
+		if err != nil {
+			t.Fatalf("恢复主聊天内置 Agent 开关: %v", err)
+		}
+		if restored.Card.BuiltinAgentEnabled != restore {
+			t.Fatalf("恢复后开关状态不符: %+v", restored.Card)
+		}
+	}
+
 	// 3. 其余受保护字段单独提交同样拒绝。
 	archived := domain.DiscussionStateArchived
 	pinTrue := true
