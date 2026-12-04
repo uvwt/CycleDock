@@ -64,10 +64,12 @@ export default function PlanPage() {
     contextKey: string;
     expanded: boolean;
   } | null>(null);
+  // 「免打扰」分组默认展开：免打扰只降噪不改可见性，进入列表就能看到组内定时任务；
+  // 用户手动折叠后由上面的上下文态接管，本默认值只在没有显式偏好时生效。
   const mutedExpanded =
     mutedExpansion?.contextKey === mutedContextKey
       ? mutedExpansion.expanded
-      : false;
+      : true;
 
   const cards = useQuery({
     queryKey: keys.cards(projectID),
@@ -91,7 +93,7 @@ export default function PlanPage() {
     [cards.data, view],
   );
 
-  // 复用侧边栏同一套分组与排序规则：需关注 -> 运行中 -> 免打扰（默认折叠）-> 已暂停 / 已归档。
+  // 复用侧边栏同一套分组与排序规则：需关注 -> 运行中 -> 免打扰（默认展开）-> 已暂停 / 已归档。
   const groups = useMemo(() => buildPlanSidebarGroups(items), [items]);
   const showGroupHeaders =
     groups.length > 1 || groups.some((group) => group.key === "muted");
