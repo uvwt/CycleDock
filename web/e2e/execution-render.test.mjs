@@ -44,9 +44,6 @@ const { TooltipProvider } = await server.ssrLoadModule(
 const { ProjectContext } = await server.ssrLoadModule(
   "/src/app/project-context.ts",
 );
-const { ModelSelection } = await server.ssrLoadModule(
-  "/src/features/models/model-selection.ts",
-);
 const { api: apiClient } = await server.ssrLoadModule("/src/shared/api/client.ts");
 const { canSendWithAgentStatus } = await server.ssrLoadModule(
   "/src/features/models/useAgentStatus.ts",
@@ -86,9 +83,9 @@ function renderToStaticMarkup(element) {
             },
           },
           createElement(
-            ModelSelection.Provider,
-            { value: { selectedRouteId: null, selectRouteId() {} } },
-            createElement(TooltipProvider, null, element),
+            TooltipProvider,
+            null,
+            element,
           ),
         ),
       ),

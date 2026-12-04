@@ -1120,7 +1120,7 @@ export function MainChatDock() {
               <ConversationComposer
                 cardID={cardID}
                 projectID={projectID}
-                selectedRouteId={main.data?.preferred_model_route_id}
+                selectedRouteId={main.data?.preferred_model_route_id ?? null}
                 cardBuiltInAgentEnabled={
                   card?.builtin_agent_enabled ??
                   main.data?.builtin_agent_enabled
