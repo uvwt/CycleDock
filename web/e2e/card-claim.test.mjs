@@ -29,6 +29,9 @@ const { CardHeaderInfoCard } = await server.ssrLoadModule(
 const { ConversationView } = await server.ssrLoadModule(
   "/src/features/timeline/ConversationView.tsx",
 );
+const { ExecutionStatus } = await server.ssrLoadModule(
+  "/src/features/timeline/ExecutionStatus.tsx",
+);
 const { default: PlanPage } = await server.ssrLoadModule(
   "/src/features/plans/PlanPage.tsx",
 );
@@ -256,7 +259,7 @@ test("卡片详情信息卡用元信息小字展示认领来源与时间，并�
   );
 });
 
-test("时间线运行中气泡按认领来源展示真实执行方与认领时间", () => {
+test("时间线运行中气泡只保留执行方与实时耗时，不再输出绝对认领时间", () => {
   const externalCard = todoCard("todo-external", "外部认领任务", externalClaimFields);
   const runningAttempt = {
     id: "att-ext",
@@ -287,11 +290,16 @@ test("时间线运行中气泡按认领来源展示真实执行方与认领时�
       currentAttempt: runningAttempt,
       attemptHistory: [],
       onRetryAttempt() {},
+      onOpenTrace() {},
     }),
     [externalCard],
   );
   assert.match(externalHtml, /text-cyan-600[^>]*>Google Antigravity</);
-  assert.match(externalHtml, new RegExp(claimedTime));
+  // 认领来源照旧区分，但红框里的绝对认领时间与多余分隔符不再渲染。
+  assert.doesNotMatch(externalHtml, new RegExp(claimedTime));
+  assert.doesNotMatch(externalHtml, /\d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
+  // 实时耗时与执行链路展开入口保留。
+  assert.match(externalHtml, /\d+:\d{2} ›/);
 
   const builtinCard = todoCard("todo-builtin", "内置执行任务", builtinClaimFields);
   const builtinHtml = renderApp(
@@ -303,11 +311,41 @@ test("时间线运行中气泡按认领来源展示真实执行方与认领时�
       currentAttempt: runningAttempt,
       attemptHistory: [],
       onRetryAttempt() {},
+      onOpenTrace() {},
     }),
     [builtinCard],
   );
   assert.match(builtinHtml, />Cycle</);
-  assert.match(builtinHtml, new RegExp(claimedTime));
+  assert.doesNotMatch(builtinHtml, new RegExp(claimedTime));
+  assert.doesNotMatch(builtinHtml, /\d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
+  assert.match(builtinHtml, /\d+:\d{2} ›/);
+});
+
+test("已完成消息仍保留状态、耗时与链路入口，不出现绝对时间", () => {
+  const card = todoCard("todo-external", "外部认领任务", externalClaimFields);
+  const completedAttempt = {
+    id: "att-done",
+    turn_id: "turn-1",
+    source_event_id: "ev-1",
+    attempt_number: 1,
+    reason: "initial",
+    status: "completed",
+    created_at: claimedAt,
+    started_at: claimedAt,
+    finished_at: new Date(2026, 11, 2, 19, 20, 33).toISOString(),
+  };
+  const html = renderApp(
+    createElement(ExecutionStatus, {
+      attempts: [{ kind: "history", value: completedAttempt }],
+      onRetryAttempt() {},
+      onOpenTrace() {},
+    }),
+    [card],
+  );
+  assert.match(html, /执行完成/);
+  assert.match(html, /0:03 ›/);
+  assert.doesNotMatch(html, new RegExp(claimedTime));
+  assert.doesNotMatch(html, /\d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
 });
 
 test("定时任务总览页的既有「正在执行」状态色与悬停提示区分外部与内置认领", () => {
