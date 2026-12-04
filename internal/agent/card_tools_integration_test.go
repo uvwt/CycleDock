@@ -18,6 +18,66 @@ import (
 	"github.com/uvwt/CycleDock/internal/realtime"
 )
 
+func TestBuiltInUpdateCardTool_MainChatDescription(t *testing.T) {
+	s, _ := newAgentIntegrationStore(t)
+	ctx := dummyToolContext{ctx: context.Background()}
+	ws, err := s.CreateWorkspace(ctx, "Main Chat Update")
+	if err != nil {
+		t.Fatal(err)
+	}
+	human, err := s.CreateSource(ctx, ws.ID, domain.SourceKindHuman, "Human")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := s.CreateSource(ctx, ws.ID, domain.SourceKindCycleAgent, "Agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := s.CreateProject(ctx, ws.ID, "Project", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	card, _, err := s.EnsureMainDiscussion(ctx, ws.ID, project.ID, human.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateHumanTurn(ctx, ws.ID, card.ID, human.ID, "记录进展", "main-note", domain.DispatchModeEnqueue); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := s.ClaimNextTurnAttempt(ctx, ws.ID, agent.ID, time.Now(), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := s.LoadAgentCardContext(ctx, ws.ID, claim.Attempt.ID, agent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := attemptToolRuntime{store: s, context: loaded}
+	for _, args := range []map[string]any{
+		{"description": "First note"},
+		{"card_id": card.ID.String(), "description": "Second note"},
+	} {
+		result, err := r.updateCardTool(ctx, args)
+		if err != nil || result["changed"] != true || result["previous_description"] != card.Description {
+			t.Fatalf("unexpected edit result: %v, %v", result, err)
+		}
+		card.Description = args["description"].(string)
+	}
+	for _, fields := range []map[string]any{
+		{"description": "Rejected", "project_instructions": "Changed"},
+		{"description": "Rejected", "is_main_discussion": false},
+		{"description": "Rejected", "title": nil},
+	} {
+		if _, err := r.updateCardTool(ctx, fields); err == nil {
+			t.Fatalf("mixed update accepted: %v", fields)
+		}
+	}
+	actual, err := s.GetCard(ctx, ws.ID, card.ID)
+	if err != nil || actual.Description != card.Description || actual.Title != card.Title {
+		t.Fatalf("unexpected persisted card: %v, %v", actual, err)
+	}
+}
+
 func TestBuiltInUpdateCardTool_UpdatesTodoAndOngoingAndPublishesRealtime(t *testing.T) {
 	dataStore, pool := newAgentIntegrationStore(t)
 	ctx := context.Background()

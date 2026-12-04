@@ -1000,6 +1000,15 @@ export function MainChatDock() {
             onClose={() => setOpen(false)}
           />
 
+          {card?.description?.trim() && (
+            <details data-main-chat-note className="mt-12 shrink-0 border-b border-line px-4 py-2 text-sm">
+              <summary className="cursor-pointer font-medium">{t("交接便签")}</summary>
+              <div className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-words">
+                {card.description}
+              </div>
+            </details>
+          )}
+
           {showWhitelistsPopover && cardID && (
             <div className="absolute top-12 inset-x-2 z-20 overflow-hidden rounded-xl border border-line bg-surface/95 shadow-lg">
               <CardToolWhitelistsSection
