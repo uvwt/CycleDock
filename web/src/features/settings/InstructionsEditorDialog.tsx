@@ -7,11 +7,15 @@ type Props = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: string;
+  /** 这一节原来挂在页面上的说明，收口到面板里，避免首屏再多一段文字。 */
+  description?: string;
   value: string;
   onChange: (value: string) => void;
-  /** 面板内的保存入口：编辑流程里就能落库，不必再滚回页面底部找保存按钮。 */
+  /** 面板内的保存入口：编辑流程里就能落库，不必再回页面找保存按钮。 */
   onSave: () => void;
   saving?: boolean;
+  /** 保存失败时的提示，显示在面板底部且不关闭面板，避免改动被吞掉。 */
+  error?: string | null;
 };
 
 type ViewportMetrics = { height: number; offsetTop: number };
@@ -46,10 +50,12 @@ export function InstructionsEditorDialog({
   open,
   onOpenChange,
   title,
+  description,
   value,
   onChange,
   onSave,
   saving = false,
+  error = null,
 }: Props) {
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
   const desktop = useDesktopLayout();
@@ -111,6 +117,11 @@ export function InstructionsEditorDialog({
           </div>
         </div>
         <div className="flex min-h-0 flex-1 flex-col md:p-4">
+          {description && (
+            <p className="shrink-0 px-4 pb-2 text-xs leading-relaxed text-muted-foreground md:px-0 md:pb-3">
+              {description}
+            </p>
+          )}
           <textarea
             ref={editorRef}
             data-testid="instructions-editor"
@@ -123,6 +134,15 @@ export function InstructionsEditorDialog({
           <div className="md:mt-2">
             <InstructionsResizeHandle targetRef={editorRef} onResize={setEditorHeight} />
           </div>
+          {error && (
+            <p
+              role="alert"
+              data-testid="instructions-editor-error"
+              className="shrink-0 px-4 pt-2 text-xs leading-relaxed text-danger [overflow-wrap:anywhere] md:px-0"
+            >
+              {error}
+            </p>
+          )}
         </div>
       </DialogContent>
     </Dialog>
