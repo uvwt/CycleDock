@@ -1029,14 +1029,6 @@ const en = {
   部署已禁用: "Disabled by server",
   "当前服务端已通过环境变量关闭内置 Cycle Agent，所有待处理 Turn 仅由外部 MCP 客户端认领。":
     "The built-in Cycle Agent is disabled at the server level. Pending turns will only be claimed by external MCP clients.",
-  "开启后，内置 Cycle Agent 会自动认领新消息、定时任务与监控触发的待处理 Turn，并执行讨论标题生成和内置主动对话。":
-    "When enabled, the built-in Cycle Agent automatically claims pending turns from messages, schedules, and watchers, and runs discussion metadata and proactive check-ins.",
-  "开关已开启，但当前还没有已启用的模型路由；请在下方添加并启用至少一条路由。":
-    "Enabled, but no model route is active yet. Add and enable at least one route below.",
-  "关闭后，内置 Cycle Agent 不会认领待处理 Turn，也不会生成内置主动对话或讨论摘要；定时计划、Watcher 与外部 MCP 客户端仍正常运行。":
-    "When disabled, the built-in Cycle Agent will not claim pending turns or run proactive check-ins or title generation. Schedules, watchers, and external MCP clients keep working.",
-  "当前部署已设置 CYCLEDOCK_BUILTIN_AGENT_ENABLED=false，如需启用内置 Cycle Agent，请先在服务端环境变量中将其设为 true 并重启服务。":
-    "This deployment sets CYCLEDOCK_BUILTIN_AGENT_ENABLED=false. Set it to true in server environment variables and restart to enable the built-in Cycle Agent.",
   "当前部署已关闭内置 Cycle Agent，新消息将保留在待处理队列，等待外部 MCP 客户端认领。":
     "The built-in Cycle Agent is disabled on this deployment. New messages stay in the pending queue for external MCP clients to claim.",
   "内置 Cycle Agent 已关闭，新消息将保留在待处理队列，等待外部 MCP 客户端认领。":
