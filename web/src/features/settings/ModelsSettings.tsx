@@ -1436,7 +1436,6 @@ export function ModelsSettings() {
           不复制第二份编辑区，也不展示已保存指令或草稿。 */}
       <Section
         title="全局指令"
-        descriptionBold
         description={t(instructionsEntryHint)}
         action={
           <Button
