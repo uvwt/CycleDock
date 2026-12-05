@@ -325,8 +325,8 @@ export function buildPlanSidebarSubtitle(
   const summary = summarizePlanSchedules(schedules, { ongoingState, now, t });
 
   if (ongoingState === "paused" || ongoingState === "archived") {
-    const stateLabel =
-      ongoingState === "archived" ? t("已归档") : t("已暂停");
+    // 胶囊已经带「已暂停/已归档」，副标题只补排程后果，避免同一句话重复两遍状态。
+    const stateLabel = t("不会定时触发");
     return {
       text: summary.rulesText
         ? `${stateLabel} · ${summary.rulesText}`

@@ -258,23 +258,28 @@ export default function PlanPage() {
             </span>
           ) : (
             <span className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs leading-5 text-faint tabular-nums">
-              <span className="min-w-0 break-words text-muted-foreground">
-                {summary.rulesText}
-              </span>
+              {/* 状态词放在最前并加深一档字色：全关闭/已暂停时先告诉用户「不会触发」，规则只作补充。 */}
+              {summary.statusHint && (
+                <span className="whitespace-nowrap text-muted-foreground">
+                  {summary.statusHint}
+                </span>
+              )}
+              {summary.rulesText && (
+                <span className="inline-flex min-w-0 items-center gap-1.5">
+                  {summary.statusHint && (
+                    <span aria-hidden className="text-faint">
+                      ·
+                    </span>
+                  )}
+                  <span className="min-w-0 break-words">{summary.rulesText}</span>
+                </span>
+              )}
               {summary.nextTriggerText && (
                 <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap">
                   <span aria-hidden className="text-faint">
                     ·
                   </span>
                   <span>{summary.nextTriggerText}</span>
-                </span>
-              )}
-              {summary.statusHint && (
-                <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap">
-                  <span aria-hidden className="text-faint">
-                    ·
-                  </span>
-                  <span>{summary.statusHint}</span>
                 </span>
               )}
               {summary.hasFailedAttempt && (

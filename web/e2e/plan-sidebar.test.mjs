@@ -339,7 +339,10 @@ test("排程副标题复用 schedule-summary 正确输出下次时间、空规�
     ],
     { now },
   );
-  assert.equal(running.text, "下次 今天 13:17 · 每天 08:17、13:17、20:17");
+  assert.equal(
+    running.text,
+    "下次 今天 13:17（Asia/Shanghai） · 每天 08:17、13:17、20:17",
+  );
   assert.equal(running.hasFailedAttempt, false);
 
   // 无排程
@@ -355,20 +358,20 @@ test("排程副标题复用 schedule-summary 正确输出下次时间、空规�
     [makeSchedule({ enabled: false, hour: 9, minute: 0 })],
     { now },
   );
-  assert.equal(disabled.text, "已停用 · 每天 09:00");
+  assert.equal(disabled.text, "排程已关闭 · 每天 09:00");
   assert.equal(disabled.hasFailedAttempt, false);
 
   // 已暂停与已归档
   const paused = buildPlanSidebarSubtitle({ ongoing_state: "paused" }, [], {
     now,
   });
-  assert.equal(paused.text, "已暂停");
+  assert.equal(paused.text, "不会定时触发");
   const archived = buildPlanSidebarSubtitle(
     { ongoing_state: "archived" },
     [makeSchedule({ hour: 9, minute: 0 })],
     { now },
   );
-  assert.equal(archived.text, "已归档 · 每天 09:00");
+  assert.equal(archived.text, "不会定时触发 · 每天 09:00");
 
   // 最近一次执行失败
   const failed = buildPlanSidebarSubtitle(
@@ -385,7 +388,10 @@ test("排程副标题复用 schedule-summary 正确输出下次时间、空规�
   );
   assert.equal(failed.hasFailedAttempt, true);
   assert.equal(failed.failedLabel, "上次执行失败");
-  assert.equal(failed.text, "下次 今天 13:17 · 每天 13:17");
+  assert.equal(
+    failed.text,
+    "下次 今天 13:17（Asia/Shanghai） · 每天 13:17",
+  );
 });
 
 test("PlanSidebar SSR 渲染：顶栏搜索与总览可见、运行中胶囊降噪、已暂停默认折叠且激活时展开", () => {

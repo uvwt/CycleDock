@@ -344,6 +344,8 @@ const en = {
   已超时: "Timed out",
   已取消: "Cancelled",
   日程已停用: "Schedule disabled",
+  排程已关闭: "Schedules turned off",
+  不会定时触发: "Will not run on schedule",
   未设置自动执行时间: "No automatic schedule",
   "管理长期工作，查看执行结果与自动执行日程。":
     "Manage ongoing work, results and automatic schedules.",
