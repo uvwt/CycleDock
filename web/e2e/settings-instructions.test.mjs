@@ -114,8 +114,8 @@ test("模型服务首屏有全局指令入口，内置 Agent 压成一行标题�
 
     const html = renderModelsSettings();
 
-    // 全页只有一处全局指令入口：顶部固定用途说明 + 编辑按钮
-    assert.equal((html.match(/data-testid="instructions-quick-entry"/g) || []).length, 1);
+    // 全页只有一处全局指令入口：和同页其他区块一样是分区标题 + 固定用途说明 + 编辑按钮
+    assert.equal((html.match(/全局指令<\/h2>/g) || []).length, 1);
     assert.equal((html.match(/data-testid="instructions-quick-edit"/g) || []).length, 1);
     assert.match(html, /为内置 Cycle Agent 设置通用指令，例如回复风格和工作偏好。/);
     // 已保存指令不再出现在首屏任何位置（面板关闭时不渲染）

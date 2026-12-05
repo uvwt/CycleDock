@@ -378,11 +378,17 @@ export function Section({
   description?: string;
   /** 标题右侧的操作入口，例如「全屏编辑」这类只作用于本节的操作。 */
   action?: ReactNode;
-  children: ReactNode;
+  /** 正文；只有标题、说明和操作入口、没有正文的分区不传，也不留标题下方的空白。 */
+  children?: ReactNode;
 }) {
   return (
     <section className="min-w-0 rounded-xl border border-line bg-surface p-4 sm:p-5">
-      <div className="mb-5 flex items-start justify-between gap-3">
+      <div
+        className={cn(
+          "flex items-start justify-between gap-3",
+          children && "mb-5",
+        )}
+      >
         <div className="min-w-0">
           <h2 className="text-[15px] font-semibold text-heading">{title}</h2>
           {description && (
