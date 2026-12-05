@@ -12,7 +12,7 @@ import {
 import { useSwipeGesture, useSwipeUpGesture } from "../../shared/lib/useSwipeGesture";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
-import { BellOff, BotOff, Check, Info, PanelLeft, Radar, ShieldCheck } from "lucide-react";
+import { BellOff, BotOff, Check, PanelLeft } from "lucide-react";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { api } from "../../shared/api/client";
@@ -42,6 +42,7 @@ import {
 import { useUnreadDividerSession } from "../timeline/useUnreadDividerSession";
 import { ConversationSkeleton } from "../timeline/ConversationSkeleton";
 import { CardHeaderInfoCard } from "./CardHeaderInfoCard";
+import { CardHeaderMarkers } from "./CardHeaderMarkers";
 import { CardStatusSwitch } from "./CardStatusSwitch";
 import { CardStatusDot } from "../../shared/ui/CardStatusDot";
 import {
@@ -893,6 +894,14 @@ function CardPageContent({
   const headerTitle = activeClaim
     ? `${card.title || t("任务详情")} · ${formatClaimSummary(activeClaim, t)}`
     : card.title || t("任务详情");
+  // 标题胶囊（移动端与桌面端）共用同一份显示名，避免空标题时两端文案走样。
+  const displayTitle =
+    card.title ||
+    (isDiscussion
+      ? t("未命名讨论")
+      : isOngoing
+        ? t("未命名定时任务")
+        : t("未命名卡片"));
   const titleStatusDotClass =
     card.kind === "todo"
       ? card.todo_state === "working"
@@ -947,6 +956,7 @@ function CardPageContent({
 
             <button
               type="button"
+              data-testid="card-header-title-button"
               aria-expanded={infoOpen}
               aria-label={t("任务详情")}
               onClick={() => setInfoOpen((prev) => !prev)}
@@ -969,14 +979,7 @@ function CardPageContent({
                   className={`size-1.5 shrink-0 rounded-full ${titleStatusDotClass}`}
                 />
               ) : null}
-              <span className="truncate font-medium">
-                {card.title ||
-                  (isDiscussion
-                    ? t("未命名讨论")
-                    : isOngoing
-                      ? t("未命名定时任务")
-                      : t("未命名卡片"))}
-              </span>
+              <span className="truncate font-medium">{displayTitle}</span>
               {card.notifications_muted && (
                 <BellOff
                   aria-label={t("通知已静音")}
@@ -989,34 +992,13 @@ function CardPageContent({
                   className="size-3 shrink-0 text-amber-600 dark:text-amber-400"
                 />
               )}
-              {liveTaskTotal > 0 && (
-                <span className="shrink-0 tabular-nums text-[11px] opacity-80">
-                  {liveTaskCompleted}/{liveTaskTotal}
-                </span>
-              )}
-              {armedWatcherCount > 0 && (
-                <span
-                  aria-label={t("有 {{count}} 个挂起等待项", {
-                    count: armedWatcherCount,
-                  })}
-                  className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
-                >
-                  <Radar className="size-2.5" />
-                  <span className="tabular-nums">{armedWatcherCount}</span>
-                </span>
-              )}
-              {toolWhitelistCount > 0 && (
-                <span
-                  data-testid="mobile-header-whitelist-badge"
-                  aria-label={t("本卡片已临时放行 {{count}} 项工具白名单", {
-                    count: toolWhitelistCount,
-                  })}
-                  className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300"
-                >
-                  <ShieldCheck className="size-2.5" />
-                  <span className="tabular-nums">{toolWhitelistCount}</span>
-                </span>
-              )}
+              <CardHeaderMarkers
+                completedSteps={liveTaskCompleted}
+                totalSteps={liveTaskTotal}
+                armedWatcherCount={armedWatcherCount}
+                toolWhitelistCount={toolWhitelistCount}
+                whitelistTestId="mobile-header-whitelist-badge"
+              />
             </button>
 
             <div className="relative flex shrink-0 items-center gap-1.5 pointer-events-auto">
@@ -1029,61 +1011,12 @@ function CardPageContent({
             </div>
           </div>
 
-          {/* 平板/桌面端：操作按钮悬浮在右上角 */}
-          <div className="hidden md:flex absolute top-3 right-3 z-20 max-w-[calc(100vw-1.5rem)] flex-col items-end gap-2 sm:right-4">
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                aria-expanded={infoOpen}
-                aria-label={t("任务详情")}
-                title={t("任务详情")}
-                onClick={() => setInfoOpen((prev) => !prev)}
-                className={`inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border text-xs leading-none shadow-xs transition ${
-                  liveTaskTotal > 0 ||
-                  armedWatcherCount > 0 ||
-                  toolWhitelistCount > 0
-                    ? "px-2.5"
-                    : "w-8 sm:w-auto sm:px-2.5"
-                } ${
-                  infoOpen
-                    ? "border-primary/40 bg-primary/10 text-primary font-medium"
-                    : "border-line bg-surface text-muted-foreground hover:bg-muted hover:text-foreground"
-                }`}
-              >
-                <Info className="size-4 sm:size-3.5" />
-                <span className="hidden sm:inline">{t("任务详情")}</span>
-                {liveTaskTotal > 0 && (
-                  <span className="tabular-nums text-[11px] opacity-80">
-                    {liveTaskCompleted}/{liveTaskTotal}
-                  </span>
-                )}
-                {armedWatcherCount > 0 && (
-                  <span
-                    aria-label={t("有 {{count}} 个挂起等待项", {
-                      count: armedWatcherCount,
-                    })}
-                    className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
-                  >
-                    <Radar className="size-2.5" />
-                    <span className="tabular-nums">{armedWatcherCount}</span>
-                  </span>
-                )}
-                {toolWhitelistCount > 0 && (
-                  <span
-                    data-testid="desktop-header-whitelist-badge"
-                    aria-label={t("本卡片已临时放行 {{count}} 项工具白名单", {
-                      count: toolWhitelistCount,
-                    })}
-                    className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300"
-                  >
-                    <ShieldCheck className="size-2.5" />
-                    <span className="tabular-nums">{toolWhitelistCount}</span>
-                  </span>
-                )}
-              </button>
-              <DeviceMenu className="hidden md:inline-flex" />
-              {!isDiscussion && <CardStatusSwitch card={card} />}
-            </div>
+          {/* 平板/桌面端：设备入口与状态切换悬浮在右上角。
+              详情面板由左上角标题胶囊开启（标题胶囊本身承载状态标记），
+              不再单独保留一个「任务详情」按钮重复同样的入口。 */}
+          <div className="hidden md:flex absolute top-3 right-3 z-20 max-w-[calc(100vw-1.5rem)] items-center gap-1.5 sm:right-4">
+            <DeviceMenu className="hidden md:inline-flex" />
+            {!isDiscussion && <CardStatusSwitch card={card} />}
           </div>
 
           {/* 全局卡片快速切换弹窗（单例挂载，避免多端 CSS 响应式断点导致 Portal 重复渲染与动画打架） */}
@@ -1150,6 +1083,8 @@ function CardPageContent({
             </button>
             <button
               type="button"
+              data-testid="card-header-title-button"
+              aria-expanded={infoOpen}
               onClick={() => setInfoOpen((prev) => !prev)}
               title={headerTitle}
               className="inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg border border-line/80 bg-surface/90 px-3 text-xs font-medium text-foreground shadow-xs backdrop-blur-xs transition hover:bg-muted"
@@ -1166,20 +1101,20 @@ function CardPageContent({
                   className={`size-1.5 shrink-0 rounded-full ${titleStatusDotClass}`}
                 />
               ) : null}
-              <span className="truncate">
-                {card.title ||
-                  (isDiscussion
-                    ? t("未命名讨论")
-                    : isOngoing
-                      ? t("未命名定时任务")
-                      : t("未命名卡片"))}
-              </span>
+              <span className="truncate">{displayTitle}</span>
               {card.notifications_muted && (
                 <BellOff
                   aria-label={t("通知已静音")}
                   className="size-3 shrink-0 text-muted-foreground/75"
                 />
               )}
+              <CardHeaderMarkers
+                completedSteps={liveTaskCompleted}
+                totalSteps={liveTaskTotal}
+                armedWatcherCount={armedWatcherCount}
+                toolWhitelistCount={toolWhitelistCount}
+                whitelistTestId="desktop-header-whitelist-badge"
+              />
             </button>
             {card.builtin_agent_enabled === false && (
               <span
