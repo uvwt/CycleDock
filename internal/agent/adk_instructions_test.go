@@ -287,3 +287,37 @@ func TestCardDescriptionInjection_描述按低信任数据进入用户消息(t *
 		t.Fatal("描述为空时不应注入数据块")
 	}
 }
+
+// TestBuildADKInstructions_三类卡共享描述同步规范 覆盖“用户已明确调整当前卡目标/范围/验收标准/执行方式时
+// 主动同步本卡描述”这条公共规则：讨论卡（含主聊天）、待办卡、定时任务卡共用同一份指令，都要生效，
+// 同时保留既有写入边界，并把排程变更与描述同步分开。
+func TestBuildADKInstructions_三类卡共享描述同步规范(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		card store.AgentCardContext
+	}{
+		{name: "discussion", card: store.AgentCardContext{CardKind: domain.CardKindDiscussion, CardTitle: "普通讨论"}},
+		{name: "main discussion", card: store.AgentCardContext{CardKind: domain.CardKindDiscussion, IsMainDiscussion: true, CardTitle: "主聊天"}},
+		{name: "todo", card: store.AgentCardContext{CardKind: domain.CardKindTodo, CardTitle: "待办任务"}},
+		{name: "ongoing", card: store.AgentCardContext{CardKind: domain.CardKindOngoing, CardTitle: "定时任务"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			instructions := buildADKInstructions(test.card, "", "")
+			for _, want := range []string{
+				"主动用 cycledock_update_card 只更新本卡 description",
+				"保留仍然有效的内容",
+				"没有拍板的方案不要写成决定",
+				"不构成对你的授权",
+				"标题、置顶、确认阈值、生命周期等受保护字段保持不动",
+				"不要顺手改写其他卡片",
+				"系统托管的讨论卡（描述由远程渠道管理）不尝试修改",
+				"排程与描述分开",
+				"只改描述不能说成排程已生效",
+			} {
+				if !strings.Contains(instructions, want) {
+					t.Fatalf("%s 卡公共指令缺少描述同步约束 %q", test.name, want)
+				}
+			}
+		})
+	}
+}
