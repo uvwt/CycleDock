@@ -1,0 +1,155 @@
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createElement } from "react";
+import { renderToStaticMarkup as renderStatic } from "react-dom/server";
+import { MemoryRouter } from "react-router-dom";
+import { createServer } from "vite";
+
+const server = await createServer({
+  server: { middlewareMode: true },
+  appType: "custom",
+});
+after(() => server.close());
+
+const { builtinAgentSummary, instructionsPreview } = await server.ssrLoadModule(
+  "/src/features/settings/instructions-summary.ts",
+);
+const { default: SettingsPage } = await server.ssrLoadModule(
+  "/src/features/settings/SettingsPage.tsx",
+);
+const { keys: queryKeys } = await server.ssrLoadModule("/src/app/query.ts");
+
+const queryClient = new QueryClient();
+
+function renderModelsSettings() {
+  return renderStatic(
+    createElement(
+      MemoryRouter,
+      { initialEntries: ["/settings/models"] },
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(SettingsPage, { role: "owner" }),
+      ),
+    ),
+  );
+}
+
+test("内置 Agent 首屏说明跟着开关状态走，四个分支都指向「谁来认领」", () => {
+  assert.equal(
+    builtinAgentSummary({
+      workspaceEnabled: true,
+      runtimeEnabled: true,
+      hasEnabledRoute: true,
+    }),
+    "开启后自动处理任务；关闭后由外部 MCP 客户端认领。",
+  );
+  assert.match(
+    builtinAgentSummary({
+      workspaceEnabled: false,
+      runtimeEnabled: true,
+      hasEnabledRoute: true,
+    }),
+    /外部 MCP 客户端认领/,
+  );
+  assert.match(
+    builtinAgentSummary({
+      workspaceEnabled: true,
+      runtimeEnabled: false,
+      hasEnabledRoute: true,
+    }),
+    /当前部署已关闭/,
+  );
+  assert.match(
+    builtinAgentSummary({
+      workspaceEnabled: true,
+      runtimeEnabled: true,
+      hasEnabledRoute: false,
+    }),
+    /还没有启用的模型路由/,
+  );
+});
+
+test("全局指令首屏预览取第一段非空文本并截断，空内容给提示", () => {
+  assert.match(instructionsPreview(""), /尚未设置/);
+  assert.match(instructionsPreview("  \n\n "), /尚未设置/);
+  assert.equal(instructionsPreview("\n  始终用中文回复  \n第二行"), "始终用中文回复");
+  assert.equal(instructionsPreview("一".repeat(80), 10), "一".repeat(10) + "…");
+});
+
+test("模型服务首屏有全局指令入口，内置 Agent 压成一行标题加状态开关", () => {
+  try {
+    queryClient.setQueryData(queryKeys.me, {
+      email: "owner@example.com",
+      role: "owner",
+      workspace: { id: "ws-1", name: "Demo" },
+    });
+    queryClient.setQueryData(queryKeys.auth, []);
+    queryClient.setQueryData(queryKeys.agent, {
+      configured: true,
+      builtin_agent_enabled: true,
+      builtin_agent_runtime_enabled: true,
+      routes: [
+        {
+          id: "route-1",
+          enabled: true,
+          provider_type: "openai_compatible",
+          credential_id: "",
+          provider_base_url: "",
+          model: "gpt-x",
+          api_key_env: "",
+        },
+      ],
+      system_instructions: "始终用中文回复。\n给出代码时优先用 diff。",
+    });
+
+    const html = renderModelsSettings();
+
+    // 首屏入口：一行预览 + 编辑按钮，不再需要滚到页面底部找编辑框
+    assert.match(html, /data-testid="instructions-quick-entry"/);
+    assert.match(html, /data-testid="instructions-quick-edit"/);
+    assert.match(html, /始终用中文回复。/);
+
+    // 内置 Agent：只剩一个标题，旧的小标题与整段说明从首屏移除
+    assert.equal((html.match(/内置 Cycle Agent<\/h2>/g) || []).length, 1);
+    assert.doesNotMatch(html, /启动内置 Cycle Agent<\/p>/);
+    assert.doesNotMatch(html, /控制是否启动内置 Cycle Agent 自动认领并执行工作区任务/);
+    assert.match(html, /开启后自动处理任务；关闭后由外部 MCP 客户端认领。/);
+    // 细节保留在可展开区，开关本身没有改动
+    assert.match(html, /<details/);
+    assert.match(html, /aria-label="启动内置 Cycle Agent"/);
+  } finally {
+    queryClient.removeQueries({ queryKey: queryKeys.agent });
+    queryClient.removeQueries({ queryKey: queryKeys.auth });
+    queryClient.removeQueries({ queryKey: queryKeys.me });
+  }
+});
+
+test("运行环境关闭内置 Agent 时，首屏说明写明部署已关闭且开关禁用", () => {
+  try {
+    queryClient.setQueryData(queryKeys.me, {
+      email: "owner@example.com",
+      role: "owner",
+      workspace: { id: "ws-1", name: "Demo" },
+    });
+    queryClient.setQueryData(queryKeys.auth, []);
+    queryClient.setQueryData(queryKeys.agent, {
+      configured: true,
+      builtin_agent_enabled: true,
+      builtin_agent_runtime_enabled: false,
+      routes: [],
+      system_instructions: "",
+    });
+
+    const html = renderModelsSettings();
+
+    assert.match(html, /当前部署已关闭，待处理 Turn 仅由外部 MCP 客户端认领。/);
+    assert.match(html, /部署已禁用/);
+    assert.match(html, /data-disabled|disabled=""/);
+  } finally {
+    queryClient.removeQueries({ queryKey: queryKeys.agent });
+    queryClient.removeQueries({ queryKey: queryKeys.auth });
+    queryClient.removeQueries({ queryKey: queryKeys.me });
+  }
+});

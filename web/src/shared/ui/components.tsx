@@ -371,21 +371,27 @@ export function ConfirmDialog({
 export function Section({
   title,
   description,
+  action,
   children,
 }: {
   title: string;
   description?: string;
+  /** 标题右侧的操作入口，例如「全屏编辑」这类只作用于本节的操作。 */
+  action?: ReactNode;
   children: ReactNode;
 }) {
   return (
     <section className="min-w-0 rounded-xl border border-line bg-surface p-4 sm:p-5">
-      <div className="mb-5">
-        <h2 className="text-[15px] font-semibold text-heading">{title}</h2>
-        {description && (
-          <p className="mt-1 text-[13px] leading-5 text-muted-foreground">
-            {description}
-          </p>
-        )}
+      <div className="mb-5 flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-[15px] font-semibold text-heading">{title}</h2>
+          {description && (
+            <p className="mt-1 text-[13px] leading-5 text-muted-foreground">
+              {description}
+            </p>
+          )}
+        </div>
+        {action && <div className="shrink-0">{action}</div>}
       </div>
       {children}
     </section>
