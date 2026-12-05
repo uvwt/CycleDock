@@ -371,14 +371,22 @@ export function ConfirmDialog({
 export function Section({
   title,
   description,
+  descriptionBold = false,
   action,
   children,
 }: {
   title: string;
   description?: string;
+  /**
+   * 把标题下的说明也加粗。
+   *
+   * 默认保持常规字重，让说明稳定停在次要层级；只有明确要求「标题和说明都加粗」的分区
+   * （例如模型服务页顶部的全局指令入口）才打开，避免顺手改掉整页已有的分区观感。
+   */
+  descriptionBold?: boolean;
   /** 标题右侧的操作入口，例如「全屏编辑」这类只作用于本节的操作。 */
   action?: ReactNode;
-  /** 正文；只有标题、说明和操作入口、没有正文的分区不传，也不留标题下方的空白。 */
+  /** 正文；只有标题和开关、没有正文的分区不传，也不留标题下方的空白。 */
   children?: ReactNode;
 }) {
   return (
@@ -392,7 +400,12 @@ export function Section({
         <div className="min-w-0">
           <h2 className="text-[15px] font-semibold text-heading">{title}</h2>
           {description && (
-            <p className="mt-1 text-[13px] leading-5 text-muted-foreground">
+            <p
+              className={cn(
+                "mt-1 text-[13px] leading-5 text-muted-foreground",
+                descriptionBold && "font-semibold",
+              )}
+            >
               {description}
             </p>
           )}
