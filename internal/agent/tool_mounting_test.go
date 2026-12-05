@@ -104,14 +104,15 @@ func TestToolMountingMatrix(t *testing.T) {
 		{
 			name:      "built-in-proactive",
 			ctx:       proactive,
-			wantCount: 8,
+			wantCount: 7,
 			wantPresent: []string{
-				"reply_message", "cycledock_list_cards", "cycledock_inspect_card_session",
+				"reply_message", "cycledock_list_cards",
 				"cycledock_list_schedules", "cycledock_list_watchers", "cycledock_list_triggers",
 				"search_mcp_tools", "call_mcp_tool",
 			},
 			// 主动轮次只读：建卡、改卡、排程写入、Webhook 写入、等待项登记与取消都不挂。
 			wantAbsent: []string{
+				"cycledock_inspect_card_session",
 				"cycledock_generate_work", "cycledock_send_card_message", "cycledock_update_card",
 				"cycledock_check_in", "cycledock_confirm_card",
 				"cycledock_create_schedule", "cycledock_update_schedule", "cycledock_delete_schedule",

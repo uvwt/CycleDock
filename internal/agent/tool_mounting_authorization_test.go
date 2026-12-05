@@ -247,11 +247,18 @@ func TestProactiveMainChatInstructionsMatchMountedTools(t *testing.T) {
 		IsBuiltInProactive: true,
 	}
 	instructions := buildADKInstructions(card, "", `{"nodes":[]}`)
+	if strings.Contains(instructions, "cycledock_inspect_card_session") {
+		t.Error("proactive instructions must not mention card session inspection")
+	}
+	human := card
+	human.IsBuiltInProactive = false
+	if !strings.Contains(buildADKInstructions(human, "", ""), "cycledock_inspect_card_session") {
+		t.Error("human Discussion instructions must still describe card session inspection")
+	}
 	// MCP 检索与调用在指令里以「设备 Skill / MCP 工具」的口径统称，单独按工具名核对会误报。
 	for _, name := range []string{
 		"reply_message",
 		"cycledock_list_cards",
-		"cycledock_inspect_card_session",
 		"cycledock_list_schedules",
 		"cycledock_list_watchers",
 		"cycledock_list_triggers",

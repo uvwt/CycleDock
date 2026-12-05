@@ -18,15 +18,17 @@ import (
 // builtInProactiveToolNames 是主聊天内置主动轮次（后台静默定时触发）的全部内置工具。
 // 这类轮次只有两种结局：读完就发 1 条气泡，或什么都不发；因此只保留读取与 MCP 检索，
 // 任何建卡、改卡、改日程、Webhook 配置、等待项登记都不在其中。
+//
+// 刻意不含 cycledock_inspect_card_session：后台主动轮次不应翻阅任意卡片的会话全文。
+// 人工 Discussion 轮次不在此白名单约束范围内，仍可按需读取下属任务卡会话。
 var builtInProactiveToolNames = map[string]bool{
-	"reply_message":                  true,
-	"cycledock_list_cards":           true,
-	"cycledock_inspect_card_session": true,
-	"cycledock_list_schedules":       true,
-	"cycledock_list_watchers":        true,
-	"cycledock_list_triggers":        true,
-	"search_mcp_tools":               true,
-	"call_mcp_tool":                  true,
+	"reply_message":            true,
+	"cycledock_list_cards":     true,
+	"cycledock_list_schedules": true,
+	"cycledock_list_watchers":  true,
+	"cycledock_list_triggers":  true,
+	"search_mcp_tools":         true,
+	"call_mcp_tool":            true,
 }
 
 // workCardOnlyUnmountedTools 是只归属 Discussion 的全局视角工具。

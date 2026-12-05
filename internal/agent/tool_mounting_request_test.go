@@ -68,6 +68,7 @@ type turnToolMountCase struct {
 func assertTurnToolMount(t *testing.T, body modelRequest, want turnToolMountCase) {
 	t.Helper()
 	names := requestedBuiltInTools(t, body)
+	t.Logf("[%s] %d 个基础工具：%s", want.name, len(names), strings.Join(names, ", "))
 	if len(names) != want.wantCount {
 		t.Fatalf("[%s] 内置基础工具数量=%d，期望 %d：%s",
 			want.name, len(names), want.wantCount, strings.Join(names, ", "))
@@ -472,13 +473,14 @@ func prepareProactiveTurn(t *testing.T, f *probeFixture) turnToolMountCase {
 	}
 	return turnToolMountCase{
 		name:      "built-in-proactive",
-		wantCount: 8,
+		wantCount: 7,
 		wantPresent: []string{
-			"reply_message", "cycledock_list_cards", "cycledock_inspect_card_session",
+			"reply_message", "cycledock_list_cards",
 			"cycledock_list_schedules", "cycledock_list_watchers", "cycledock_list_triggers",
 			"search_mcp_tools", "call_mcp_tool",
 		},
 		wantAbsent: []string{
+			"cycledock_inspect_card_session",
 			"cycledock_generate_work", "cycledock_send_card_message", "cycledock_update_card",
 			"cycledock_check_in", "cycledock_confirm_card",
 			"cycledock_create_schedule", "cycledock_update_schedule", "cycledock_delete_schedule",
