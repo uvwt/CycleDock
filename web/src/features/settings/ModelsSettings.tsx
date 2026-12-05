@@ -55,7 +55,10 @@ import {
   TextInput,
 } from "../../shared/ui/components";
 import { InstructionsEditorDialog } from "./InstructionsEditorDialog";
-import { builtinAgentSummary, instructionsPreview } from "./instructions-summary";
+import {
+  builtinAgentSummary,
+  instructionsEntryHint,
+} from "./instructions-summary";
 
 const names: Record<Provider, string> = {
   chatgpt: "ChatGPT",
@@ -1440,8 +1443,9 @@ export function ModelsSettings() {
         </div>
         <div className="min-w-0 flex-1">
           <p className="text-[13px] font-medium text-heading">全局指令</p>
-          <p className="truncate text-xs text-muted-foreground">
-            {instructionsPreview(draft.system_instructions)}
+          {/* 固定用途说明：不随已保存内容或草稿变化，空白与有内容都是同一句。 */}
+          <p className="text-xs leading-5 text-muted-foreground">
+            {t(instructionsEntryHint)}
           </p>
         </div>
         <Button

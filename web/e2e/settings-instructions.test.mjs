@@ -12,9 +12,9 @@ const server = await createServer({
 });
 after(() => server.close());
 
-const { builtinAgentSummary, instructionsPreview } = await server.ssrLoadModule(
-  "/src/features/settings/instructions-summary.ts",
-);
+const { builtinAgentSummary, instructionsEntryHint } =
+  await server.ssrLoadModule("/src/features/settings/instructions-summary.ts");
+const { i18n } = await server.ssrLoadModule("/src/shared/preferences.ts");
 const { default: SettingsPage } = await server.ssrLoadModule(
   "/src/features/settings/SettingsPage.tsx",
 );
@@ -71,11 +71,19 @@ test("内置 Agent 首屏说明跟着开关状态走，四个分支都指向「�
   );
 });
 
-test("全局指令首屏预览取第一段非空文本并截断，空内容给提示", () => {
-  assert.match(instructionsPreview(""), /尚未设置/);
-  assert.match(instructionsPreview("  \n\n "), /尚未设置/);
-  assert.equal(instructionsPreview("\n  始终用中文回复  \n第二行"), "始终用中文回复");
-  assert.equal(instructionsPreview("一".repeat(80), 10), "一".repeat(10) + "…");
+test("全局指令入口是固定用途说明，不随内容变化，中英文都走 i18n", () => {
+  // 固定一句，不含任何已保存指令、草稿或首行预览的占位
+  assert.equal(
+    instructionsEntryHint,
+    "为内置 Cycle Agent 设置通用指令，例如回复风格和工作偏好。",
+  );
+
+  // 中文用原文 key 兜底（zh 资源为空），英文由 en 字典映射
+  assert.equal(i18n.t(instructionsEntryHint, { lng: "zh" }), instructionsEntryHint);
+  assert.equal(
+    i18n.t(instructionsEntryHint, { lng: "en" }),
+    "Set general instructions for the built-in Cycle Agent, such as reply style and work preferences.",
+  );
 });
 
 test("模型服务首屏有全局指令入口，内置 Agent 压成一行标题加状态开关", () => {
@@ -106,10 +114,12 @@ test("模型服务首屏有全局指令入口，内置 Agent 压成一行标题�
 
     const html = renderModelsSettings();
 
-    // 全页只有一处全局指令入口：顶部一行预览 + 编辑按钮
+    // 全页只有一处全局指令入口：顶部固定用途说明 + 编辑按钮
     assert.equal((html.match(/data-testid="instructions-quick-entry"/g) || []).length, 1);
     assert.equal((html.match(/data-testid="instructions-quick-edit"/g) || []).length, 1);
-    assert.match(html, /始终用中文回复。/);
+    assert.match(html, /为内置 Cycle Agent 设置通用指令，例如回复风格和工作偏好。/);
+    // 已保存指令不再出现在首屏任何位置（面板关闭时不渲染）
+    assert.doesNotMatch(html, /始终用中文回复/);
     // 旧的页底编辑区、它自己的保存按钮和「全屏编辑」按钮都已移除
     assert.doesNotMatch(html, /保存全局指令/);
     assert.doesNotMatch(html, /全屏编辑/);
@@ -152,6 +162,8 @@ test("运行环境关闭内置 Agent 时，首屏说明写明部署已关闭且�
     const html = renderModelsSettings();
 
     assert.match(html, /当前部署已关闭，待处理 Turn 仅由外部 MCP 客户端认领。/);
+    // 指令为空时入口仍是同一句用途说明
+    assert.match(html, /为内置 Cycle Agent 设置通用指令，例如回复风格和工作偏好。/);
     assert.match(html, /部署已禁用/);
     assert.match(html, /data-disabled|disabled=""/);
   } finally {

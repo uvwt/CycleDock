@@ -30,22 +30,13 @@ export function builtinAgentSummary({
   return "开启后自动处理任务；关闭后由外部 MCP 客户端认领。";
 }
 
-/** 全局指令未设置时，首屏入口显示这句提示而不是空白。 */
-export const emptyInstructionsHint = "尚未设置，编辑后在所有项目和对话中默认生效。";
-
 /**
- * 全局指令的一行预览：取第一段非空文本并截断。
+ * 设置页顶部「全局指令」入口的固定用途说明。
  *
- * 首屏入口只占一行，预览超长会把入口撑高，所以这里主动截断而不是交给 CSS。
+ * 入口只说明这一项是干什么用的，不展示已保存指令、草稿或首行预览：空白和有内容都显示同一句，
+ * 避免一处入口随内容变长、也避免把用户指令当作界面文案泄漏到首屏。
+ * 这里放中文原文，作为 i18next 的 key（项目里 zh 资源为空、en 字典按中文 key 映射英文）。
  */
-export function instructionsPreview(value: string, maxLength = 60): string {
-  const firstLine =
-    value
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find((line) => line.length > 0) ?? "";
-  if (!firstLine) return emptyInstructionsHint;
-  return firstLine.length > maxLength
-    ? `${firstLine.slice(0, maxLength)}…`
-    : firstLine;
-}
+export const instructionsEntryHint =
+  "为内置 Cycle Agent 设置通用指令，例如回复风格和工作偏好。";
+
