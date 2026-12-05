@@ -8,6 +8,7 @@ import {
   ExternalLink,
   GripVertical,
   LogOut,
+  Maximize2,
   Plus,
   Search,
   TestTube2,
@@ -56,6 +57,7 @@ import {
   TextInput,
 } from "../../shared/ui/components";
 import { InstructionsResizeHandle } from "./InstructionsResizeHandle";
+import { FullScreenTextEditor } from "./FullScreenTextEditor";
 
 const names: Record<Provider, string> = {
   chatgpt: "ChatGPT",
@@ -683,6 +685,7 @@ export function ModelsSettings() {
   // 用户拖动手柄或按方向键后才写入具体像素。
   const instructionsRef = useRef<HTMLTextAreaElement | null>(null);
   const [instructionsHeight, setInstructionsHeight] = useState<number | null>(null);
+  const [editingInstructions, setEditingInstructions] = useState(false);
 
   // 如果未配置过路由或有已登录账号尚未在路由中，默认展示已连接账号的默认模型路由
   const baseSettings = useMemo(() => {
@@ -1908,16 +1911,26 @@ export function ModelsSettings() {
       <Section
         title="全局指令"
         description="在所有项目和对话中都会默认生效。适合设置通用的沟通习惯、回答偏好或开发规范。"
+        action={
+          <Button
+            variant="secondary"
+            className="md:hidden"
+            onClick={() => setEditingInstructions(true)}
+          >
+            <Maximize2 />
+            全屏编辑
+          </Button>
+        }
       >
         <div className="space-y-4">
-          {/* 全局指令是长文本：桌面端按视口给足默认高度（约 40vh，翻倍于原来的 8 行），
-              只允许纵向拖拽，避免拖宽撑破窄屏布局；上限兜住下方保存按钮可达。
+          {/* 全局指令是长文本：手机端默认约占三分之一屏并框内滚动，够看上下文但不挡住下面的保存按钮；
+              桌面端按视口给足默认高度（约 40vh，翻倍于原来的 8 行），只允许纵向拖拽，避免拖宽撑破窄屏布局。
               原生拖拽手柄只有右下角约 16px，还会被右下角固定浮层（通知引导卡、toast）盖住，
-              所以额外给一个常驻手柄，见 InstructionsResizeHandle。 */}
+              所以桌面端额外给一个常驻手柄，见 InstructionsResizeHandle。 */}
           <TextArea
             ref={instructionsRef}
             rows={8}
-            className="min-h-40 max-h-[70vh] resize-y md:min-h-[40vh]"
+            className="min-h-[33dvh] max-h-[70vh] resize-y overflow-y-auto md:min-h-[40vh]"
             style={instructionsHeight === null ? undefined : { height: `${instructionsHeight}px` }}
             value={draft.system_instructions}
             onChange={(e) =>
@@ -1940,6 +1953,16 @@ export function ModelsSettings() {
           </div>
         </div>
       </Section>
+
+      {/* 全屏编辑与页面共用同一份草稿：面板里改的就是 draft.system_instructions，
+          关闭面板不会丢内容，正式保存仍由上面的「保存全局指令」按钮触发。 */}
+      <FullScreenTextEditor
+        open={editingInstructions}
+        onOpenChange={setEditingInstructions}
+        title="全局指令"
+        value={draft.system_instructions}
+        onChange={(value) => setDraft({ ...draft, system_instructions: value })}
+      />
 
       <Modal
         open={addingOpenAI}
