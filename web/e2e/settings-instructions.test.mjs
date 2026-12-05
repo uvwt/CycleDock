@@ -114,8 +114,8 @@ test("模型服务首屏有全局指令入口，内置 Agent 压成一行标题�
 
     const html = renderModelsSettings();
 
-    // 全页只有一处全局指令入口：顶部固定用途说明 + 编辑按钮
-    assert.equal((html.match(/data-testid="instructions-quick-entry"/g) || []).length, 1);
+    // 全页只有一处全局指令入口：和同页其他区块一样是分区标题 + 固定用途说明 + 编辑按钮
+    assert.equal((html.match(/全局指令<\/h2>/g) || []).length, 1);
     assert.equal((html.match(/data-testid="instructions-quick-edit"/g) || []).length, 1);
     assert.match(html, /为内置 Cycle Agent 设置通用指令，例如回复风格和工作偏好。/);
     // 已保存指令不再出现在首屏任何位置（面板关闭时不渲染）
@@ -128,13 +128,15 @@ test("模型服务首屏有全局指令入口，内置 Agent 压成一行标题�
     assert.equal((html.match(/<textarea/g) || []).length, 0);
     assert.doesNotMatch(html, /在所有项目和对话中都会默认生效/);
 
-    // 内置 Agent：只剩一个标题，旧的小标题与整段说明从首屏移除
+    // 内置 Agent：只剩标题、一行简述和状态开关，可展开的「详情」区块与其说明整段移除
     assert.equal((html.match(/内置 Cycle Agent<\/h2>/g) || []).length, 1);
     assert.doesNotMatch(html, /启动内置 Cycle Agent<\/p>/);
     assert.doesNotMatch(html, /控制是否启动内置 Cycle Agent 自动认领并执行工作区任务/);
     assert.match(html, /开启后自动处理任务；关闭后由外部 MCP 客户端认领。/);
-    // 细节保留在可展开区，开关本身没有改动
-    assert.match(html, /<details/);
+    // 认领范围与关闭后的影响不再单独展开说明，开关本身没有改动
+    assert.doesNotMatch(html, /<details/);
+    assert.doesNotMatch(html, /开启后，内置 Cycle Agent 会自动认领新消息、定时任务与监控触发/);
+    assert.doesNotMatch(html, /关闭后不会认领待处理 Turn，也不会生成内置主动对话或讨论摘要/);
     assert.match(html, /aria-label="启动内置 Cycle Agent"/);
   } finally {
     queryClient.removeQueries({ queryKey: queryKeys.agent });
@@ -166,6 +168,9 @@ test("运行环境关闭内置 Agent 时，首屏说明写明部署已关闭且�
     assert.match(html, /为内置 Cycle Agent 设置通用指令，例如回复风格和工作偏好。/);
     assert.match(html, /部署已禁用/);
     assert.match(html, /data-disabled|disabled=""/);
+    // 部署级关闭原本只在「详情」里提示环境变量，该区块移除后不再出现
+    assert.doesNotMatch(html, /<details/);
+    assert.doesNotMatch(html, /CYCLEDOCK_BUILTIN_AGENT_ENABLED=false/);
   } finally {
     queryClient.removeQueries({ queryKey: queryKeys.agent });
     queryClient.removeQueries({ queryKey: queryKeys.auth });
