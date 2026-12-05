@@ -1019,6 +1019,8 @@ const en = {
   展开全部: "Show all",
   收起: "Collapse",
   "管理内置 Agent 开关": "Manage built-in Agent switch",
+  "为内置 Cycle Agent 设置通用指令，例如回复风格和工作偏好。":
+    "Set general instructions for the built-in Cycle Agent, such as reply style and work preferences.",
   "启动内置 Cycle Agent": "Enable built-in Cycle Agent",
   "控制是否启动内置 Cycle Agent 自动认领并执行工作区任务。关闭后仍可正常在卡片中发送消息、触发定时计划与监控，待处理 Turn 将留给外部 MCP 客户端认领。":
     "Control whether the built-in Cycle Agent automatically claims and executes turns in this workspace. When off, you can still send messages, run schedules, and trigger watchers for external MCP clients to claim.",
