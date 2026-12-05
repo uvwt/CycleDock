@@ -1162,8 +1162,8 @@ export function ModelsSettings() {
     onError: (error) => toast.error(String(error)),
   });
 
-  // 面板里的「保存」和页面底部的「保存全局指令」走同一个 mutation 与同一份草稿；
-  // 保存成功才关面板，避免让人误以为改完就生效。
+  // 全局指令只有面板顶部这一个保存入口：保存成功才关面板，失败时保持打开并在面板里显示原因，
+  // 避免让人误以为改完就生效、或者改动被关掉的窗口吞掉。
   const saveInstructions = () =>
     save.mutate(undefined, {
       onSuccess: () => setEditingInstructions(false),
