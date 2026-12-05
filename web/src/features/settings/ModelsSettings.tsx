@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
@@ -55,6 +55,7 @@ import {
   TextArea,
   TextInput,
 } from "../../shared/ui/components";
+import { InstructionsResizeHandle } from "./InstructionsResizeHandle";
 
 const names: Record<Provider, string> = {
   chatgpt: "ChatGPT",
@@ -678,6 +679,10 @@ export function ModelsSettings() {
   });
   const auth = useQuery({ queryKey: keys.auth, queryFn: api.authStatuses });
   const [override, setDraft] = useState<AgentSettings | null>(null);
+  // 全局指令编辑框的高度只是界面状态：null 表示沿用样式类的默认高度，
+  // 用户拖动手柄或按方向键后才写入具体像素。
+  const instructionsRef = useRef<HTMLTextAreaElement | null>(null);
+  const [instructionsHeight, setInstructionsHeight] = useState<number | null>(null);
 
   // 如果未配置过路由或有已登录账号尚未在路由中，默认展示已连接账号的默认模型路由
   const baseSettings = useMemo(() => {
@@ -1906,15 +1911,23 @@ export function ModelsSettings() {
       >
         <div className="space-y-4">
           {/* 全局指令是长文本：桌面端按视口给足默认高度（约 40vh，翻倍于原来的 8 行），
-              只允许纵向拖拽，避免拖宽撑破窄屏布局；上限兜住下方保存按钮可达。 */}
+              只允许纵向拖拽，避免拖宽撑破窄屏布局；上限兜住下方保存按钮可达。
+              原生拖拽手柄只有右下角约 16px，还会被右下角固定浮层（通知引导卡、toast）盖住，
+              所以额外给一个常驻手柄，见 InstructionsResizeHandle。 */}
           <TextArea
+            ref={instructionsRef}
             rows={8}
             className="min-h-40 max-h-[70vh] resize-y md:min-h-[40vh]"
+            style={instructionsHeight === null ? undefined : { height: `${instructionsHeight}px` }}
             value={draft.system_instructions}
             onChange={(e) =>
               setDraft({ ...draft, system_instructions: e.target.value })
             }
             placeholder="例如：始终使用中文回复、给出代码时优先使用 diff 格式、遇到高风险操作必须先向我确认…"
+          />
+          <InstructionsResizeHandle
+            targetRef={instructionsRef}
+            onResize={setInstructionsHeight}
           />
           <div className="flex justify-start">
             <Button
