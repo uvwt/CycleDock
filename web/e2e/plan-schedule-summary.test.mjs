@@ -60,7 +60,7 @@ test("单条每日、每周、每月与间隔规则展示正确", () => {
     { ongoingState: "active", now },
   );
   assert.equal(daily.rulesText, "每天 09:30");
-  assert.equal(daily.nextTriggerText, "下次 今天 09:30（Asia/Shanghai）");
+  assert.equal(daily.nextTriggerText, "下次执行：今天 09:30（Asia/Shanghai）");
   assert.equal(daily.statusHint, null);
   assert.equal(daily.hasFailedAttempt, false);
   assert.equal(daily.isEmpty, false);
@@ -78,7 +78,10 @@ test("单条每日、每周、每月与间隔规则展示正确", () => {
     { ongoingState: "active", now },
   );
   assert.equal(weekly.rulesText, "每周三 09:00");
-  assert.equal(weekly.nextTriggerText, "下次 11/25 09:00（Asia/Shanghai）");
+  assert.equal(
+    weekly.nextTriggerText,
+    "下次执行：11/25 09:00（Asia/Shanghai）",
+  );
 
   const monthly = summarizePlanSchedules(
     [
@@ -93,7 +96,10 @@ test("单条每日、每周、每月与间隔规则展示正确", () => {
     { ongoingState: "active", now },
   );
   assert.equal(monthly.rulesText, "每月 1 日 08:15");
-  assert.equal(monthly.nextTriggerText, "下次 12/01 08:15（Asia/Shanghai）");
+  assert.equal(
+    monthly.nextTriggerText,
+    "下次执行：12/01 08:15（Asia/Shanghai）",
+  );
 
   const interval = summarizePlanSchedules(
     [
@@ -106,7 +112,10 @@ test("单条每日、每周、每月与间隔规则展示正确", () => {
     { ongoingState: "active", now },
   );
   assert.equal(interval.rulesText, "每 30 分钟");
-  assert.equal(interval.nextTriggerText, "下次 今天 08:30（Asia/Shanghai）");
+  assert.equal(
+    interval.nextTriggerText,
+    "下次执行：今天 08:30（Asia/Shanghai）",
+  );
 });
 
 test("多条每日规则按时间正序合并且去重，只取最早的一次下次时间", () => {
@@ -142,7 +151,10 @@ test("多条每日规则按时间正序合并且去重，只取最早的一次�
   );
 
   assert.equal(summary.rulesText, "每天 08:17、13:17、20:17");
-  assert.equal(summary.nextTriggerText, "下次 今天 13:17（Asia/Shanghai）");
+  assert.equal(
+    summary.nextTriggerText,
+    "下次执行：今天 13:17（Asia/Shanghai）",
+  );
 });
 
 test("多条每周规则同时间合并并按周一到周日排序，不同时间用中点分隔", () => {
@@ -170,7 +182,10 @@ test("多条每周规则同时间合并并按周一到周日排序，不同时�
     { ongoingState: "active", now },
   );
   assert.equal(sameTime.rulesText, "每周三、周六 09:00");
-  assert.equal(sameTime.nextTriggerText, "下次 11/25 09:00（Asia/Shanghai）");
+  assert.equal(
+    sameTime.nextTriggerText,
+    "下次执行：11/25 09:00（Asia/Shanghai）",
+  );
 
   const weekend = summarizePlanSchedules(
     [
@@ -217,7 +232,10 @@ test("多条每周规则同时间合并并按周一到周日排序，不同时�
     { ongoingState: "active", now },
   );
   assert.equal(diffTime.rulesText, "每周三 09:00 · 每周六 18:00");
-  assert.equal(diffTime.nextTriggerText, "下次 11/25 09:00（Asia/Shanghai）");
+  assert.equal(
+    diffTime.nextTriggerText,
+    "下次执行：11/25 09:00（Asia/Shanghai）",
+  );
 });
 
 test("混合频率规则按紧凑顺序拼接，且每月同时间也会自然合并", () => {
@@ -259,32 +277,39 @@ test("混合频率规则按紧凑顺序拼接，且每月同时间也会自然�
   );
 
   assert.equal(summary.rulesText, "每天 09:30、19:00 · 每月 1、15 日 09:00");
-  assert.equal(summary.nextTriggerText, "下次 今天 19:00（Asia/Shanghai）");
+  assert.equal(
+    summary.nextTriggerText,
+    "下次执行：今天 19:00（Asia/Shanghai）",
+  );
 });
 
 test("下次触发时间准确区分今天、明天、跨午夜和 MM/DD HH:mm，并支持英文词条", () => {
   const lateNight = new Date(2026, 10, 22, 23, 50, 0);
   assert.equal(
     formatNextTriggerTime(localISO(2026, 11, 22, 23, 55), lateNight),
-    "下次 今天 23:55",
+    "下次执行：今天 23:55",
   );
   // 距离仅 20 分钟但已跨午夜，应显示“明天”而不是“今天”
   assert.equal(
     formatNextTriggerTime(localISO(2026, 11, 23, 0, 10), lateNight),
-    "下次 明天 00:10",
+    "下次执行：明天 00:10",
   );
   assert.equal(
     formatNextTriggerTime(localISO(2026, 11, 25, 9, 0), lateNight),
-    "下次 11/25 09:00",
+    "下次执行：11/25 09:00",
   );
   assert.equal(formatNextTriggerTime("not-a-date", lateNight), null);
   assert.equal(formatNextTriggerTime("", lateNight), null);
 
-  const enDict = { 下次: "Next", 今天: "Today", 明天: "Tomorrow" };
+  const enDict = {
+    "下次执行：": "Next run: ",
+    今天: "Today",
+    明天: "Tomorrow",
+  };
   const enT = (key) => enDict[key] || key;
   assert.equal(
     formatNextTriggerTime(localISO(2026, 11, 23, 3, 30), lateNight, enT),
-    "Next Tomorrow 03:30",
+    "Next run: Tomorrow 03:30",
   );
 });
 
@@ -330,7 +355,10 @@ test("边界场景：部分停用、全部停用、卡片暂停/归档、无规�
     { ongoingState: "active", now },
   );
   assert.equal(partial.rulesText, "每天 14:00、19:00");
-  assert.equal(partial.nextTriggerText, "下次 今天 19:00（Asia/Shanghai）");
+  assert.equal(
+    partial.nextTriggerText,
+    "下次执行：今天 19:00（Asia/Shanghai）",
+  );
   assert.equal(partial.statusHint, null);
   assert.equal(partial.hasFailedAttempt, false);
 
@@ -357,10 +385,10 @@ test("边界场景：部分停用、全部停用、卡片暂停/归档、无规�
   );
   assert.equal(allDisabled.rulesText, "每天 09:30、19:00");
   assert.equal(allDisabled.nextTriggerText, null);
-  assert.equal(allDisabled.statusHint, "排程已关闭");
+  assert.equal(allDisabled.statusHint, "定时执行已关闭");
   assert.equal(allDisabled.hasFailedAttempt, false);
 
-  // 卡片已暂停：不显示“下次”，提示不会定时触发
+  // 卡片已暂停：不显示“下次”，说明不会定时触发
   const paused = summarizePlanSchedules(
     [
       makeSchedule({
@@ -377,7 +405,7 @@ test("边界场景：部分停用、全部停用、卡片暂停/归档、无规�
   assert.equal(paused.nextTriggerText, null);
   assert.equal(paused.statusHint, "不会定时触发");
 
-  // 卡片已归档：不显示“下次”，提示不会定时触发
+  // 卡片已归档：不显示“下次”，说明不会定时触发
   const archived = summarizePlanSchedules(
     [
       makeSchedule({
@@ -414,7 +442,10 @@ test("边界场景：部分停用、全部停用、卡片暂停/归档、无规�
     { ongoingState: "active", now },
   );
   assert.equal(failed.hasFailedAttempt, true);
-  assert.equal(failed.nextTriggerText, "下次 今天 20:00（Asia/Shanghai）");
+  assert.equal(
+    failed.nextTriggerText,
+    "下次执行：今天 20:00（Asia/Shanghai）",
+  );
 });
 
 test("PlanPage 渲染多规则定时卡时每卡仅展示唯一一个「下次」和单次失败提示", () => {
@@ -512,7 +543,7 @@ test("PlanPage 渲染多规则定时卡时每卡仅展示唯一一个「下次�
   );
 
   assert.match(html, /每天 08:17、13:17、20:17/);
-  assert.equal((html.match(/下次 /g) || []).length, 1);
+  assert.equal((html.match(/下次执行：/g) || []).length, 1);
   assert.equal((html.match(/上次执行失败/g) || []).length, 1);
   assert.match(html, /每天 03:30/);
   assert.match(html, /已暂停/);

@@ -344,9 +344,10 @@ const en = {
   已超时: "Timed out",
   已取消: "Cancelled",
   日程已停用: "Schedule disabled",
-  排程已关闭: "Schedules turned off",
-  不会定时触发: "Will not run on schedule",
-  未设置自动执行时间: "No automatic schedule",
+  定时执行已关闭: "Scheduled runs are off",
+  未设置定时执行: "No scheduled runs",
+  "下次执行：": "Next run: ",
+  不会定时触发: "Won’t run on a schedule",
   "管理长期工作，查看执行结果与自动执行日程。":
     "Manage ongoing work, results and automatic schedules.",
   "查看任务执行状态，跟踪待办进度。": "Track task status and to-do progress.",

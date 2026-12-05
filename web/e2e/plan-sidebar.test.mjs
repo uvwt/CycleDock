@@ -341,7 +341,7 @@ test("排程副标题复用 schedule-summary 正确输出下次时间、空规�
   );
   assert.equal(
     running.text,
-    "下次 今天 13:17（Asia/Shanghai） · 每天 08:17、13:17、20:17",
+    "下次执行：今天 13:17（Asia/Shanghai） · 每天 08:17、13:17、20:17",
   );
   assert.equal(running.hasFailedAttempt, false);
 
@@ -349,7 +349,7 @@ test("排程副标题复用 schedule-summary 正确输出下次时间、空规�
   const empty = buildPlanSidebarSubtitle({ ongoing_state: "active" }, [], {
     now,
   });
-  assert.equal(empty.text, "未设置自动执行时间");
+  assert.equal(empty.text, "未设置定时执行");
   assert.equal(empty.hasFailedAttempt, false);
 
   // 全部停用
@@ -358,7 +358,7 @@ test("排程副标题复用 schedule-summary 正确输出下次时间、空规�
     [makeSchedule({ enabled: false, hour: 9, minute: 0 })],
     { now },
   );
-  assert.equal(disabled.text, "排程已关闭 · 每天 09:00");
+  assert.equal(disabled.text, "定时执行已关闭 · 每天 09:00");
   assert.equal(disabled.hasFailedAttempt, false);
 
   // 已暂停与已归档
@@ -390,7 +390,7 @@ test("排程副标题复用 schedule-summary 正确输出下次时间、空规�
   assert.equal(failed.failedLabel, "上次执行失败");
   assert.equal(
     failed.text,
-    "下次 今天 13:17（Asia/Shanghai） · 每天 13:17",
+    "下次执行：今天 13:17（Asia/Shanghai） · 每天 13:17",
   );
 });
 
@@ -527,7 +527,7 @@ test("PlanSidebar SSR 渲染：顶栏搜索与总览可见、运行中胶囊降�
   // 运行中展示排程副标题，不再展示「正常」/「已确认」胶囊
   assert.ok(htmlDefault.includes("每日技术资讯汇总"));
   assert.ok(htmlDefault.includes("每天 08:17"));
-  assert.ok(htmlDefault.includes("未设置自动执行时间"));
+  assert.ok(htmlDefault.includes("未设置定时执行"));
   assert.ok(!htmlDefault.includes('data-health-status="healthy"'));
   assert.ok(!htmlDefault.includes('data-health-status="acknowledged"'));
 

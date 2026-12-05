@@ -310,9 +310,9 @@ export function groupSchedulesByCard(
 /**
  * 生成定时侧边栏单行紧凑副标题，复用 schedule-summary.ts 汇总逻辑：
  * - 运行中且有启用排程：优先前置「下次」时间，再拼接合并后的周期规则（如「下次 今天 13:17 · 每天 08:17、13:17、20:17」）；
- * - 无排程：「未设置自动执行时间」；
- * - 全部规则停用：「已停用」（可附带规则）；
- * - 卡片已暂停/已归档：「已暂停」/「已归档」（若配置了规则则附带规则）；
+ * - 无排程：「未设置定时执行」；
+ * - 全部规则关闭：「定时执行已关闭」（可附带规则）；
+ * - 卡片已暂停/已归档：「不会定时触发」（若配置了规则则附带规则）；
  * - 运行中卡片若存在最近失败，标记 hasFailedAttempt 以便柔和红字提示。
  */
 export function buildPlanSidebarSubtitle(
@@ -325,8 +325,7 @@ export function buildPlanSidebarSubtitle(
   const summary = summarizePlanSchedules(schedules, { ongoingState, now, t });
 
   if (ongoingState === "paused" || ongoingState === "archived") {
-    // 胶囊已经带「已暂停/已归档」，副标题只补排程后果，避免同一句话重复两遍状态。
-    const stateLabel = t("不会定时触发");
+    const stateLabel = summary.statusHint ?? t("不会定时触发");
     return {
       text: summary.rulesText
         ? `${stateLabel} · ${summary.rulesText}`
@@ -338,7 +337,7 @@ export function buildPlanSidebarSubtitle(
 
   if (summary.isEmpty) {
     return {
-      text: t("未设置自动执行时间"),
+      text: t("未设置定时执行"),
       hasFailedAttempt: false,
       failedLabel: null,
     };

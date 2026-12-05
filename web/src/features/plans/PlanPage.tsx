@@ -254,7 +254,7 @@ export default function PlanPage() {
           </span>
           {summary.isEmpty ? (
             <span className="mt-1 block text-xs leading-5 text-faint">
-              {t("未设置自动执行时间")}
+              {summary.statusHint ?? t("未设置定时执行")}
             </span>
           ) : (
             <span className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs leading-5 text-faint tabular-nums">

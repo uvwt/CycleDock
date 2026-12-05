@@ -173,7 +173,7 @@ function mergeScheduleRules(rules: readonly ScheduleSummaryInput[]): string {
 
 /**
  * 格式化单次触发时间：今天/明天直接展示相对日期，其余展示 MM/DD HH:mm；
- * 传入规则时区时在文案末尾补上「（时区）」，避免列表里只有钟点、看不出时区。
+ * 统一以「下次执行：」开头，并在传入规则时区时补上「（时区）」，让列表和详情页口径一致。
  */
 export function formatNextTriggerTime(
   value?: string,
@@ -203,14 +203,15 @@ export function formatNextTriggerTime(
   const dayDiff = Math.round((targetStart - todayStart) / MS_PER_DAY);
   const hhmm = `${pad2(target.getHours())}:${pad2(target.getMinutes())}`;
   const zone = timezone?.trim() ? `（${timezone.trim()}）` : "";
+  const prefix = t("下次执行：");
 
   if (dayDiff === 0) {
-    return `${t("下次")} ${t("今天")} ${hhmm}${zone}`;
+    return `${prefix}${t("今天")} ${hhmm}${zone}`;
   }
   if (dayDiff === 1) {
-    return `${t("下次")} ${t("明天")} ${hhmm}${zone}`;
+    return `${prefix}${t("明天")} ${hhmm}${zone}`;
   }
-  return `${t("下次")} ${pad2(target.getMonth() + 1)}/${pad2(target.getDate())} ${hhmm}${zone}`;
+  return `${prefix}${pad2(target.getMonth() + 1)}/${pad2(target.getDate())} ${hhmm}${zone}`;
 }
 
 export type SummarizePlanSchedulesOptions = {
@@ -222,9 +223,8 @@ export type SummarizePlanSchedulesOptions = {
 /**
  * 汇总单张定时卡片的排程摘要：
  * - 有启用规则时仅汇总启用规则，忽略已停用的历史规则；
- * - 全部规则停用时仍保留合并后的周期文本，并标明“排程已关闭”；
- * - 卡片已暂停/已归档时明确说明不会定时触发；
- * - 卡片运行中时仅展示所有启用规则里最早且合法的 1 个“下次”时间，并带上该规则的时区。
+ * - 全部规则关闭时仍保留合并后的周期文本，并标明“定时执行已关闭”；
+ * - 卡片运行中时仅展示所有启用规则里最早且合法的 1 个“下次执行”时间，并带上该规则的时区。
  */
 export function summarizePlanSchedules(
   schedules: readonly ScheduleSummaryInput[],
@@ -235,11 +235,14 @@ export function summarizePlanSchedules(
     now = new Date(),
     t = identityTranslate,
   } = options;
+  const lifecycleHint = ongoingState === "paused" || ongoingState === "archived"
+    ? t("不会定时触发")
+    : null;
   if (schedules.length === 0) {
     return {
       rulesText: "",
       nextTriggerText: null,
-      statusHint: null,
+      statusHint: lifecycleHint,
       hasFailedAttempt: false,
       isEmpty: true,
     };
@@ -253,21 +256,11 @@ export function summarizePlanSchedules(
     (item) => item.last_attempt_status === "failed",
   );
 
-  if (ongoingState === "paused") {
+  if (lifecycleHint !== null) {
     return {
       rulesText,
       nextTriggerText: null,
-      statusHint: t("不会定时触发"),
-      hasFailedAttempt,
-      isEmpty: false,
-    };
-  }
-
-  if (ongoingState === "archived") {
-    return {
-      rulesText,
-      nextTriggerText: null,
-      statusHint: t("不会定时触发"),
+      statusHint: lifecycleHint,
       hasFailedAttempt,
       isEmpty: false,
     };
@@ -277,7 +270,7 @@ export function summarizePlanSchedules(
     return {
       rulesText,
       nextTriggerText: null,
-      statusHint: t("排程已关闭"),
+      statusHint: t("定时执行已关闭"),
       hasFailedAttempt: false,
       isEmpty: false,
     };
