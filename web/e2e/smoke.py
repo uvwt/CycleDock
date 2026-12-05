@@ -44,7 +44,11 @@ class CycleDockSmoke(unittest.TestCase):
         picker.get_by_role("menuitem", name=name, exact=True).click()
 
     def card_details_button(self):
-        return self.page.locator('main button[aria-label="任务详情"]:visible').first
+        # 详情面板统一由标题胶囊开关：右上角独立「任务详情」按钮已移除，
+        # 桌面端与移动端都通过同一个标题胶囊进入，故按测试标识定位。
+        return self.page.locator(
+            'main [data-testid="card-header-title-button"]:visible'
+        ).first
 
     def discussion_action_button(self):
         sidebar = self.page.locator('aside[aria-label="讨论列表"]:visible')
@@ -2547,6 +2551,112 @@ class CycleDockSmoke(unittest.TestCase):
         finally:
             self.page.unroute("**/api/v1/agent/status")
             self.page.request.delete(BASE + f"/api/v1/cards/{card_id}")
+
+
+    def test_card_header_markers_moved_next_to_title(self):
+        # 右上角独立「任务详情」按钮已移除，状态标记改挂在标题胶囊上。
+        self.page.goto(BASE + "/cards/demo-project/todo-1")
+        title_button = self.card_details_button()
+        title_button.wait_for()
+        self.assertEqual(
+            self.page.locator('main button[aria-label="任务详情"]:visible').count(),
+            0,
+        )
+        # todo-1 有 2 个 armed 等待项（外部事件等待 + 定时唤醒），数量与语义保持原样
+        watchers = title_button.locator('[aria-label="有 2 个挂起等待项"]')
+        expect(watchers).to_be_visible()
+        self.assertEqual(watchers.inner_text().strip(), "2")
+        # 标题胶囊仍能打开详情面板：原按钮的唯一能力没有丢失
+        title_button.click()
+        self.page.get_by_role("region", name="任务详情", exact=True).wait_for()
+        title_button.click()
+
+    def test_card_header_marker_variants(self):
+        # 单个挂起项：ongoing-1 只有 1 个 armed 定时唤醒
+        self.page.goto(BASE + "/cards/demo-project/ongoing-1")
+        title_button = self.card_details_button()
+        title_button.wait_for()
+        single = title_button.locator('[aria-label="有 1 个挂起等待项"]')
+        expect(single).to_be_visible()
+        self.assertEqual(single.inner_text().strip(), "1")
+
+        # 没有标记：讨论卡既无挂起等待也无白名单，标题胶囊内不出现状态标记
+        self.page.goto(BASE + "/cards/demo-project/discussion-1")
+        title_button = self.card_details_button()
+        title_button.wait_for()
+        self.assertEqual(title_button.locator('[aria-label^="有 "]').count(), 0)
+        self.assertEqual(
+            title_button.locator('[data-testid$="header-whitelist-badge"]').count(), 0
+        )
+
+    def test_card_header_markers_survive_long_title_across_widths(self):
+        long_title = "检查 RN 服务器异常日志并逐条比对容器重启次数与内存水位趋势的完整复盘记录"
+        original = self.page.request.get(BASE + "/api/v1/cards/todo-1").json()
+        detail = copy.deepcopy(original)
+        detail["card"]["title"] = long_title * 2
+
+        def card_detail(route):
+            route.fulfill(json=copy.deepcopy(detail))
+
+        def tool_whitelists(route):
+            route.fulfill(
+                json={
+                    "whitelists": [
+                        {
+                            "id": "wl-1",
+                            "card_id": "todo-1",
+                            "tool_name": "cycledock_read_artifact",
+                            "created_at": original["card"]["updated_at"],
+                        },
+                        {
+                            "id": "wl-2",
+                            "card_id": "todo-1",
+                            "tool_name": "exec_command",
+                            "created_at": original["card"]["updated_at"],
+                        },
+                    ]
+                }
+            )
+
+        self.page.route("**/api/v1/cards/todo-1", card_detail)
+        self.page.route("**/api/v1/cards/todo-1/tool-whitelists", tool_whitelists)
+        try:
+            for width, height in ((1280, 860), (900, 900), (768, 900), (375, 812)):
+                self.page.set_viewport_size({"width": width, "height": height})
+                self.page.goto(BASE + "/cards/demo-project/todo-1")
+                title_button = self.card_details_button()
+                title_button.wait_for()
+                # 唤醒与白名单同时出现（进度标记由组件单测覆盖，SSE 步骤无法在此 mock）
+                markers = (
+                    title_button.locator('[aria-label="有 2 个挂起等待项"]'),
+                    title_button.locator(
+                        '[data-testid$="header-whitelist-badge"]'
+                    ).first,
+                )
+                capsule = title_button.bounding_box()
+                for marker in markers:
+                    expect(marker).to_be_visible()
+                    box = marker.bounding_box()
+                    self.assertLessEqual(
+                        box["x"] + box["width"],
+                        capsule["x"] + capsule["width"] + 0.5,
+                        f"{width}px 下标记被挤出标题胶囊: {box} vs {capsule}",
+                    )
+                self.assertLessEqual(
+                    self.page.evaluate("document.documentElement.scrollWidth"),
+                    width,
+                    f"{width}px 下出现横向溢出",
+                )
+                # 长标题让位给标记：标题被截断，而不是把标记挤掉
+                title_span = title_button.locator("span.truncate").first
+                self.assertGreater(
+                    title_span.evaluate("(el) => el.scrollWidth - el.clientWidth"),
+                    0,
+                    f"{width}px 下长标题未被截断",
+                )
+        finally:
+            self.page.unroute("**/api/v1/cards/todo-1")
+            self.page.unroute("**/api/v1/cards/todo-1/tool-whitelists")
 
 
 if __name__ == "__main__":
