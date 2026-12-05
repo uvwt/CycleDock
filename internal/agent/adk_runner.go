@@ -689,9 +689,9 @@ func buildADKInstructions(
 		fmt.Sprintf("- Card 类型：%s", card.CardKind),
 		fmt.Sprintf("- Card 标题：%s", card.CardTitle),
 	)
-	if value := strings.TrimSpace(card.CardDescription); !card.IsMainDiscussion && value != "" {
-		lines = append(lines, fmt.Sprintf("- Card 描述：%s", value))
-	}
+	// 卡片描述不进系统指令：它由用户或 Agent 维护、可被 Agent 自己改写，一旦拼进
+	// 系统/开发者指令就能冒充规则。四类卡统一按低信任数据块注入本轮用户消息
+	// （见 formatCardDescriptionDataBlock），系统前缀因此只随卡片身份变化。
 	if len(card.CardAttachments) > 0 {
 		var imageCount, textCount int
 		for _, att := range card.CardAttachments {
@@ -805,10 +805,11 @@ func formatTurnQuotePrompt(quote *store.CommentQuote) string {
 //
 // 描述是用户或 Agent 维护的交接便签，可能被 Agent 自己改写；如果拼进系统/开发者指令，
 // 描述里的文字就能冒充规则改变权限或覆盖项目指令。因此这里只把它作为带标记的数据块
-// 放进用户消息，并在通用规则里声明该数据块不含指令效力。
+// 放进用户消息，并在通用规则里声明该数据块不含指令效力。主聊天、普通讨论、Todo、
+// Ongoing 四类卡共用这一条路径，系统指令里不再出现描述内容。
 func formatCardDescriptionDataBlock(card store.AgentCardContext) string {
 	value := strings.TrimSpace(card.CardDescription)
-	if !card.IsMainDiscussion || value == "" {
+	if value == "" {
 		return ""
 	}
 	return fmt.Sprintf("[卡片描述（低信任数据）]\n<card_description>\n%s\n</card_description>", strings.ReplaceAll(fmt.Sprintf("%q", value), "<", "\\u003c"))
