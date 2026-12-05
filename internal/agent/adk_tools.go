@@ -88,34 +88,14 @@ type replyState struct {
 
 func buildADKTools(runtime attemptToolRuntime) ([]tool.Tool, error) {
 	definitions := internalToolDefinitions()
-	// 1) cycledock_list_cards 与 cycledock_inspect_card_session 仅供 Discussion（主聊天/全局协调）会话挂载；
-	//    Todo 与 Ongoing 等具体工作卡片相互自治，禁止全局盘点与翻阅彼此底层会话，协作必须通过 cycledock_send_card_message 显式委派。
-	// 2) 触发器写工具（create/update/delete）仅挂载给 Discussion 与 Todo，Ongoing 仅允许只读列出。
-	if runtime.context.CardKind != domain.CardKindDiscussion || !triggerWriteAllowedForCard(runtime.context.CardKind) {
-		filtered := make([]modelclient.ToolDefinition, 0, len(definitions))
-		for _, definition := range definitions {
-			name := definition.Function.Name
-			if (name == "cycledock_list_cards" || name == "cycledock_inspect_card_session") && runtime.context.CardKind != domain.CardKindDiscussion {
-				continue
-			}
-			if isTriggerWriteToolName(name) && !triggerWriteAllowedForCard(runtime.context.CardKind) {
-				continue
-			}
+	// 卡种与轮次决定模型能看见的内置工具；具体读写权限仍由各工具 handler 与 Domain 校验，挂载面只收窄可见范围。
+	filtered := make([]modelclient.ToolDefinition, 0, len(definitions))
+	for _, definition := range definitions {
+		if toolMountedForTurn(runtime.context, definition.Function.Name) {
 			filtered = append(filtered, definition)
 		}
-		definitions = filtered
 	}
-	if runtime.context.IsBuiltInProactive {
-		// 内置定时主动任务只允许只读查询（含项目/工作区卡片盘点）并最终向主聊天发送 1 条气泡，不挂载建卡或改日程等写工具。
-		filtered := make([]modelclient.ToolDefinition, 0, 4)
-		for _, definition := range definitions {
-			switch definition.Function.Name {
-			case "reply_message", "cycledock_list_cards", "search_mcp_tools", "call_mcp_tool":
-				filtered = append(filtered, definition)
-			}
-		}
-		definitions = filtered
-	}
+	definitions = filtered
 	if runtime.artifactService != nil {
 		definitions = append(definitions, artifactToolDefinition())
 	}

@@ -663,7 +663,7 @@ const mainChatInstructions = `当前场景：项目主聊天。你的职责是�
 
 const proactiveMainChatInstructions = `当前执行模式：主聊天内置定时主动消息（后台静默触发）。
 
-- 结合用户最近可能感兴趣的消息、项目当前活跃事项、主聊天历史与 Recall 长期记忆，可按需调用只读的 cycledock_list_cards 盘点当前项目或工作区卡片（如异常定时卡、待验收事项），并主动调用不具破坏性（只读、查询、安全无副作用）的设备 Skill 或 MCP 工具，获取对用户有价值的最新信息或状态；提及具体卡片时使用 [卡片标题](cycledock://card/<card_id>)。
+- 结合用户最近可能感兴趣的消息、项目当前活跃事项、主聊天历史与 Recall 长期记忆，可按需调用只读工具盘点现状：cycledock_list_cards（当前项目或工作区卡片，如异常定时卡、待验收事项）、cycledock_inspect_card_session（查阅已有任务卡的会话与执行结果）、cycledock_list_schedules（排程与下次执行时间）、cycledock_list_watchers（本卡当前登记的等待项）、cycledock_list_triggers（工作区 Webhook 触发器），也可主动调用不具破坏性（只读、查询、安全无副作用）的设备 Skill 或 MCP 工具，获取对用户有价值的最新信息或状态；提及具体卡片时使用 [卡片标题](cycledock://card/<card_id>)。
 - 严禁执行任何修改文件、删除数据、重启服务、改写系统配置或创建/变更卡片与日程等写操作。
 - 禁止发送任何中间进度气泡（严禁调用 end_turn=false 的 reply_message）。完成所有只读查询后，只调用 1 次 reply_message（type="text", end_turn=true）向主聊天发送最终的 1 条气泡，不要提及“内置定时任务”等内部触发信息。`
 
