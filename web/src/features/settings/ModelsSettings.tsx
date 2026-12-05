@@ -1448,7 +1448,7 @@ export function ModelsSettings() {
         }
       />
       {/* 内置 Agent 只是一个开关：一行标题配状态和开关，再用一句话说明用途。
-          认领范围、关闭后的影响与部署环境变量收进「详情」，首屏不再堆两层标题和两段说明。 */}
+          认领范围、关闭后的影响与部署环境变量不再在此重复展示。 */}
       <Section
         title={t("内置 Cycle Agent")}
         description={builtinAgentSummary({
@@ -1481,39 +1481,7 @@ export function ModelsSettings() {
             />
           </div>
         }
-      >
-        <details className="group">
-          <summary className="inline-flex cursor-pointer list-none items-center gap-1 text-xs font-medium text-secondary-foreground hover:text-foreground">
-            {t("详情")}
-          </summary>
-          <div className="mt-2 space-y-1.5 text-xs leading-relaxed text-muted-foreground">
-            <p>
-              {t(
-                "开启后，内置 Cycle Agent 会自动认领新消息、定时任务与监控触发的待处理 Turn，并执行讨论标题生成和内置主动对话。",
-              )}
-            </p>
-            <p>
-              {t(
-                "关闭后不会认领待处理 Turn，也不会生成内置主动对话或讨论摘要；定时计划、Watcher 与外部 MCP 客户端仍正常运行。",
-              )}
-            </p>
-            {workspaceBuiltInEnabled && !hasEnabledRoute && (
-              <p>
-                {t(
-                  "开关已开启，但当前还没有已启用的模型路由；请在下方添加并启用至少一条路由。",
-                )}
-              </p>
-            )}
-            {!runtimeBuiltInEnabled && (
-              <p className="text-amber-700 dark:text-amber-300">
-                {t(
-                  "当前部署已设置 CYCLEDOCK_BUILTIN_AGENT_ENABLED=false，如需启用内置 Cycle Agent，请先在服务端环境变量中将其设为 true 并重启服务。",
-                )}
-              </p>
-            )}
-          </div>
-        </details>
-      </Section>
+      />
 
       <Section
         title="模型账号与服务"
