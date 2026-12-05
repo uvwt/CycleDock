@@ -1335,7 +1335,8 @@ class CycleDockSmoke(unittest.TestCase):
         )
     def test_agent_settings_hide_runtime_controls(self):
         self.page.goto(BASE + "/settings/models")
-        self.page.get_by_text("全局指令", exact=True).wait_for()
+        # 页面顶部还有一行「全局指令」首屏入口，按标题角色定位分区标题，避免文案不再唯一时误命中。
+        self.page.get_by_role("heading", name="全局指令", exact=True).wait_for()
         for removed in ("启用 Cycle Agent", "请求超时（毫秒）", "最大工具轮次", "Workspace Agent Instructions", "设定工作区内 Agent 的通用行为准则"):
             self.assertEqual(
                 self.page.get_by_text(removed, exact=True).count(),

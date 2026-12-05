@@ -1,15 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import {
-  AlertCircle,
   Bot,
   ExternalLink,
   GripVertical,
   LogOut,
+  Maximize2,
   Plus,
   Search,
+  Sparkles,
   TestTube2,
   Trash2,
 } from "lucide-react";
@@ -55,6 +56,9 @@ import {
   TextArea,
   TextInput,
 } from "../../shared/ui/components";
+import { InstructionsResizeHandle } from "./InstructionsResizeHandle";
+import { InstructionsEditorDialog } from "./InstructionsEditorDialog";
+import { builtinAgentSummary, instructionsPreview } from "./instructions-summary";
 
 const names: Record<Provider, string> = {
   chatgpt: "ChatGPT",
@@ -678,6 +682,11 @@ export function ModelsSettings() {
   });
   const auth = useQuery({ queryKey: keys.auth, queryFn: api.authStatuses });
   const [override, setDraft] = useState<AgentSettings | null>(null);
+  // 全局指令编辑框的高度只是界面状态：null 表示沿用样式类的默认高度，
+  // 用户拖动手柄或按方向键后才写入具体像素。
+  const instructionsRef = useRef<HTMLTextAreaElement | null>(null);
+  const [instructionsHeight, setInstructionsHeight] = useState<number | null>(null);
+  const [editingInstructions, setEditingInstructions] = useState(false);
 
   // 如果未配置过路由或有已登录账号尚未在路由中，默认展示已连接账号的默认模型路由
   const baseSettings = useMemo(() => {
@@ -1160,6 +1169,13 @@ export function ModelsSettings() {
     onError: (error) => toast.error(String(error)),
   });
 
+  // 面板里的「保存」和页面底部的「保存全局指令」走同一个 mutation 与同一份草稿；
+  // 保存成功才关面板，避免让人误以为改完就生效。
+  const saveInstructions = () =>
+    save.mutate(undefined, {
+      onSuccess: () => setEditingInstructions(false),
+    });
+
   const toggleBuiltInAgent = useMutation({
     mutationFn: (enabled: boolean) => api.setBuiltInAgentEnabled(enabled),
     onSuccess: (result) => {
@@ -1415,95 +1431,101 @@ export function ModelsSettings() {
   const routeIds = draft.routes.map((route, i) => route.id || String(i));
   const workspaceBuiltInEnabled = draft.builtin_agent_enabled !== false;
   const runtimeBuiltInEnabled = draft.builtin_agent_runtime_enabled !== false;
-  const effectiveBuiltInEnabled =
-    workspaceBuiltInEnabled && runtimeBuiltInEnabled;
   const hasEnabledRoute = draft.routes.some((route) => route.enabled);
 
   return (
     <div className="min-w-0 space-y-5">
+      {/* 首屏入口：桌面和窄屏都不用下滑就能打开全局指令编辑器。
+          真正的编辑仍是下面「全局指令」分区那一块（桌面拖拽调高、窄屏全屏），
+          这里只放一行预览和入口，不复制第二份编辑区，也不另存草稿。 */}
+      <div
+        data-testid="instructions-quick-entry"
+        className="flex min-w-0 items-center gap-3 rounded-xl border border-line bg-surface px-3.5 py-2.5"
+      >
+        <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
+          <Sparkles className="size-4" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <p className="text-[13px] font-medium text-heading">全局指令</p>
+          <p className="truncate text-xs text-muted-foreground">
+            {instructionsPreview(draft.system_instructions)}
+          </p>
+        </div>
+        <Button
+          variant="primary"
+          className="shrink-0"
+          data-testid="instructions-quick-edit"
+          onClick={() => setEditingInstructions(true)}
+        >
+          编辑
+        </Button>
+      </div>
+      {/* 内置 Agent 只是一个开关：一行标题配状态和开关，再用一句话说明用途。
+          认领范围、关闭后的影响与部署环境变量收进「详情」，首屏不再堆两层标题和两段说明。 */}
       <Section
         title={t("内置 Cycle Agent")}
-        description={t(
-          "控制是否启动内置 Cycle Agent 自动认领并执行工作区任务。关闭后仍可正常在卡片中发送消息、触发定时计划与监控，待处理 Turn 将留给外部 MCP 客户端认领。",
-        )}
-      >
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-line bg-canvas px-4 py-3.5">
-            <div className="flex min-w-0 flex-1 items-start gap-3">
-              <div
-                className={`mt-0.5 grid size-9 shrink-0 place-items-center rounded-lg ${
-                  effectiveBuiltInEnabled
-                    ? "bg-primary/10 text-primary"
+        description={builtinAgentSummary({
+          workspaceEnabled: workspaceBuiltInEnabled,
+          runtimeEnabled: runtimeBuiltInEnabled,
+          hasEnabledRoute,
+        })}
+        action={
+          <div className="flex items-center gap-3">
+            <span
+              className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                !runtimeBuiltInEnabled
+                  ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                  : workspaceBuiltInEnabled
+                    ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                     : "bg-muted text-muted-foreground"
-                }`}
-              >
-                <Bot className="size-4.5" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <p className="text-sm font-semibold text-foreground">
-                    {t("启动内置 Cycle Agent")}
-                  </p>
-                  <span
-                    className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                      !runtimeBuiltInEnabled
-                        ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                        : workspaceBuiltInEnabled
-                          ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                          : "bg-muted text-muted-foreground"
-                    }`}
-                  >
-                    {!runtimeBuiltInEnabled
-                      ? t("部署已禁用")
-                      : workspaceBuiltInEnabled
-                        ? t("已开启")
-                        : t("已关闭")}
-                  </span>
-                </div>
-                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                  {!runtimeBuiltInEnabled
-                    ? t(
-                        "当前服务端已通过环境变量关闭内置 Cycle Agent，所有待处理 Turn 仅由外部 MCP 客户端认领。",
-                      )
-                    : workspaceBuiltInEnabled
-                      ? hasEnabledRoute
-                        ? t(
-                            "开启后，内置 Cycle Agent 会自动认领新消息、定时任务与监控触发的待处理 Turn，并执行讨论标题生成和内置主动对话。",
-                          )
-                        : t(
-                            "开关已开启，但当前还没有已启用的模型路由；请在下方添加并启用至少一条路由。",
-                          )
-                      : t(
-                          "关闭后，内置 Cycle Agent 不会认领待处理 Turn，也不会生成内置主动对话或讨论摘要；定时计划、Watcher 与外部 MCP 客户端仍正常运行。",
-                        )}
-                </p>
-              </div>
-            </div>
-            <div className="shrink-0">
-              <Switch
-                aria-label={t("启动内置 Cycle Agent")}
-                checked={workspaceBuiltInEnabled}
-                disabled={
-                  !runtimeBuiltInEnabled || toggleBuiltInAgent.isPending
-                }
-                onCheckedChange={(checked) =>
-                  toggleBuiltInAgent.mutate(checked)
-                }
-              />
-            </div>
+              }`}
+            >
+              {!runtimeBuiltInEnabled
+                ? t("部署已禁用")
+                : workspaceBuiltInEnabled
+                  ? t("已开启")
+                  : t("已关闭")}
+            </span>
+            <Switch
+              aria-label={t("启动内置 Cycle Agent")}
+              checked={workspaceBuiltInEnabled}
+              disabled={!runtimeBuiltInEnabled || toggleBuiltInAgent.isPending}
+              onCheckedChange={(checked) => toggleBuiltInAgent.mutate(checked)}
+            />
           </div>
-
-          {!runtimeBuiltInEnabled && (
-            <div className="flex items-start gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-700 dark:text-amber-300">
-              <AlertCircle className="mt-0.5 size-4 shrink-0" />
-              <span>
+        }
+      >
+        <details className="group">
+          <summary className="inline-flex cursor-pointer list-none items-center gap-1 text-xs font-medium text-secondary-foreground hover:text-foreground">
+            {t("详情")}
+          </summary>
+          <div className="mt-2 space-y-1.5 text-xs leading-relaxed text-muted-foreground">
+            <p>
+              {t(
+                "开启后，内置 Cycle Agent 会自动认领新消息、定时任务与监控触发的待处理 Turn，并执行讨论标题生成和内置主动对话。",
+              )}
+            </p>
+            <p>
+              {t(
+                "关闭后不会认领待处理 Turn，也不会生成内置主动对话或讨论摘要；定时计划、Watcher 与外部 MCP 客户端仍正常运行。",
+              )}
+            </p>
+            {workspaceBuiltInEnabled && !hasEnabledRoute && (
+              <p>
+                {t(
+                  "开关已开启，但当前还没有已启用的模型路由；请在下方添加并启用至少一条路由。",
+                )}
+              </p>
+            )}
+            {!runtimeBuiltInEnabled && (
+              <p className="text-amber-700 dark:text-amber-300">
                 {t(
                   "当前部署已设置 CYCLEDOCK_BUILTIN_AGENT_ENABLED=false，如需启用内置 Cycle Agent，请先在服务端环境变量中将其设为 true 并重启服务。",
                 )}
-              </span>
-            </div>
-          )}
-        </div>
+              </p>
+            )}
+          </div>
+        </details>
       </Section>
 
       <Section
@@ -1903,23 +1925,41 @@ export function ModelsSettings() {
       <Section
         title="全局指令"
         description="在所有项目和对话中都会默认生效。适合设置通用的沟通习惯、回答偏好或开发规范。"
+        action={
+          <Button
+            variant="secondary"
+            className="md:hidden"
+            onClick={() => setEditingInstructions(true)}
+          >
+            <Maximize2 />
+            全屏编辑
+          </Button>
+        }
       >
         <div className="space-y-4">
-          {/* 全局指令是长文本：桌面端按视口给足默认高度（约 40vh，翻倍于原来的 8 行），
-              只允许纵向拖拽，避免拖宽撑破窄屏布局；上限兜住下方保存按钮可达。 */}
+          {/* 全局指令是长文本：手机端默认约占三分之一屏并框内滚动，够看上下文但不挡住下面的保存按钮；
+              桌面端按视口给足默认高度（约 40vh，翻倍于原来的 8 行），只允许纵向拖拽，避免拖宽撑破窄屏布局。
+              原生拖拽手柄只有右下角约 16px，还会被右下角固定浮层（通知引导卡、toast）盖住，
+              所以桌面端额外给一个常驻手柄，见 InstructionsResizeHandle。 */}
           <TextArea
+            ref={instructionsRef}
             rows={8}
-            className="min-h-40 max-h-[70vh] resize-y md:min-h-[40vh]"
+            className="min-h-[33dvh] max-h-[70vh] resize-y overflow-y-auto md:min-h-[40vh]"
+            style={instructionsHeight === null ? undefined : { height: `${instructionsHeight}px` }}
             value={draft.system_instructions}
             onChange={(e) =>
               setDraft({ ...draft, system_instructions: e.target.value })
             }
             placeholder="例如：始终使用中文回复、给出代码时优先使用 diff 格式、遇到高风险操作必须先向我确认…"
           />
+          <InstructionsResizeHandle
+            targetRef={instructionsRef}
+            onResize={setInstructionsHeight}
+          />
           <div className="flex justify-start">
             <Button
               variant="primary"
-              onClick={() => save.mutate()}
+              onClick={saveInstructions}
               disabled={save.isPending}
             >
               保存全局指令
@@ -1927,6 +1967,18 @@ export function ModelsSettings() {
           </div>
         </div>
       </Section>
+
+      {/* 编辑面板与页面共用同一份草稿：面板里改的就是 draft.system_instructions，
+          关闭面板不会丢内容；正式生效由面板顶部或页面上的保存按钮触发。 */}
+      <InstructionsEditorDialog
+        open={editingInstructions}
+        onOpenChange={setEditingInstructions}
+        title="全局指令"
+        value={draft.system_instructions}
+        onChange={(value) => setDraft({ ...draft, system_instructions: value })}
+        onSave={saveInstructions}
+        saving={save.isPending}
+      />
 
       <Modal
         open={addingOpenAI}
