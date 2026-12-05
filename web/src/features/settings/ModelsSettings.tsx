@@ -9,7 +9,6 @@ import {
   LogOut,
   Plus,
   Search,
-  Sparkles,
   TestTube2,
   Trash2,
 } from "lucide-react";
@@ -1432,31 +1431,22 @@ export function ModelsSettings() {
   return (
     <div className="min-w-0 space-y-5">
       {/* 首屏入口：桌面和窄屏都不用下滑就能打开全局指令编辑器。
-          真正的编辑仍是下面「全局指令」分区那一块（桌面拖拽调高、窄屏全屏），
-          这里只放一行预览和入口，不复制第二份编辑区，也不另存草稿。 */}
-      <div
-        data-testid="instructions-quick-entry"
-        className="flex min-w-0 items-center gap-3 rounded-xl border border-line bg-surface px-3.5 py-2.5"
-      >
-        <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
-          <Sparkles className="size-4" />
-        </div>
-        <div className="min-w-0 flex-1">
-          <p className="text-[13px] font-medium text-heading">全局指令</p>
-          {/* 固定用途说明：不随已保存内容或草稿变化，空白与有内容都是同一句。 */}
-          <p className="text-xs leading-5 text-muted-foreground">
-            {t(instructionsEntryHint)}
-          </p>
-        </div>
-        <Button
-          variant="primary"
-          className="shrink-0"
-          data-testid="instructions-quick-edit"
-          onClick={() => setEditingInstructions(true)}
-        >
-          编辑
-        </Button>
-      </div>
+          它和同页其他设置区块走同一套分区排版（15px 半粗标题 + 13px 说明、按钮靠右），
+          所以复用 Section，也不再单独挂图标或图标占位；这里仍只放固定用途说明和编辑入口，
+          不复制第二份编辑区，也不展示已保存指令或草稿。 */}
+      <Section
+        title="全局指令"
+        description={t(instructionsEntryHint)}
+        action={
+          <Button
+            variant="primary"
+            data-testid="instructions-quick-edit"
+            onClick={() => setEditingInstructions(true)}
+          >
+            编辑
+          </Button>
+        }
+      />
       {/* 内置 Agent 只是一个开关：一行标题配状态和开关，再用一句话说明用途。
           认领范围、关闭后的影响与部署环境变量收进「详情」，首屏不再堆两层标题和两段说明。 */}
       <Section
