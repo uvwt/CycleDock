@@ -106,10 +106,17 @@ test("模型服务首屏有全局指令入口，内置 Agent 压成一行标题�
 
     const html = renderModelsSettings();
 
-    // 首屏入口：一行预览 + 编辑按钮，不再需要滚到页面底部找编辑框
-    assert.match(html, /data-testid="instructions-quick-entry"/);
-    assert.match(html, /data-testid="instructions-quick-edit"/);
+    // 全页只有一处全局指令入口：顶部一行预览 + 编辑按钮
+    assert.equal((html.match(/data-testid="instructions-quick-entry"/g) || []).length, 1);
+    assert.equal((html.match(/data-testid="instructions-quick-edit"/g) || []).length, 1);
     assert.match(html, /始终用中文回复。/);
+    // 旧的页底编辑区、它自己的保存按钮和「全屏编辑」按钮都已移除
+    assert.doesNotMatch(html, /保存全局指令/);
+    assert.doesNotMatch(html, /全屏编辑/);
+    assert.doesNotMatch(html, /始终使用中文回复、给出代码时优先使用 diff 格式/);
+    // 面板关闭时不渲染第二份编辑区，说明文字也随面板一起收着
+    assert.equal((html.match(/<textarea/g) || []).length, 0);
+    assert.doesNotMatch(html, /在所有项目和对话中都会默认生效/);
 
     // 内置 Agent：只剩一个标题，旧的小标题与整段说明从首屏移除
     assert.equal((html.match(/内置 Cycle Agent<\/h2>/g) || []).length, 1);
