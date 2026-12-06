@@ -499,6 +499,13 @@ func guardAttemptAppend(
 }
 
 func (s *Service) loadEvents(ctx context.Context, req *session.GetRequest) ([]*session.Event, error) {
+	// 恢复会话必须按事件“写入顺序”。occurred_at 由写入方自带，同一轮内的多条事件可能
+	// 共享同一时间戳，异步写入也可能出现时间戳与落库先后不一致；而 ADK 应用会话、
+	// 插入 compaction 摘要时都假定切片顺序就是追加顺序。sequence 是插入时分配的
+	// identity 值，是全表单调的追加序，因此用它排序。
+	//
+	// 但“取最近 N 条”是按追加序取最新的一段，SQL 只能先倒序取完再翻转成正序：
+	// 若只在最终的时间序切片上重新排序，既取不到正确的尾部，也改不了交给 ADK 的顺序。
 	query := `
 		SELECT event
 		FROM agent_session_events
@@ -508,7 +515,7 @@ func (s *Service) loadEvents(ctx context.Context, req *session.GetRequest) ([]*s
 		args = append(args, req.After)
 		query += fmt.Sprintf(" AND occurred_at >= $%d", len(args))
 	}
-	query += ` ORDER BY occurred_at DESC, id DESC`
+	query += ` ORDER BY sequence DESC`
 	if req.NumRecentEvents > 0 {
 		args = append(args, req.NumRecentEvents)
 		query += fmt.Sprintf(" LIMIT $%d", len(args))
