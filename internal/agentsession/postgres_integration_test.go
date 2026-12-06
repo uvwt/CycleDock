@@ -3,6 +3,7 @@ package agentsession
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -639,6 +640,79 @@ func TestPostgresServiceNormalizesUnsupportedUnicodeWithoutCorruptingValidText(t
 	}
 	if len(hits) != 1 {
 		t.Fatalf("SearchHistory hits=%d, want 1", len(hits))
+	}
+}
+
+func TestSessionHistoryRestoresAppendOrderAcrossTimestampDrift(t *testing.T) {
+	service := requirePostgresService(t)
+	ctx := context.Background()
+	created, err := service.Create(ctx, &session.CreateRequest{
+		AppName: AppName, UserID: uuid.NewString(), SessionID: uuid.NewString(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 时间戳由写入方自带：同一轮内的多条事件可能共享时间戳，异步落库也可能让后写入的
+	// 事件时间戳更早。这里让时间戳与追加顺序明确错位，历史仍必须按追加顺序恢复。
+	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
+	appended := []struct {
+		id  string
+		ts  time.Time
+		who string
+	}{
+		{"append-1", base.Add(3 * time.Second), "user"},
+		{"append-2", base.Add(1 * time.Second), "cycle_agent"},
+		{"append-3", base.Add(1 * time.Second), "user"},
+		{"append-4", base, "cycle_agent"},
+	}
+	for _, item := range appended {
+		event := &session.Event{
+			ID:           item.id,
+			InvocationID: "invocation-" + item.id,
+			Author:       item.who,
+			Timestamp:    item.ts,
+			LLMResponse: model.LLMResponse{
+				Content: genai.NewContentFromText("turn "+item.id, genai.RoleUser),
+			},
+		}
+		if err := service.AppendEvent(ctx, created.Session, event); err != nil {
+			t.Fatalf("append %s: %v", item.id, err)
+		}
+	}
+
+	eventIDs := func(got *session.GetResponse) []string {
+		var ids []string
+		for ev := range got.Session.Events().All() {
+			ids = append(ids, ev.ID)
+		}
+		return ids
+	}
+
+	got, err := service.Get(ctx, &session.GetRequest{
+		AppName:   created.Session.AppName(),
+		UserID:    created.Session.UserID(),
+		SessionID: created.Session.ID(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "[append-1 append-2 append-3 append-4]"; fmt.Sprint(eventIDs(got)) != want {
+		t.Fatalf("history order = %v, want %s (append order)", eventIDs(got), want)
+	}
+
+	// NumRecentEvents 取的是“追加序上最新的 N 条”，既不能按时间戳挑，也不能只排最终切片。
+	recent, err := service.Get(ctx, &session.GetRequest{
+		AppName:         created.Session.AppName(),
+		UserID:          created.Session.UserID(),
+		SessionID:       created.Session.ID(),
+		NumRecentEvents: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "[append-3 append-4]"; fmt.Sprint(eventIDs(recent)) != want {
+		t.Fatalf("recent history order = %v, want %s (latest two appended)", eventIDs(recent), want)
 	}
 }
 
