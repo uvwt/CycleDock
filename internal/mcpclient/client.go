@@ -40,8 +40,9 @@ type ImageContent struct {
 // Payload 为剥离原始大图片数据后的紧凑 JSON（用于元数据/结构化文本展示与外置判定），
 // Images 为按原始顺序提取的图片列表。
 type CallResult struct {
-	Payload string
-	Images  []ImageContent
+	Payload        string
+	Images         []ImageContent
+	CommandReceipt *CommandReceipt
 }
 
 type Connection struct {
@@ -425,7 +426,11 @@ func (s *SessionSet) CallStructured(ctx context.Context, modelName string, argum
 	if err != nil {
 		return CallResult{}, err
 	}
-	return formatCallResult(tool.ServerName, tool.RemoteName, result)
+	out, err := formatCallResult(tool.ServerName, tool.RemoteName, result)
+	if err == nil && tool.ServerName == FirstPartyNexusDockServerName {
+		out.CommandReceipt = completedCommandReceipt(tool.RemoteName, arguments, result)
+	}
+	return out, err
 }
 
 // CallExternal invokes an external MCP tool by its server and remote name.

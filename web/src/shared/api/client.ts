@@ -10,6 +10,7 @@ import type {
   DeviceTarget,
   Card,
   CardDetail,
+  CardDeviceUsagePage,
   GrokStart,
   Identity,
   LoginMethods,
@@ -238,6 +239,12 @@ export const api = {
     if (all) params.set("all", "true");
     const qs = params.toString();
     return request<CardDetail>(`/cards/${id}${qs ? `?${qs}` : ""}`);
+  },
+  cardDeviceUsage: (id: string, cursor?: string, scheduleID?: string) => {
+    const params = new URLSearchParams();
+    if (cursor) params.set("cursor", cursor);
+    if (scheduleID) params.set("schedule_id", scheduleID);
+    return request<CardDeviceUsagePage>(`/cards/${id}/device-usage?${params}`);
   },
   cardTimelineBefore: (id: string, beforeSequence: number, limit = 50) =>
     request<CardTimelinePaged>(

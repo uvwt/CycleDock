@@ -1005,6 +1005,23 @@ http
           const [, id, rest] = cardMatch;
           const card = cards.find((x) => x.id === id);
           if (!card) return failure(res);
+          if (rest === "device-usage") {
+            const filter = url.searchParams.get("schedule_id");
+            const offset = url.searchParams.has("cursor") ? 20 : 0;
+            const sample = id === "discussion-1" ? [] : Array.from({ length: id === "ongoing-1" ? 24 : 2 }, (_, i) => ({
+              device_name: i % 3 === 0 ? "Demo Laptop" : "Demo Workstation",
+              device_node_id: i % 3 === 0 ? "node_demo_laptop" : "node_demo_workstation",
+              observed_at: hoursAgo(i + 1),
+              status: i % 4 === 0 ? "failed" : "succeeded",
+              turn_id: `turn-demo-${24 - i}`,
+              turn_number: 24 - i,
+              attempt_number: 1,
+              source: id === "ongoing-1" && i % 2 === 0 ? "schedule" : "human",
+              ...(id === "ongoing-1" && i % 2 === 0 ? { schedule_id: "schedule-demo", scheduled_for: hoursAgo(i + 1.1) } : {}),
+            }));
+            const entries = filter ? sample.filter((item) => item.schedule_id === filter) : sample;
+            return data(res, { items: entries.slice(offset, offset + 20), ...(entries.length > offset + 20 ? { next_cursor: "demo-older" } : {}) });
+          }
           if (rest === "stream") {
             res.writeHead(200, {
               "Content-Type": "text/event-stream",

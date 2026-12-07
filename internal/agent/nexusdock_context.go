@@ -11,7 +11,7 @@ import (
 	"github.com/uvwt/CycleDock/internal/mcpclient"
 )
 
-const firstPartyNexusDockServerName = "__nexusdock_first_party"
+const firstPartyNexusDockServerName = mcpclient.FirstPartyNexusDockServerName
 
 type nexusDockTargetSnapshot struct {
 	Name         string   `json:"name"`
