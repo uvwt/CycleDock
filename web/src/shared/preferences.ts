@@ -84,6 +84,21 @@ export function useTheme(): [Theme, (next: Theme) => void] {
 }
 
 const en = {
+  "设备使用时间线": "Device usage timeline",
+  "仅显示已确认的设备执行；时间为收到回执的时间。": "Only confirmed device executions are shown. Times reflect when receipts were received.",
+  "按排程筛选": "Filter by schedule",
+  "排程 {{number}}": "Schedule {{number}}",
+  "手动轮次": "Manual",
+  "定时轮次": "Scheduled",
+  "系统轮次": "System",
+  "触发器轮次": "Webhook",
+  "设备执行成功": "Succeeded",
+  "设备执行失败": "Failed",
+  "设备使用记录加载失败": "Could not load device usage",
+  "暂无可用的设备使用记录": "No device usage records available",
+  "第 {{turn}} 轮 / 第 {{attempt}} 次执行": "Turn {{turn}} / Attempt {{attempt}}",
+  "计划触发时间": "Scheduled time",
+  "加载更早的记录": "Load earlier records",
   不指定设备: "No device preference",
   "选择仅作用于之后发送的消息。":
     "Your selection applies to future messages only.",

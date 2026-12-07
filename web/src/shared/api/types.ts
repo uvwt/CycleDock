@@ -246,6 +246,22 @@ export type ProjectActivity = {
   source_kind?: "human" | "cycle_agent" | "oauth_client";
   occurred_at: string;
 };
+export type CardDeviceUsagePage = {
+  items: {
+    device_name: string;
+    device_node_id: string;
+    observed_at: string;
+    status: "succeeded" | "failed";
+    turn_id: string;
+    turn_number: number;
+    attempt_number: number;
+    source: "human" | "schedule" | "system" | "trigger";
+    schedule_id?: string;
+    scheduled_for?: string;
+  }[];
+  next_cursor?: string;
+};
+
 export type CardDetail = {
   card: Card;
   current_attempt: Attempt | null;

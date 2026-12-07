@@ -37,6 +37,7 @@ import {
 } from "../../shared/ui/components";
 import { RichText } from "../timeline/RichText";
 import { OngoingHealthBadge } from "../../shared/ui/OngoingHealthBadge";
+import { CardDeviceUsageSection } from "./CardDeviceUsageSection";
 
 export function TaskDetailsPanel({
   detail,
@@ -80,6 +81,8 @@ export function TaskDetailsPanel({
           </button>
         )}
       </Section>
+
+      <CardDeviceUsageSection key={card.id} cardID={card.id} schedules={detail.schedules} />
 
       {card.kind === "ongoing" && (
         <>
