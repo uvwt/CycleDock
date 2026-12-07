@@ -64,6 +64,7 @@ type attemptToolRuntime struct {
 	context            store.AgentCardContext
 	publicBaseURL      string
 	mcpSessions        *mcpclient.SessionSet
+	recordCommand      func(context.Context, *mcpclient.CommandReceipt)
 	artifactService    artifact.Service
 	historyService     *agentsession.PostgresService
 	attachments        *attachments.Service
@@ -130,6 +131,9 @@ func buildADKTools(runtime attemptToolRuntime) ([]tool.Tool, error) {
 						// 通道错误是这一次调用的结果，交回模型用白话说明。
 						// 标成整轮失败会停在上一条进度，用户看不到这次为什么没做成。
 						return map[string]any{"error": err.Error()}, nil
+					}
+					if callRes.CommandReceipt != nil && runtime.recordCommand != nil {
+						runtime.recordCommand(ctx, callRes.CommandReceipt)
 					}
 					if decoded, err := decodeADKToolResult(callRes.Payload); err == nil {
 						runtime.publishNexusTask(name, decoded)

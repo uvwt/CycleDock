@@ -164,6 +164,7 @@ func (r *Runner) RunAttempt(ctx context.Context, claim store.AttemptClaim) (runE
 		context:            cardContext,
 		publicBaseURL:      r.publicBaseURL,
 		mcpSessions:        mcpSessions,
+		recordCommand:      r.deviceUsageRecorder(cardContext, deviceNames),
 		artifactService:    r.artifactService,
 		historyService:     historyService,
 		attachments:        r.attachments,

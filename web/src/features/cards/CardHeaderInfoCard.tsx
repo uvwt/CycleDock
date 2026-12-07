@@ -24,6 +24,7 @@ import { OngoingHealthBadge } from "../../shared/ui/OngoingHealthBadge";
 import { CardStatusSwitch } from "./CardStatusSwitch";
 import { CardToolWhitelistsSection } from "./CardToolWhitelistsSection";
 import { CardWatchersSection } from "./CardWatchersSection";
+import { CardDeviceUsageSection } from "./CardDeviceUsageSection";
 import { getDerivedCardsView, selectDerivedCards } from "./derived-cards";
 import { RichText } from "../timeline/RichText";
 import { MessageAttachmentGrid } from "../timeline/AttachmentGallery";
@@ -637,6 +638,7 @@ export function CardHeaderInfoCard({
       />
 
       {/* 卡片等待与定时自唤醒 */}
+      <CardDeviceUsageSection key={card.id} cardID={card.id} schedules={detail?.schedules} />
       <CardWatchersSection
         cardID={card.id}
         onChanged={() => {

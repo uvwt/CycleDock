@@ -113,6 +113,17 @@ type CardAttachment struct {
 	CreatedAt    sqldb.Timestamptz `json:"created_at"`
 }
 
+type CardDeviceUsage struct {
+	WorkspaceID  uuid.UUID `json:"workspace_id"`
+	CardID       uuid.UUID `json:"card_id"`
+	AttemptID    uuid.UUID `json:"attempt_id"`
+	CallID       string    `json:"call_id"`
+	DeviceNodeID string    `json:"device_node_id"`
+	DeviceName   string    `json:"device_name"`
+	ObservedAtUs int64     `json:"observed_at_us"`
+	Status       string    `json:"status"`
+}
+
 type CardReadCursor struct {
 	WorkspaceID             uuid.UUID         `json:"workspace_id"`
 	SourceID                uuid.UUID         `json:"source_id"`

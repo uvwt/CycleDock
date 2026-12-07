@@ -47,6 +47,7 @@ func (api *API) mountHumanRoutes(r chi.Router) {
 	r.Post("/notifications/push/inactive", api.idlePushSubscription)
 	r.Post("/notifications/push/seen", api.ackPushCards)
 	r.Get("/cards/{cardID}", api.getCard)
+	r.Get("/cards/{cardID}/device-usage", api.listCardDeviceUsage)
 	r.Get("/cards/{cardID}/timeline", api.getCardTimeline)
 	r.Get("/cards/{cardID}/stream", api.streamCard)
 	r.Post("/cards/{cardID}/read", api.markCardRead)
