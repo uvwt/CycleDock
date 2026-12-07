@@ -369,6 +369,9 @@ func publicRunError(err error) string {
 	if err == nil {
 		return ""
 	}
+	if errors.Is(err, ErrCompactionBudgetExhausted) || errors.Is(err, ErrCompactionUnavailable) {
+		return classifySingleRunError(err)
+	}
 	var multiRouteErr *MultiRouteError
 	if errors.As(err, &multiRouteErr) && len(multiRouteErr.Entries) > 0 {
 		if summary := classifyPublicMultiRouteError(multiRouteErr); summary != "" {
@@ -381,6 +384,13 @@ func publicRunError(err error) string {
 func classifySingleRunError(err error) string {
 	var apiErr *modelclient.APIError
 	switch {
+	// 压缩没有产出可安全使用的摘要时，整轮不能带着超限历史继续调主模型。
+	// 这里给用户一个能看懂、能自行恢复的结论：历史与已确认摘要都还在，
+	// 重发本轮或下一轮会重新尝试压缩，不要求用户理解预算细节。
+	case errors.Is(err, ErrCompactionBudgetExhausted):
+		return "Context compaction did not finish in time. The conversation history and earlier summaries are kept; send the message again to retry with a fresh compaction budget."
+	case errors.Is(err, ErrCompactionUnavailable):
+		return "Context compaction could not produce a usable summary. Your history and earlier summaries are kept; send the message again to retry."
 	case errors.Is(err, ErrRouteContextCapacityExceeded),
 		errors.Is(err, ErrRouteContextCapacityUnknown),
 		modelclient.IsContextTooLargeError(err):
