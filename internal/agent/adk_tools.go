@@ -89,34 +89,14 @@ type replyState struct {
 
 func buildADKTools(runtime attemptToolRuntime) ([]tool.Tool, error) {
 	definitions := internalToolDefinitions()
-	// 1) cycledock_list_cards 与 cycledock_inspect_card_session 仅供 Discussion（主聊天/全局协调）会话挂载；
-	//    Todo 与 Ongoing 等具体工作卡片相互自治，禁止全局盘点与翻阅彼此底层会话，协作必须通过 cycledock_send_card_message 显式委派。
-	// 2) 触发器写工具（create/update/delete）仅挂载给 Discussion 与 Todo，Ongoing 仅允许只读列出。
-	if runtime.context.CardKind != domain.CardKindDiscussion || !triggerWriteAllowedForCard(runtime.context.CardKind) {
-		filtered := make([]modelclient.ToolDefinition, 0, len(definitions))
-		for _, definition := range definitions {
-			name := definition.Function.Name
-			if (name == "cycledock_list_cards" || name == "cycledock_inspect_card_session") && runtime.context.CardKind != domain.CardKindDiscussion {
-				continue
-			}
-			if isTriggerWriteToolName(name) && !triggerWriteAllowedForCard(runtime.context.CardKind) {
-				continue
-			}
+	// 卡种与轮次决定模型能看见的内置工具；具体读写权限仍由各工具 handler 与 Domain 校验，挂载面只收窄可见范围。
+	filtered := make([]modelclient.ToolDefinition, 0, len(definitions))
+	for _, definition := range definitions {
+		if toolMountedForTurn(runtime.context, definition.Function.Name) {
 			filtered = append(filtered, definition)
 		}
-		definitions = filtered
 	}
-	if runtime.context.IsBuiltInProactive {
-		// 内置定时主动任务只允许只读查询（含项目/工作区卡片盘点）并最终向主聊天发送 1 条气泡，不挂载建卡或改日程等写工具。
-		filtered := make([]modelclient.ToolDefinition, 0, 4)
-		for _, definition := range definitions {
-			switch definition.Function.Name {
-			case "reply_message", "cycledock_list_cards", "search_mcp_tools", "call_mcp_tool":
-				filtered = append(filtered, definition)
-			}
-		}
-		definitions = filtered
-	}
+	definitions = filtered
 	if runtime.artifactService != nil {
 		definitions = append(definitions, artifactToolDefinition())
 	}
@@ -451,6 +431,19 @@ func (r attemptToolRuntime) internalHandler(
 				return nil, errors.New("cannot inspect discussion cards with cycledock_inspect_card_session; only todo and ongoing cards are allowed")
 			}
 
+			// 描述全文按需返回：默认关闭，避免普通查阅时把别人的描述当成指令；
+			// 打开后原样给出目标卡当前完整描述（多行与长文本都不截断、不做摘要）。
+			includeDescription, err := optionalBoolArg(args, "include_description")
+			if err != nil {
+				return nil, err
+			}
+			withCardDescription := func(result map[string]any) map[string]any {
+				if includeDescription != nil && *includeDescription {
+					result["card_description"] = targetCard.Description
+				}
+				return result
+			}
+
 			limit := 50
 			if val, ok := args["limit"].(float64); ok && val > 0 {
 				limit = int(val)
@@ -491,7 +484,7 @@ func (r attemptToolRuntime) internalHandler(
 						if invocationID != "" {
 							return nil, errors.New("attempt_id has no built-in invocation_id matching the provided invocation_id")
 						}
-						return map[string]any{
+						return withCardDescription(map[string]any{
 							"card_id":    targetCardID.String(),
 							"card_title": targetCard.Title,
 							"card_kind":  string(targetCard.Kind),
@@ -500,7 +493,7 @@ func (r attemptToolRuntime) internalHandler(
 							"has_more":   false,
 							"rounds":     []agentsession.SessionRound{},
 							"note":       "该 Attempt 暂无保留的内置底层执行记录（可能为外部执行或尚未产生会话事件）；如需查看可见对话结论，可改用 mode=simple。",
-						}, nil
+						}), nil
 					}
 					if invocationID != "" && invocationID != attempt.InvocationID {
 						return nil, errors.New("attempt_id and invocation_id refer to different executions")
@@ -515,7 +508,7 @@ func (r attemptToolRuntime) internalHandler(
 				if err != nil {
 					return nil, err
 				}
-				result := map[string]any{
+				result := withCardDescription(map[string]any{
 					"card_id":    targetCardID.String(),
 					"card_title": targetCard.Title,
 					"card_kind":  string(targetCard.Kind),
@@ -523,7 +516,7 @@ func (r attemptToolRuntime) internalHandler(
 					"count":      len(page.Rounds),
 					"has_more":   page.HasMore,
 					"rounds":     page.Rounds,
-				}
+				})
 				if page.HasMore && page.NextBeforeSequence > 0 {
 					result["next_before_sequence"] = page.NextBeforeSequence
 					result["note"] = fmt.Sprintf("还有更早的执行记录，可传 before_sequence=%d 继续向前翻页，或按 attempt_id/invocation_id 精确过滤。", page.NextBeforeSequence)
@@ -544,14 +537,14 @@ func (r attemptToolRuntime) internalHandler(
 			}
 			bubbles := store.ExtractSessionBubbles(timeline, limit)
 
-			return map[string]any{
+			return withCardDescription(map[string]any{
 				"card_id":    targetCardID.String(),
 				"card_title": targetCard.Title,
 				"card_kind":  string(targetCard.Kind),
 				"mode":       "simple",
 				"count":      len(bubbles),
 				"bubbles":    bubbles,
-			}, nil
+			}), nil
 		}, nil
 
 	case "cycledock_read_artifact":

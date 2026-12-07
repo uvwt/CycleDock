@@ -33,7 +33,7 @@ func TestBuildADKTools_ListCards权限边界(t *testing.T) {
 		t.Fatal("expected cycledock_list_cards to be mounted on discussion cards")
 	}
 
-	// 2. IsBuiltInProactive 主聊天：放行只读 cycledock_list_cards，且不暴露写工具
+	// 2. IsBuiltInProactive 主聊天：允许盘点卡片，不挂载会话读取与写工具
 	proactiveCtx := store.AgentCardContext{
 		CardKind:           domain.CardKindDiscussion,
 		IsMainDiscussion:   true,
@@ -42,12 +42,14 @@ func TestBuildADKTools_ListCards权限边界(t *testing.T) {
 	if !hasTool(t, proactiveCtx, "cycledock_list_cards") {
 		t.Fatal("expected cycledock_list_cards to be mounted on built-in proactive main chat turns")
 	}
+	if hasTool(t, proactiveCtx, "cycledock_inspect_card_session") {
+		t.Fatal("cycledock_inspect_card_session must not be mounted on built-in proactive main chat turns")
+	}
 	for _, forbidden := range []string{
 		"cycledock_generate_work",
 		"cycledock_update_card",
 		"cycledock_send_card_message",
 		"cycledock_create_schedule",
-		"cycledock_inspect_card_session",
 	} {
 		if hasTool(t, proactiveCtx, forbidden) {
 			t.Fatalf("built-in proactive mode must not expose %s", forbidden)

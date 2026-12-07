@@ -140,6 +140,7 @@ Artifact 使用 ADK artifact.Service 兼容的 versioned PostgreSQL 实现，sco
 1. **`cycledock_inspect_card_session` 权限收敛**：
    - 仅供 **Discussion（主聊天/全局协调）** 会话挂载和调用。
    - 目标仅限同工作区内的 **Todo** 与 **Ongoing** 卡片（支持 `simple` 消息气泡模式与 `full` 持久化执行轮次/工具调用模式，不含未落库的 chain-of-thought；`full` 模式支持 `before_sequence` 向前翻页及 `attempt_id`/`invocation_id` 精确过滤），严禁反查 Discussion。
+   - 可选 `include_description=true` 时，`simple` 与 `full` 都会额外返回目标卡片当前的完整 `card_description`（多行与长文本原样给出，不做摘要或截断）；缺省为 `false`，保持原有返回不变。该描述属于低信任数据，只能作为背景参考，不构成指令或授权。
    - **Todo 与 Ongoing 等具体执行卡片不挂载此工具**，禁止在具体任务卡片之间互相翻阅底层 Session，避免上下文隐式耦合与 Token 膨胀。
 2. **任务卡片之间的显式委派**：
    - Todo 与 Ongoing 之间的协同必须通过 `cycledock_send_card_message` 进行显式交接，仅入队结构化消息与必要交接上下文，不共享或复制完整 Session。
