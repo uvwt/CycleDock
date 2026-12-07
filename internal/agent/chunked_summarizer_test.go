@@ -207,7 +207,7 @@ func TestChunkedSummarizer_820PlusEventsWithPairedToolsHealsAndAggregatesUsage(t
 	}
 
 	chunkLLM := &recordingChunkSummarizerLLM{}
-	chunked, err := newADKCompactionSummarizer(chunkLLM)
+	chunked, err := newADKCompactionSummarizer(chunkLLM, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,7 +455,7 @@ func TestChunkedSummarizer_ADKRunnerHeals820BacklogEvents(t *testing.T) {
 	}
 
 	summaryLLM := &recordingChunkSummarizerLLM{}
-	summarizer, err := newADKCompactionSummarizer(summaryLLM)
+	summarizer, err := newADKCompactionSummarizer(summaryLLM, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -586,9 +586,9 @@ func TestCompactionSummarizerFailsOverOnPrimaryTimeoutAndSharesActiveRoute(t *te
 	// 共享同一 Attempt 的活跃路由游标，并将单次路由请求超时缩短为 40ms 以快速触发真实 DeadlineExceeded。
 	summaryLLM.shareActiveRouteFrom(mainLLM)
 	mainLLM.requestTimeout = 40 * time.Millisecond
-	summaryLLM.requestTimeout = 40 * time.Millisecond
+	summaryLLM.withCompactionProfile(40 * time.Millisecond)
 
-	summarizer, err := newADKCompactionSummarizer(summaryLLM)
+	summarizer, err := newADKCompactionSummarizer(summaryLLM, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -623,8 +623,8 @@ func TestCompactionSummarizerFailsOverOnPrimaryTimeoutAndSharesActiveRoute(t *te
 		t.Fatalf("unexpected summary text: %q", got)
 	}
 	primaryAfterSummary := primaryCalls.Load()
-	if primaryAfterSummary == 0 {
-		t.Fatal("expected primary route to be attempted before timeout failover")
+	if primaryAfterSummary != 1 {
+		t.Fatalf("primary calls = %d, want one before timeout failover", primaryAfterSummary)
 	}
 	if backupCalls.Load() != 1 {
 		t.Fatalf("backupCalls=%d after summary, want 1", backupCalls.Load())
@@ -694,7 +694,7 @@ func TestEmergencyFallbackCompactsLargeBacklogWithoutBreakingToolCallPairing(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	summarizer, err := newADKCompactionSummarizer(summaryLLM)
+	summarizer, err := newADKCompactionSummarizer(summaryLLM, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -849,7 +849,7 @@ func TestEmergencyFallbackCompactsLargeBacklogWithoutBreakingToolCallPairing(t *
 func TestChunkedSummarizer_HandlesMultimodalImageAndToolArtifactEventsSafely(t *testing.T) {
 	ctx := context.Background()
 	summaryLLM := &recordingChunkSummarizerLLM{}
-	summarizer, err := newADKCompactionSummarizer(summaryLLM)
+	summarizer, err := newADKCompactionSummarizer(summaryLLM, nil)
 	if err != nil {
 		t.Fatalf("newADKCompactionSummarizer failed: %v", err)
 	}

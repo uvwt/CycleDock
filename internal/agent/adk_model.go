@@ -131,21 +131,23 @@ type turnReasoningStep struct {
 // tool loop; CycleDock keeps credential refresh, route failover and converts
 // provider argument deltas into ADK partial responses.
 type adkRouteModel struct {
-	client             *modelclient.Client
-	modelAuth          *modelauth.Service
-	store              *store.Store
-	artifactService    artifact.Service
-	attachments        *attachments.Service
-	workspaceID        uuid.UUID
-	cardID             uuid.UUID
-	turnID             uuid.UUID
-	attemptID          uuid.UUID
-	purpose            string
-	routes             []store.ModelRoute
-	budgetPolicy       CompactionBudgetPolicy
-	requestTimeout     time.Duration
-	sharedActiveIndex  *atomic.Int32
-	ownActiveIndexSlot atomic.Int32
+	client               *modelclient.Client
+	modelAuth            *modelauth.Service
+	store                *store.Store
+	artifactService      artifact.Service
+	attachments          *attachments.Service
+	workspaceID          uuid.UUID
+	cardID               uuid.UUID
+	turnID               uuid.UUID
+	attemptID            uuid.UUID
+	purpose              string
+	routes               []store.ModelRoute
+	budgetPolicy         CompactionBudgetPolicy
+	compactionTimeBudget *compactionBudget
+	requestTimeout       time.Duration
+	maxRequestAttempts   int
+	sharedActiveIndex    *atomic.Int32
+	ownActiveIndexSlot   atomic.Int32
 
 	mu                    sync.Mutex
 	modelCalls            int
@@ -293,6 +295,33 @@ func (m *adkRouteModel) withAttachmentsService(service *attachments.Service) *ad
 	return m
 }
 
+// withCompactionProfile 把实例切换为上下文压缩专用调用策略。
+//
+// 压缩与正常回复的取舍不同：回复必须尽量把用户请求做完，值得在同一路由上重试；
+// 而压缩只是后台优化，用户正在等待，同一条路由超时后再等一次完整超时毫无收益。
+// 因此这里同时收紧两件事，且只影响摘要模型实例，主回复模型不受影响：
+//   - 单条路由请求超时改用压缩级别，而不是复用回复的 120s；
+//   - 单路由失败后不再重试，直接切到备用路由。
+func (m *adkRouteModel) withCompactionProfile(timeout time.Duration) *adkRouteModel {
+	if m == nil {
+		return nil
+	}
+	if timeout > 0 {
+		m.requestTimeout = timeout
+	}
+	m.maxRequestAttempts = 1
+	return m
+}
+
+// requestAttempts 返回单条路由允许的请求次数；未显式配置时为普通回复的默认值 2
+// （首次请求 + 一次短暂故障重试）。
+func (m *adkRouteModel) requestAttempts() int {
+	if m != nil && m.maxRequestAttempts > 0 {
+		return m.maxRequestAttempts
+	}
+	return 2
+}
+
 func (m *adkRouteModel) Name() string {
 	return "cycledock-route"
 }
@@ -372,6 +401,8 @@ func (m *adkRouteModel) GenerateContent(
 		}
 
 		failures := make([]RouteFailureEntry, 0, len(routeOrder))
+		capacitySkips := 0
+		compactionFailure := m.compactionTimeBudget.lastFailure()
 		for step, i := range routeOrder {
 			matchedRoute := m.routes[i]
 			recordRouteFailure := func(routeErr error) {
@@ -390,9 +421,10 @@ func (m *adkRouteModel) GenerateContent(
 				matchedRoute,
 				routeBudget,
 				estimatedPromptTokens,
-				step > 0,
+				step > 0 || compactionFailure != nil,
 				m.budgetPolicy,
 			); capErr != nil {
+				capacitySkips++
 				recordRouteFailure(capErr)
 				if step+1 < len(routeOrder) && stream && !yield(modelStageResponse("备用模型上下文窗口不足，正在尝试下一模型"), nil) {
 					return
@@ -429,7 +461,7 @@ func (m *adkRouteModel) GenerateContent(
 			}
 
 			var routeErr error
-			for requestAttempt := 0; requestAttempt < 2; requestAttempt++ {
+			for requestAttempt := 0; requestAttempt < m.requestAttempts(); requestAttempt++ {
 				config.OutputSchema = outputSchema
 
 				requestCtx, cancel := context.WithCancel(ctx)
@@ -540,7 +572,7 @@ func (m *adkRouteModel) GenerateContent(
 					return
 				}
 				routeErr = err
-				if requestAttempt == 0 && isRetryableModelRequestError(ctx, err) {
+				if requestAttempt+1 < m.requestAttempts() && isRetryableModelRequestError(ctx, err) {
 					if stream && !yield(modelStageResponse("模型请求暂时失败，正在重试当前模型"), nil) {
 						return
 					}
@@ -570,7 +602,15 @@ func (m *adkRouteModel) GenerateContent(
 			yield(nil, errors.New("all configured model routes failed: no model route was available"))
 			return
 		}
-		yield(nil, &MultiRouteError{Entries: failures})
+		var routeFailure error = &MultiRouteError{Entries: failures}
+		if capacitySkips == len(routeOrder) && compactionFailure != nil {
+			cause := ErrCompactionUnavailable
+			if errors.Is(compactionFailure, ErrCompactionBudgetExhausted) {
+				cause = ErrCompactionBudgetExhausted
+			}
+			routeFailure = fmt.Errorf("%w: %w", cause, routeFailure)
+		}
+		yield(nil, routeFailure)
 	}
 }
 

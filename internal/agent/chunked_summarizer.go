@@ -42,6 +42,9 @@ type ChunkedSummarizerConfig struct {
 	EnableEmergencyFallback   bool
 	EmergencyFallbackMinChars int
 	EmergencyFallbackMaxChars int
+	// Budget 是整个 Attempt 共享的压缩总耗时预算；为 nil 时不额外限制
+	// （单元测试与不含压缩的路径保持原行为）。
+	Budget *compactionBudget
 }
 
 // ChunkedSummarizer 包装底层 compaction.Summarizer（生产中为 LLMSummarizer）。
@@ -55,6 +58,7 @@ type ChunkedSummarizer struct {
 	enableEmergencyFallback   bool
 	emergencyFallbackMinChars int
 	emergencyFallbackMaxChars int
+	budget                    *compactionBudget
 }
 
 var _ compaction.Summarizer = (*ChunkedSummarizer)(nil)
@@ -91,15 +95,17 @@ func NewChunkedSummarizer(cfg ChunkedSummarizerConfig) (*ChunkedSummarizer, erro
 		enableEmergencyFallback:   cfg.EnableEmergencyFallback,
 		emergencyFallbackMinChars: fallbackMinChars,
 		emergencyFallbackMaxChars: fallbackMaxChars,
+		budget:                    cfg.Budget,
 	}, nil
 }
 
-func newADKCompactionSummarizer(summaryLLM model.LLM) (compaction.Summarizer, error) {
+func newADKCompactionSummarizer(summaryLLM model.LLM, budget *compactionBudget) (compaction.Summarizer, error) {
 	// 注意：此处不设置 LLMSummarizerConfig.Timeout。
 	// ADK LLMSummarizer 会用 context.WithTimeout 包装传给 summaryLLM 的外层 ctx；
-	// 若外层 Timeout 与单条路由请求超时（DefaultModelRequestTimeout=120s）等长，
-	// 首条路由一旦超时就会令外层 ctx.Err() != nil，导致 adkRouteModel 无法继续 failover 到备用路由。
-	// 单次 HTTP 请求超时由 adkRouteModel.routeConfig 按路由独立控制，外层生命周期遵循 Attempt runCtx。
+	// 若外层 Timeout 与单条路由请求超时等长，首条路由一旦超时就会令外层 ctx.Err() != nil，
+	// 导致 adkRouteModel 无法继续 failover 到备用路由。
+	// 单次 HTTP 请求超时由 adkRouteModel.routeConfig 按路由独立控制（压缩路径使用压缩专用超时），
+	// 整次压缩的耗时上限由传进来的 compactionBudget 统一约束，两层职责不重叠。
 	baseSummarizer, err := compaction.NewLLMSummarizer(compaction.LLMSummarizerConfig{
 		Model:               summaryLLM,
 		PromptTemplate:      compactionPromptTemplate,
@@ -117,6 +123,7 @@ func newADKCompactionSummarizer(summaryLLM model.LLM) (compaction.Summarizer, er
 		EnableEmergencyFallback:   true,
 		EmergencyFallbackMinChars: defaultEmergencyFallbackMinChars,
 		EmergencyFallbackMaxChars: defaultEmergencyFallbackMaxChars,
+		Budget:                    budget,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create chunked ADK context summarizer: %w", err)
@@ -136,9 +143,18 @@ func (s *ChunkedSummarizer) SummarizeEvents(ctx context.Context, events []*sessi
 	if len(events) == 0 {
 		return compaction.SummarizeResult{}, nil
 	}
+	// 用户取消/服务停机必须原样交回，不能包装成压缩预算问题。
 	if err := ctx.Err(); err != nil {
 		return compaction.SummarizeResult{}, err
 	}
+
+	// 同一 Attempt 的所有压缩触发共用一份总预算：这里的派生 ctx 只提供剩余时间，
+	// 因此重试、路由切换和同轮再次触发都无法把等待时间重置回原点。
+	budgetCtx, cancelBudget, budgetErr := s.budget.context(ctx)
+	if budgetErr != nil {
+		return s.finishChunk(ctx, events, compaction.SummarizeResult{}, budgetErr, true)
+	}
+	defer cancelBudget()
 
 	eventChars := make([]int, len(events))
 	totalChars := 0
@@ -151,17 +167,10 @@ func (s *ChunkedSummarizer) SummarizeEvents(ctx context.Context, events []*sessi
 		totalChars += c
 	}
 
+	// 小窗口只有一片，处理完毕直接按统一规则收尾；窗口过大时下方滚动分片。
 	if len(events) <= s.maxChunkEvents && totalChars <= s.maxChunkChars {
-		res, err := s.inner.SummarizeEvents(ctx, events)
-		if (err != nil || res.Content == nil) && ctx.Err() == nil && s.shouldUseEmergencyFallback(totalChars, err) {
-			if fallback := s.buildEmergencyFallbackSummary(nil, events); fallback != nil {
-				return compaction.SummarizeResult{
-					Content: fallback,
-					Usage:   res.Usage,
-				}, nil
-			}
-		}
-		return res, err
+		res, chunkErr := s.inner.SummarizeEvents(budgetCtx, events)
+		return s.finishChunk(ctx, events, res, chunkErr, budgetCtx.Err() != nil)
 	}
 
 	var (
@@ -177,31 +186,24 @@ func (s *ChunkedSummarizer) SummarizeEvents(ctx context.Context, events []*sessi
 			return compaction.SummarizeResult{Usage: totalUsage}, err
 		}
 
+		if budgetCtx.Err() != nil {
+			return s.finishChunk(ctx, events, compaction.SummarizeResult{Usage: totalUsage}, nil, true)
+		}
 		end := s.nextChunkEnd(events, eventChars, cursor, seed)
 		chunkEvents := events[cursor:end]
 		if seed != nil {
+			// 前一片已确认有效的摘要作为 seed 参与本次摘要，滚动语义保持不变。
 			combined := make([]*session.Event, 0, 1+len(chunkEvents))
 			combined = append(combined, seed)
 			combined = append(combined, chunkEvents...)
 			chunkEvents = combined
 		}
 
-		res, err := s.inner.SummarizeEvents(ctx, chunkEvents)
+		res, err := s.inner.SummarizeEvents(budgetCtx, chunkEvents)
 		totalUsage = mergeUsageMetadata(totalUsage, res.Usage)
-		if err != nil || res.Content == nil {
-			if ctx.Err() == nil && s.shouldUseEmergencyFallback(totalChars, err) {
-				if fallback := s.buildEmergencyFallbackSummary(seed, events[cursor:]); fallback != nil {
-					return compaction.SummarizeResult{
-						Content: fallback,
-						Usage:   totalUsage,
-					}, nil
-				}
-			}
-			if err != nil {
-				return compaction.SummarizeResult{Usage: totalUsage}, err
-			}
-			// 若任意分片主动拒绝摘要（Content == nil），必须整体拒绝而不能丢弃前序分片。
-			return compaction.SummarizeResult{Usage: totalUsage}, nil
+		if err != nil || res.Content == nil || budgetCtx.Err() != nil {
+			res.Usage = totalUsage
+			return s.finishChunk(ctx, events, res, err, budgetCtx.Err() != nil)
 		}
 
 		lastResult = res
@@ -212,10 +214,41 @@ func (s *ChunkedSummarizer) SummarizeEvents(ctx context.Context, events []*sessi
 		}
 	}
 
-	return compaction.SummarizeResult{
-		Content: lastResult.Content,
-		Usage:   totalUsage,
-	}, nil
+	lastResult.Usage = totalUsage
+	return s.finishChunk(ctx, events, lastResult, nil, budgetCtx.Err() != nil)
+}
+
+func (s *ChunkedSummarizer) finishChunk(ctx context.Context, events []*session.Event, res compaction.SummarizeResult, err error, expired bool) (compaction.SummarizeResult, error) {
+	failure := compaction.SummarizeResult{Usage: res.Usage}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return failure, ctxErr
+	}
+	if !expired && err == nil && res.Content != nil {
+		s.budget.setFailure(nil)
+		return res, nil
+	}
+	if expired {
+		err = ErrCompactionBudgetExhausted
+	}
+	chars := 0
+	for _, ev := range events {
+		chars += estimateEventTranscriptChars(ev, s.maxToolContentChars)
+	}
+	if s.enableEmergencyFallback && (expired || s.shouldUseEmergencyFallback(chars, err)) {
+		if fallback := s.buildEmergencyFallbackSummary(nil, events); fallback != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return failure, ctxErr
+			}
+			s.budget.setFailure(nil)
+			return compaction.SummarizeResult{Usage: res.Usage, Content: fallback}, nil
+		}
+	}
+	if err == nil {
+		s.budget.setFailure(ErrCompactionUnavailable)
+	} else {
+		s.budget.setFailure(err)
+	}
+	return failure, err
 }
 
 // nextChunkEnd 从 cursor 开始向右扫描，优先在预算内找到最晚的工具调用配对闭合边界；
@@ -598,6 +631,10 @@ func (s *ChunkedSummarizer) buildEmergencyFallbackSummary(
 				toolSnippets = append(toolSnippets, fmt.Sprintf("result `%s`: %s", fr.Name, respPreview))
 			}
 		}
+	}
+
+	if priorSummary == "" && len(userSnippets)+len(modelSnippets)+len(toolSnippets) == 0 {
+		return nil
 	}
 
 	lang := "English"

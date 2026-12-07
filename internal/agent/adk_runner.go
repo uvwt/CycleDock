@@ -193,7 +193,11 @@ func (r *Runner) RunAttempt(ctx context.Context, claim store.AttemptClaim) (runE
 	}
 	summaryLLM.withTraceContext(cardContext.CardID, cardContext.TurnID, cardContext.AttemptID, "compaction")
 	summaryLLM.shareActiveRouteFrom(llm)
-	summarizer, err := newADKCompactionSummarizer(summaryLLM)
+	summaryLLM.withCompactionProfile(defaultCompactionRouteTimeout)
+	llm.compactionTimeBudget = newCompactionBudget(defaultCompactionTotalBudget)
+	// 压缩预算按 Attempt 只建一次：同一轮里 ADK 可能多次触发 tail-retention 压缩，
+	// 每次触发都共享这一份剩余预算，用户等待时间才有确定上限。
+	summarizer, err := newADKCompactionSummarizer(summaryLLM, llm.compactionTimeBudget)
 	if err != nil {
 		return err
 	}
