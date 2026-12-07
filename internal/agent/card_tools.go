@@ -26,6 +26,8 @@ type updateCardToolInput struct {
 	OngoingState          *string `json:"ongoing_state"`
 	DiscussionState       *string `json:"discussion_state"`
 	RequiredConfirmations *int32  `json:"required_confirmations"`
+	// CheckinCriteria 是 Ongoing 卡的巡检判定条件（自然语言一句话），空串表示清除。
+	CheckinCriteria *string `json:"checkin_criteria"`
 }
 
 func cardToolView(card db.Card) map[string]any {
@@ -54,6 +56,9 @@ func cardToolView(card db.Card) map[string]any {
 	if card.UpdatedAt.Valid {
 		out["updated_at"] = card.UpdatedAt.Time.UTC().Format(time.RFC3339)
 	}
+	if card.CheckinCriteria.Valid && card.CheckinCriteria.String != "" {
+		out["checkin_criteria"] = card.CheckinCriteria.String
+	}
 	return out
 }
 
@@ -73,7 +78,7 @@ func (r attemptToolRuntime) updateCardTool(ctx adkagent.Context, args map[string
 	// 不得静默丢弃受保护字段，否则混合请求可能只执行描述更新。
 	for key, value := range args {
 		switch key {
-		case "card_id", "title", "description", "pinned", "builtin_agent_enabled", "todo_state", "ongoing_state", "discussion_state", "required_confirmations":
+		case "card_id", "title", "description", "pinned", "builtin_agent_enabled", "todo_state", "ongoing_state", "discussion_state", "required_confirmations", "checkin_criteria":
 			if value == nil {
 				return nil, fmt.Errorf("invalid update_card arguments: %s cannot be null", key)
 			}
@@ -105,6 +110,8 @@ func (r attemptToolRuntime) updateCardTool(ctx adkagent.Context, args map[string
 		Pinned:                input.Pinned,
 		BuiltInAgentEnabled:   input.BuiltInAgentEnabled,
 		RequiredConfirmations: input.RequiredConfirmations,
+		CheckinCriteria:       input.CheckinCriteria,
+		TurnSource:            r.context.TurnSource,
 		Now:                   time.Now().UTC(),
 	}
 	if input.TodoState != nil {

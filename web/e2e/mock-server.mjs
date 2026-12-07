@@ -406,6 +406,7 @@ const cards = [
     source_discussion_id: "discussion-1",
     title: "每天检查服务器健康",
     description: "CPU、内存、容器运行状态",
+    checkin_criteria: "能取到信息就算健康，没发现好价不算异常。",
     ongoing_state: "active",
     health: "healthy",
     created_at: now(),

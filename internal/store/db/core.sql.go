@@ -20,7 +20,7 @@ INSERT INTO cards (
     builtin_agent_enabled
 )
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-RETURNING id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled
+RETURNING id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled, checkin_criteria
 `
 
 type CreateCardParams struct {
@@ -80,6 +80,7 @@ func (q *Queries) CreateCard(ctx context.Context, arg CreateCardParams) (Card, e
 		&i.PreferredModelRouteID,
 		&i.NotificationsMuted,
 		&i.BuiltinAgentEnabled,
+		&i.CheckinCriteria,
 	)
 	return i, err
 }
@@ -175,7 +176,7 @@ func (q *Queries) CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams
 }
 
 const getCard = `-- name: GetCard :one
-SELECT id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled
+SELECT id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled, checkin_criteria
 FROM cards
 WHERE workspace_id = $1 AND id = $2
 `
@@ -210,6 +211,7 @@ func (q *Queries) GetCard(ctx context.Context, arg GetCardParams) (Card, error) 
 		&i.PreferredModelRouteID,
 		&i.NotificationsMuted,
 		&i.BuiltinAgentEnabled,
+		&i.CheckinCriteria,
 	)
 	return i, err
 }

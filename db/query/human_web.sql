@@ -534,6 +534,14 @@ WHERE workspace_id = sqlc.arg(workspace_id)
   AND id = sqlc.arg(id)
 RETURNING *;
 
+-- name: UpdateCardCheckinCriteria :one
+UPDATE cards
+SET checkin_criteria = sqlc.narg(checkin_criteria),
+    updated_at = now()
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND id = sqlc.arg(id)
+RETURNING *;
+
 -- name: ListCardSchedules :many
 SELECT *
 FROM card_schedules

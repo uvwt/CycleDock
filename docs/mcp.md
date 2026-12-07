@@ -100,6 +100,8 @@ MCP tool input 不接受 `workspace_id` 或 `source_id`。
 
 `generate_work` 只能以 active Discussion 为来源创建 Todo 或 Ongoing，并写入 `source_discussion_id`。Todo / Ongoing 不能继续生成更多 Card。
 
+`update_card` 的 `checkin_criteria` 只对 Ongoing 生效：它是与描述分开的一句自然语言判定尺度（描述写查什么，这里写怎么算健康或异常），上限 500 字符，空串表示清除。创建/配置巡检、或用户明确要求调整口径时由 AI 拟写并保存；已保存的值会在每轮以低信任数据块注入，定时巡检轮和普通执行轮都不能改写，只有用户轮可以。旧卡未配置时保持原行为。
+
 `add_comment` 只增加 durable Card context，不创建 Turn。
 
 `create_turn` 原子创建 Comment Event + queued Turn：

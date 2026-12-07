@@ -82,6 +82,8 @@ export type Card = {
   pinned_at?: string;
   notifications_muted?: boolean;
   builtin_agent_enabled?: boolean;
+  /** Ongoing 卡已保存的巡检判定条件（自然语言一句话）；未配置为 null/缺省。 */
+  checkin_criteria?: string | null;
   preferred_model_route_id?: string | null;
   /** 若该讨论卡由某个远程通道自动创建并托管，返回关联通道信息；标题与描述只读。 */
   managed_by_remote_channel_id?: string;

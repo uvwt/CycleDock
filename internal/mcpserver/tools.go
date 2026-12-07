@@ -197,8 +197,8 @@ func updateCardHandler(dataStore *store.Store) mcp.ToolHandlerFor[UpdateCardInpu
 		if err != nil {
 			return nil, CardOutput{}, err
 		}
-		if input.Title == nil && input.Description == nil && input.BuiltInAgentEnabled == nil {
-			return nil, CardOutput{}, errors.New("INVALID_REQUEST: at least one of title, description, or builtin_agent_enabled is required")
+		if input.Title == nil && input.Description == nil && input.BuiltInAgentEnabled == nil && input.CheckinCriteria == nil {
+			return nil, CardOutput{}, errors.New("INVALID_REQUEST: at least one of title, description, builtin_agent_enabled or checkin_criteria is required")
 		}
 		var params store.UpdateCardParams
 		if input.Title != nil {
@@ -213,6 +213,7 @@ func updateCardHandler(dataStore *store.Store) mcp.ToolHandlerFor[UpdateCardInpu
 			params.Description = &desc
 		}
 		params.BuiltInAgentEnabled = input.BuiltInAgentEnabled
+		params.CheckinCriteria = input.CheckinCriteria
 
 		card, err := dataStore.UpdateCard(ctx, actor.WorkspaceID, cardID, params)
 		if err != nil {
@@ -554,6 +555,9 @@ func cardView(card db.Card, projectName, health string) CardView {
 	}
 	if card.SourceDiscussionID.Valid {
 		view.SourceDiscussionID = card.SourceDiscussionID.UUID.String()
+	}
+	if card.CheckinCriteria.Valid {
+		view.CheckinCriteria = card.CheckinCriteria.String
 	}
 	return view
 }

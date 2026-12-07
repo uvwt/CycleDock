@@ -83,6 +83,7 @@ type UpdateCardInput struct {
 	Title               *string `json:"title,omitempty"`
 	Description         *string `json:"description,omitempty"`
 	BuiltInAgentEnabled *bool   `json:"builtin_agent_enabled,omitempty" jsonschema:"Whether CycleDock's built-in Cycle Agent may claim Turns on this Card. Set false to leave this Card for external MCP clients."`
+	CheckinCriteria     *string `json:"checkin_criteria,omitempty" jsonschema:"Ongoing cards only: saved natural-language check-in criteria. Empty string clears it."`
 }
 
 type MoveCardInput struct {
@@ -165,8 +166,10 @@ type CardView struct {
 	Health                string `json:"health,omitempty"`
 	RequiredConfirmations int32  `json:"required_confirmations"`
 	BuiltInAgentEnabled   bool   `json:"builtin_agent_enabled"`
-	CurrentAttemptStatus  string `json:"current_attempt_status,omitempty"`
-	PendingTurnCount      int64  `json:"pending_turn_count,omitempty"`
+	// CheckinCriteria 只在 Ongoing 卡配置过时返回，未配置为空。
+	CheckinCriteria      string `json:"checkin_criteria,omitempty"`
+	CurrentAttemptStatus string `json:"current_attempt_status,omitempty"`
+	PendingTurnCount     int64  `json:"pending_turn_count,omitempty"`
 }
 
 type EventView struct {

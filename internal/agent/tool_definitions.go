@@ -156,12 +156,15 @@ func internalToolDefinitions() []modelclient.ToolDefinition {
 			Type: "function",
 			Function: modelclient.ToolDefinitionFunc{
 				Name:        "cycledock_update_card",
-				Description: "Update editable information on a Card in the current Workspace (Todo, Ongoing, or Discussion). Omit card_id to update the current Card, or supply a target Card UUID. Supports updating title, description, pinned, required_confirmations (Todo only), and allowed lifecycle state (Todo: todo/working; Ongoing: active/paused/archived; Discussion: active/archived). Moving a Todo to review requires cycledock_confirm_card, and moving to done requires a human. The project main Discussion only accepts description updates from its own running session, where the description works as a handoff note (confirmed decisions, progress, next step); its title, pinned state, lifecycle and every other field stay protected, cross-card writes are rejected, and a request mixing the description with protected fields is rejected as a whole. The response returns previous_description when a description was replaced so it can be restored.",
+				Description: "Update editable information on a Card in the current Workspace (Todo, Ongoing, or Discussion). Omit card_id to update the current Card, or supply a target Card UUID. Supports updating title, description, checkin_criteria (Ongoing only), pinned, required_confirmations (Todo only), and allowed lifecycle state (Todo: todo/working; Ongoing: active/paused/archived; Discussion: active/archived). Moving a Todo to review requires cycledock_confirm_card, and moving to done requires a human. The project main Discussion only accepts description updates from its own running session, where the description works as a handoff note (confirmed decisions, progress, next step); its title, pinned state, lifecycle and every other field stay protected, cross-card writes are rejected, and a request mixing the description with protected fields is rejected as a whole. The response returns previous_description when a description was replaced so it can be restored.",
 				Parameters: object(map[string]any{
 					"card_id": stringField("Target Card UUID in the current Workspace. Omit to update the current Card."),
 					"title":   stringField("Updated non-empty Card title."),
 					"description": stringField(
 						"Updated Card description (scope, notes, or expected outcome). Pass an empty string to clear.",
+					),
+					"checkin_criteria": stringField(
+						"Ongoing cards only: the saved natural-language check-in criteria (one sentence describing how to judge healthy vs abnormal). Write it when creating/configuring a check-in or when the user explicitly asks to adjust it; scheduled check-in turns cannot change it. Pass an empty string to clear.",
 					),
 					"pinned": map[string]any{
 						"type":        "boolean",

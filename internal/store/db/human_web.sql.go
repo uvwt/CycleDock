@@ -541,7 +541,7 @@ func (q *Queries) ListCardTimelineBefore(ctx context.Context, arg ListCardTimeli
 
 const listProjectActiveCardSummaries = `-- name: ListProjectActiveCardSummaries :many
 SELECT
-    c.id, c.workspace_id, c.project_id, c.kind, c.title, c.description, c.discussion_state, c.todo_state, c.ongoing_state, c.source_discussion_id, c.required_confirmations, c.created_by_source_id, c.created_at, c.updated_at, c.create_idempotency_key, c.create_request_hash, c.pinned_at, c.confirmation_round, c.preferred_model_route_id, c.notifications_muted, c.builtin_agent_enabled,
+    c.id, c.workspace_id, c.project_id, c.kind, c.title, c.description, c.discussion_state, c.todo_state, c.ongoing_state, c.source_discussion_id, c.required_confirmations, c.created_by_source_id, c.created_at, c.updated_at, c.create_idempotency_key, c.create_request_hash, c.pinned_at, c.confirmation_round, c.preferred_model_route_id, c.notifications_muted, c.builtin_agent_enabled, c.checkin_criteria,
     COALESCE((
         SELECT
             CASE
@@ -654,6 +654,7 @@ type ListProjectActiveCardSummariesRow struct {
 	PreferredModelRouteID    uuid.NullUUID     `json:"preferred_model_route_id"`
 	NotificationsMuted       bool              `json:"notifications_muted"`
 	BuiltinAgentEnabled      bool              `json:"builtin_agent_enabled"`
+	CheckinCriteria          sqldb.Text        `json:"checkin_criteria"`
 	Health                   string            `json:"health"`
 	CurrentAttemptStatus     sqldb.Text        `json:"current_attempt_status"`
 	CurrentAttemptStartedAt  sqldb.Timestamptz `json:"current_attempt_started_at"`
@@ -699,6 +700,7 @@ func (q *Queries) ListProjectActiveCardSummaries(ctx context.Context, arg ListPr
 			&i.PreferredModelRouteID,
 			&i.NotificationsMuted,
 			&i.BuiltinAgentEnabled,
+			&i.CheckinCriteria,
 			&i.Health,
 			&i.CurrentAttemptStatus,
 			&i.CurrentAttemptStartedAt,
@@ -872,7 +874,7 @@ func (q *Queries) ListProjectActivity(ctx context.Context, arg ListProjectActivi
 
 const listProjectCardSummaries = `-- name: ListProjectCardSummaries :many
 SELECT
-    c.id, c.workspace_id, c.project_id, c.kind, c.title, c.description, c.discussion_state, c.todo_state, c.ongoing_state, c.source_discussion_id, c.required_confirmations, c.created_by_source_id, c.created_at, c.updated_at, c.create_idempotency_key, c.create_request_hash, c.pinned_at, c.confirmation_round, c.preferred_model_route_id, c.notifications_muted, c.builtin_agent_enabled,
+    c.id, c.workspace_id, c.project_id, c.kind, c.title, c.description, c.discussion_state, c.todo_state, c.ongoing_state, c.source_discussion_id, c.required_confirmations, c.created_by_source_id, c.created_at, c.updated_at, c.create_idempotency_key, c.create_request_hash, c.pinned_at, c.confirmation_round, c.preferred_model_route_id, c.notifications_muted, c.builtin_agent_enabled, c.checkin_criteria,
     COALESCE((
         SELECT
             CASE
@@ -984,6 +986,7 @@ type ListProjectCardSummariesRow struct {
 	PreferredModelRouteID    uuid.NullUUID     `json:"preferred_model_route_id"`
 	NotificationsMuted       bool              `json:"notifications_muted"`
 	BuiltinAgentEnabled      bool              `json:"builtin_agent_enabled"`
+	CheckinCriteria          sqldb.Text        `json:"checkin_criteria"`
 	Health                   string            `json:"health"`
 	CurrentAttemptStatus     sqldb.Text        `json:"current_attempt_status"`
 	CurrentAttemptStartedAt  sqldb.Timestamptz `json:"current_attempt_started_at"`
@@ -1029,6 +1032,7 @@ func (q *Queries) ListProjectCardSummaries(ctx context.Context, arg ListProjectC
 			&i.PreferredModelRouteID,
 			&i.NotificationsMuted,
 			&i.BuiltinAgentEnabled,
+			&i.CheckinCriteria,
 			&i.Health,
 			&i.CurrentAttemptStatus,
 			&i.CurrentAttemptStartedAt,
@@ -1053,7 +1057,7 @@ func (q *Queries) ListProjectCardSummaries(ctx context.Context, arg ListProjectC
 }
 
 const listProjectCards = `-- name: ListProjectCards :many
-SELECT id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled
+SELECT id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled, checkin_criteria
 FROM cards
 WHERE workspace_id = $1
   AND project_id = $2
@@ -1096,6 +1100,7 @@ func (q *Queries) ListProjectCards(ctx context.Context, arg ListProjectCardsPara
 			&i.PreferredModelRouteID,
 			&i.NotificationsMuted,
 			&i.BuiltinAgentEnabled,
+			&i.CheckinCriteria,
 		); err != nil {
 			return nil, err
 		}
@@ -1109,7 +1114,7 @@ func (q *Queries) ListProjectCards(ctx context.Context, arg ListProjectCardsPara
 
 const listProjectDoneCardsPaged = `-- name: ListProjectDoneCardsPaged :many
 SELECT
-    c.id, c.workspace_id, c.project_id, c.kind, c.title, c.description, c.discussion_state, c.todo_state, c.ongoing_state, c.source_discussion_id, c.required_confirmations, c.created_by_source_id, c.created_at, c.updated_at, c.create_idempotency_key, c.create_request_hash, c.pinned_at, c.confirmation_round, c.preferred_model_route_id, c.notifications_muted, c.builtin_agent_enabled,
+    c.id, c.workspace_id, c.project_id, c.kind, c.title, c.description, c.discussion_state, c.todo_state, c.ongoing_state, c.source_discussion_id, c.required_confirmations, c.created_by_source_id, c.created_at, c.updated_at, c.create_idempotency_key, c.create_request_hash, c.pinned_at, c.confirmation_round, c.preferred_model_route_id, c.notifications_muted, c.builtin_agent_enabled, c.checkin_criteria,
     COALESCE((
         SELECT
             CASE
@@ -1226,6 +1231,7 @@ type ListProjectDoneCardsPagedRow struct {
 	PreferredModelRouteID    uuid.NullUUID     `json:"preferred_model_route_id"`
 	NotificationsMuted       bool              `json:"notifications_muted"`
 	BuiltinAgentEnabled      bool              `json:"builtin_agent_enabled"`
+	CheckinCriteria          sqldb.Text        `json:"checkin_criteria"`
 	Health                   string            `json:"health"`
 	CurrentAttemptStatus     sqldb.Text        `json:"current_attempt_status"`
 	CurrentAttemptStartedAt  sqldb.Timestamptz `json:"current_attempt_started_at"`
@@ -1277,6 +1283,7 @@ func (q *Queries) ListProjectDoneCardsPaged(ctx context.Context, arg ListProject
 			&i.PreferredModelRouteID,
 			&i.NotificationsMuted,
 			&i.BuiltinAgentEnabled,
+			&i.CheckinCriteria,
 			&i.Health,
 			&i.CurrentAttemptStatus,
 			&i.CurrentAttemptStartedAt,
@@ -1559,7 +1566,7 @@ SET builtin_agent_enabled = $1,
     updated_at = now()
 WHERE workspace_id = $2
   AND id = $3
-RETURNING id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled
+RETURNING id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled, checkin_criteria
 `
 
 type SetCardBuiltInAgentEnabledParams struct {
@@ -1593,6 +1600,7 @@ func (q *Queries) SetCardBuiltInAgentEnabled(ctx context.Context, arg SetCardBui
 		&i.PreferredModelRouteID,
 		&i.NotificationsMuted,
 		&i.BuiltinAgentEnabled,
+		&i.CheckinCriteria,
 	)
 	return i, err
 }
@@ -1603,7 +1611,7 @@ SET notifications_muted = $1,
     updated_at = now()
 WHERE workspace_id = $2
   AND id = $3
-RETURNING id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled
+RETURNING id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled, checkin_criteria
 `
 
 type SetCardNotificationsMutedParams struct {
@@ -1637,6 +1645,7 @@ func (q *Queries) SetCardNotificationsMuted(ctx context.Context, arg SetCardNoti
 		&i.PreferredModelRouteID,
 		&i.NotificationsMuted,
 		&i.BuiltinAgentEnabled,
+		&i.CheckinCriteria,
 	)
 	return i, err
 }
@@ -1647,7 +1656,7 @@ SET pinned_at = $1,
     updated_at = now()
 WHERE workspace_id = $2
   AND id = $3
-RETURNING id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled
+RETURNING id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled, checkin_criteria
 `
 
 type SetCardPinnedParams struct {
@@ -1681,6 +1690,7 @@ func (q *Queries) SetCardPinned(ctx context.Context, arg SetCardPinnedParams) (C
 		&i.PreferredModelRouteID,
 		&i.NotificationsMuted,
 		&i.BuiltinAgentEnabled,
+		&i.CheckinCriteria,
 	)
 	return i, err
 }
@@ -1691,7 +1701,7 @@ SET preferred_model_route_id = $1,
     updated_at = now()
 WHERE workspace_id = $2
   AND id = $3
-RETURNING id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled
+RETURNING id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled, checkin_criteria
 `
 
 type SetCardPreferredModelRouteParams struct {
@@ -1725,6 +1735,52 @@ func (q *Queries) SetCardPreferredModelRoute(ctx context.Context, arg SetCardPre
 		&i.PreferredModelRouteID,
 		&i.NotificationsMuted,
 		&i.BuiltinAgentEnabled,
+		&i.CheckinCriteria,
+	)
+	return i, err
+}
+
+const updateCardCheckinCriteria = `-- name: UpdateCardCheckinCriteria :one
+UPDATE cards
+SET checkin_criteria = $1,
+    updated_at = now()
+WHERE workspace_id = $2
+  AND id = $3
+RETURNING id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled, checkin_criteria
+`
+
+type UpdateCardCheckinCriteriaParams struct {
+	CheckinCriteria sqldb.Text `json:"checkin_criteria"`
+	WorkspaceID     uuid.UUID  `json:"workspace_id"`
+	ID              uuid.UUID  `json:"id"`
+}
+
+func (q *Queries) UpdateCardCheckinCriteria(ctx context.Context, arg UpdateCardCheckinCriteriaParams) (Card, error) {
+	row := q.db.QueryRow(ctx, updateCardCheckinCriteria, arg.CheckinCriteria, arg.WorkspaceID, arg.ID)
+	var i Card
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.ProjectID,
+		&i.Kind,
+		&i.Title,
+		&i.Description,
+		&i.DiscussionState,
+		&i.TodoState,
+		&i.OngoingState,
+		&i.SourceDiscussionID,
+		&i.RequiredConfirmations,
+		&i.CreatedBySourceID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.CreateIdempotencyKey,
+		&i.CreateRequestHash,
+		&i.PinnedAt,
+		&i.ConfirmationRound,
+		&i.PreferredModelRouteID,
+		&i.NotificationsMuted,
+		&i.BuiltinAgentEnabled,
+		&i.CheckinCriteria,
 	)
 	return i, err
 }
@@ -1787,7 +1843,7 @@ SET title = $1,
     updated_at = now()
 WHERE workspace_id = $3
   AND id = $4
-RETURNING id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled
+RETURNING id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled, checkin_criteria
 `
 
 type UpdateCardTextParams struct {
@@ -1827,6 +1883,7 @@ func (q *Queries) UpdateCardText(ctx context.Context, arg UpdateCardTextParams) 
 		&i.PreferredModelRouteID,
 		&i.NotificationsMuted,
 		&i.BuiltinAgentEnabled,
+		&i.CheckinCriteria,
 	)
 	return i, err
 }
