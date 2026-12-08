@@ -46,7 +46,7 @@ Project 即 Board，不存在独立 Board API。
 
 - `GET /api/v1/cards/{cardID}`：返回 Card、`current_attempt`、Timeline、`pending_turns`、`attempt_history`、Schedule、Health / Last Check-in。Human Turn 保存稳定 `source_event_id` 指向创建它的 Comment Event；Attempt 返回 `turn_id`、`source_event_id`、`attempt_number`、`reason`、`retry_of_attempt_id`。前端必须按这些稳定 ID 组织 Comment → Turn → Attempt，不得按文字、时间或数组位置猜测。
 - `GET /api/v1/cards/{cardID}/stream`：Human Session 认证的 SSE，按 Card/Workspace 权限隔离。推送 `attempt.started / attempt.stage / attempt.text.delta / attempt.text.reset / attempt.text.snapshot / attempt.finished / attempt.failed / event.created`，payload 使用 `attempt_id`；模型增量是短暂状态，永久历史仍以 Timeline REST 为准。SSE 断线后重新拉取 Card，服务端单实例 Hub 支持在途流快照；提交新的任务不会从 SSE 发起。
-- `PATCH /api/v1/cards/{cardID}`
+- `PATCH /api/v1/cards/{cardID}`：可提交 `title`、`description`、`builtin_agent_enabled`，以及仅对 Ongoing 生效的 `checkin_criteria`。`checkin_criteria` 是巡检判定条件的自然语言字段，传字符串保存（空白等价于清除）、传 `null` 或空串清除；超长（>500 字符）返回 409，非 Ongoing 返回 409。Card 响应中未配置时为 `null`，已配置返回保存的文本。
 - `POST /api/v1/cards/{cardID}/move`：仅 Todo 状态移动。
 - `POST /api/v1/cards/{cardID}/discussion-state`：当前只允许 Human 将 Discussion 归档。项目主聊天不能归档。
 - `DELETE /api/v1/cards/{cardID}`：仅允许 Human 删除非主聊天的 Card（Discussion / Todo / Ongoing），并同步清理对应的 ADK Session；删除 Discussion 时，已派生的 Todo / Ongoing 保留且来源引用置空。项目主聊天不能删除（返回 409）。

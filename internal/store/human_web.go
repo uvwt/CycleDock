@@ -214,6 +214,8 @@ type UpdateCardParams struct {
 	Title               *string
 	Description         *string
 	BuiltInAgentEnabled *bool
+	// CheckinCriteria 为 nil 表示不改动；指向空白表示清除配置，仅 Ongoing 卡片可写。
+	CheckinCriteria *string
 }
 
 func (s *Store) UpdateCardText(
@@ -234,7 +236,7 @@ func (s *Store) UpdateCard(
 	workspaceID, cardID uuid.UUID,
 	p UpdateCardParams,
 ) (db.Card, error) {
-	if p.Title == nil && p.Description == nil && p.BuiltInAgentEnabled == nil {
+	if p.Title == nil && p.Description == nil && p.BuiltInAgentEnabled == nil && p.CheckinCriteria == nil {
 		return db.Card{}, fmt.Errorf("%w: at least one field is required", domain.ErrConflict)
 	}
 	tx, err := s.pool.Begin(ctx)
@@ -304,6 +306,32 @@ func (s *Store) UpdateCard(
 			BuiltinAgentEnabled: newBuiltIn,
 			WorkspaceID:         workspaceID,
 			ID:                  cardID,
+		})
+		if err != nil {
+			return db.Card{}, err
+		}
+	}
+
+	// 巡检判定条件由人工或 AI 按已经明确的口径维护，空白表示清除；只有 Ongoing 卡片需要它。
+	if p.CheckinCriteria != nil {
+		if current.Kind != string(domain.CardKindOngoing) {
+			return db.Card{}, fmt.Errorf("%w: check-in criteria require ongoing card", domain.ErrInvalidTransition)
+		}
+		criteria, err := domain.NormalizeCheckinCriteria(*p.CheckinCriteria)
+		if errors.Is(err, domain.ErrCheckinCriteriaTooLong) {
+			return db.Card{}, fmt.Errorf("%w: %s", domain.ErrConflict, err)
+		}
+		if err != nil {
+			return db.Card{}, err
+		}
+		var value sqldb.Text
+		if criteria != "" {
+			value = sqldb.Text{String: criteria, Valid: true}
+		}
+		card, err = q.UpdateCardCheckinCriteria(ctx, db.UpdateCardCheckinCriteriaParams{
+			CheckinCriteria: value,
+			WorkspaceID:     workspaceID,
+			ID:              cardID,
 		})
 		if err != nil {
 			return db.Card{}, err

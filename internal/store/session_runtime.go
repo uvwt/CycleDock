@@ -38,17 +38,20 @@ type SupersededToolApproval struct {
 }
 
 type AgentCardContext struct {
-	DeviceNodeID            string
-	DeviceName              string
-	WorkspaceID             uuid.UUID
-	WorkspaceName           string
-	ProjectID               uuid.UUID
-	ProjectName             string
-	ProjectDescription      string
-	CardID                  uuid.UUID
-	CardKind                domain.CardKind
-	CardTitle               string
-	CardDescription         string
+	DeviceNodeID       string
+	DeviceName         string
+	WorkspaceID        uuid.UUID
+	WorkspaceName      string
+	ProjectID          uuid.UUID
+	ProjectName        string
+	ProjectDescription string
+	CardID             uuid.UUID
+	CardKind           domain.CardKind
+	CardTitle          string
+	CardDescription    string
+	// CardCheckinCriteria 是该卡已保存的巡检判定条件（自然语言，未配置为空串）。
+	// 每轮读取最新值注入 Agent 上下文，本轮执行不得自行改写。
+	CardCheckinCriteria     string
 	CardAttachments         []CommentAttachmentRef
 	IsMainDiscussion        bool
 	CardBuiltInAgentEnabled bool
@@ -105,6 +108,7 @@ func (s *Store) LoadAgentCardContext(
 			c.id, c.kind, c.title, c.description, COALESCE(p.main_discussion_id = c.id, false), c.builtin_agent_enabled,
 			c.discussion_state, c.todo_state, c.ongoing_state,
 			c.required_confirmations,
+			COALESCE(c.checkin_criteria, ''),
 			t.id, t.sequence,
 			(
 				SELECT count(*) + 1
@@ -155,6 +159,7 @@ func (s *Store) LoadAgentCardContext(
 		&out.ProjectID, &out.ProjectName, &out.ProjectDescription,
 		&out.CardID, &out.CardKind, &out.CardTitle, &out.CardDescription, &out.IsMainDiscussion, &out.CardBuiltInAgentEnabled,
 		&discussionState, &todoState, &ongoingState, &out.RequiredConfirmations,
+		&out.CardCheckinCriteria,
 		&out.TurnID, &out.TurnSequence, &out.CardTurnNumber, &turnSource, &out.TurnContent, &dispatchMode, &createdAt, &out.DeviceNodeID, &out.DeviceName, &turnIdempotencyKey, &out.PreferredModelRouteID,
 		&sourceEventMessage,
 		&out.AttemptID, &out.AttemptNumber, &attemptReason, &out.RunnerSourceID,

@@ -32,6 +32,9 @@ import { MessageAttachmentGrid } from "../timeline/AttachmentGallery";
 const ScheduleEditor = lazy(() =>
   import("./TaskDetailsPanel").then((m) => ({ default: m.ScheduleEditor })),
 );
+const CheckinCriteriaEditor = lazy(() =>
+  import("./CheckinCriteriaEditor").then((m) => ({ default: m.CheckinCriteriaEditor })),
+);
 
 function CardDescriptionCollapsible({ description }: { description: string }) {
   const { t } = useTranslation();
@@ -329,6 +332,13 @@ export function CardHeaderInfoCard({
       {/* 详细描述 */}
       {card.description?.trim() ? (
         <CardDescriptionCollapsible description={card.description.trim()} />
+      ) : null}
+
+      {/* Ongoing 巡检判定条件：描述写查什么，这里写如何判定健康与异常 */}
+      {card.kind === "ongoing" ? (
+        <Suspense fallback={null}>
+          <CheckinCriteriaEditor card={detail?.card ?? card} />
+        </Suspense>
       ) : null}
 
       {/* 卡片自身附带的附件（如新建待办时附带的图片或纯文本/日志/代码文件） */}

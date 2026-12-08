@@ -103,6 +103,7 @@ type Card struct {
 	PreferredModelRouteID uuid.NullUUID     `json:"preferred_model_route_id"`
 	NotificationsMuted    bool              `json:"notifications_muted"`
 	BuiltinAgentEnabled   bool              `json:"builtin_agent_enabled"`
+	CheckinCriteria       sqldb.Text        `json:"checkin_criteria"`
 }
 
 type CardAttachment struct {

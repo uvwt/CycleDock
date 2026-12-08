@@ -185,8 +185,10 @@ type cardResponse struct {
 	PinnedAt                 *time.Time `json:"pinned_at,omitempty"`
 	NotificationsMuted       bool       `json:"notifications_muted"`
 	BuiltinAgentEnabled      bool       `json:"builtin_agent_enabled"`
-	CreatedAt                time.Time  `json:"created_at"`
-	UpdatedAt                time.Time  `json:"updated_at"`
+	// CheckinCriteria 是 Ongoing 卡的巡检判定条件（自然语言），未配置时返回 null。
+	CheckinCriteria *string   `json:"checkin_criteria"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 
 	// 只在列表摘要中返回：被安全守卫挂起、等待人工确认的工具调用数量。
 	PendingToolApprovalCount *int64 `json:"pending_tool_approval_count,omitempty"`
@@ -1178,11 +1180,13 @@ func (api *API) updateCard(w http.ResponseWriter, r *http.Request) {
 		Title               *string `json:"title,omitempty"`
 		Description         *string `json:"description,omitempty"`
 		BuiltInAgentEnabled *bool   `json:"builtin_agent_enabled,omitempty"`
+		// checkin_criteria 使用 RawMessage 区分「未提交」与显式 null（清除配置）。
+		CheckinCriteria json.RawMessage `json:"checkin_criteria,omitempty"`
 	}
 	if !decodeJSON(w, r, &request) {
 		return
 	}
-	if request.Title == nil && request.Description == nil && request.BuiltInAgentEnabled == nil {
+	if request.Title == nil && request.Description == nil && request.BuiltInAgentEnabled == nil && request.CheckinCriteria == nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "at least one field must be provided")
 		return
 	}
@@ -1200,6 +1204,19 @@ func (api *API) updateCard(w http.ResponseWriter, r *http.Request) {
 		params.Description = &desc
 	}
 	params.BuiltInAgentEnabled = request.BuiltInAgentEnabled
+	if request.CheckinCriteria != nil {
+		// 显式 null 与空串都表示清除已保存的判定条件。
+		criteria := ""
+		if string(request.CheckinCriteria) != "null" {
+			var value string
+			if err := json.Unmarshal(request.CheckinCriteria, &value); err != nil {
+				writeError(w, http.StatusBadRequest, "invalid_checkin_criteria", "check-in criteria must be a string or null")
+				return
+			}
+			criteria = value
+		}
+		params.CheckinCriteria = &criteria
+	}
 
 	identity := identityFromRequest(r)
 	card, err := api.store.UpdateCard(r.Context(), identity.WorkspaceID, cardID, params)
@@ -2044,6 +2061,10 @@ func cardToResponse(card db.Card) cardResponse {
 		NotificationsMuted:  card.NotificationsMuted,
 		BuiltinAgentEnabled: card.BuiltinAgentEnabled,
 		CreatedAt:           card.CreatedAt.Time, UpdatedAt: card.UpdatedAt.Time,
+	}
+	if card.CheckinCriteria.Valid && card.CheckinCriteria.String != "" {
+		criteria := card.CheckinCriteria.String
+		response.CheckinCriteria = &criteria
 	}
 	if card.DiscussionState.Valid {
 		response.DiscussionState = card.DiscussionState.String

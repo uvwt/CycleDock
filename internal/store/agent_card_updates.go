@@ -32,7 +32,12 @@ type UpdateCardFromAttemptParams struct {
 	OngoingState          *domain.OngoingState
 	DiscussionState       *domain.DiscussionState
 	RequiredConfirmations *int32
-	Now                   time.Time
+	// CheckinCriteria 为 nil 表示不改动；空串表示清除（仅 Ongoing 卡可用）。
+	// 是否允许本轮改写由 TurnSource 与当前已存条件共同决定，见 domain.CheckinCriteriaWriteDecision。
+	CheckinCriteria *string
+	// TurnSource 是当前 Attempt 所属 Turn 的来源，用于约束判定条件的写入时机。
+	TurnSource domain.TurnSource
+	Now        time.Time
 }
 
 // UpdateCardFromAttemptResult 返回更新后的卡片快照及是否发生了持久化变更。
@@ -58,7 +63,8 @@ func (s *Store) UpdateCardFromAgentAttempt(
 		p.TodoState == nil &&
 		p.OngoingState == nil &&
 		p.DiscussionState == nil &&
-		p.RequiredConfirmations == nil {
+		p.RequiredConfirmations == nil &&
+		p.CheckinCriteria == nil {
 		return UpdateCardFromAttemptResult{}, fmt.Errorf("%w: at least one card field must be provided", domain.ErrConflict)
 	}
 
@@ -91,6 +97,18 @@ func (s *Store) UpdateCardFromAgentAttempt(
 
 	if p.RequiredConfirmations != nil && *p.RequiredConfirmations < 1 {
 		return UpdateCardFromAttemptResult{}, fmt.Errorf("%w: required_confirmations must be >= 1", domain.ErrConflict)
+	}
+
+	var normalizedCriteria string
+	if p.CheckinCriteria != nil {
+		value, err := domain.NormalizeCheckinCriteria(*p.CheckinCriteria)
+		if errors.Is(err, domain.ErrCheckinCriteriaTooLong) {
+			return UpdateCardFromAttemptResult{}, fmt.Errorf("%w: %s", domain.ErrConflict, err)
+		}
+		if err != nil {
+			return UpdateCardFromAttemptResult{}, err
+		}
+		normalizedCriteria = value
 	}
 
 	now := p.Now.UTC()
@@ -179,6 +197,17 @@ func (s *Store) UpdateCardFromAgentAttempt(
 		}
 	default:
 		return UpdateCardFromAttemptResult{}, fmt.Errorf("%w: unknown card kind %q", domain.ErrInvalidTransition, current.Kind)
+	}
+
+	// 巡检判定条件在定时巡检里只读：轮次来源与已存值共同决定本轮能否写入，
+	// 避免 Agent 在巡检执行中顺手改判定标准或覆盖人工修改。
+	criteriaChanged := false
+	if p.CheckinCriteria != nil {
+		currentCriteria := strings.TrimSpace(current.CheckinCriteria.String)
+		if err := domain.CheckinCriteriaWriteDecision(kind, p.TurnSource, currentCriteria, normalizedCriteria); err != nil {
+			return UpdateCardFromAttemptResult{}, err
+		}
+		criteriaChanged = normalizedCriteria != currentCriteria
 	}
 
 	newTitle := current.Title
@@ -369,6 +398,22 @@ func (s *Store) UpdateCardFromAgentAttempt(
 		}
 	}
 
+	// 判定条件单独落库：空串表示清除，落成 NULL 以保持「未配置」语义。
+	if criteriaChanged {
+		var criteriaValue any
+		if normalizedCriteria != "" {
+			criteriaValue = normalizedCriteria
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE cards
+			SET checkin_criteria = $3,
+			    updated_at = now()
+			WHERE workspace_id = $1 AND id = $2
+		`, p.WorkspaceID, p.TargetCardID, criteriaValue); err != nil {
+			return UpdateCardFromAttemptResult{}, mapConstraintError(err)
+		}
+	}
+
 	if statusChanged {
 		// events_attempt_fk 要求 (workspace_id, card_id, attempt_id) 落在同一张卡片上；
 		// 修改当前卡片时记录 attempt_id，跨卡修改时将 attempt_id 置空并通过 source_card_id 记录发起方卡片。
@@ -408,13 +453,16 @@ func (s *Store) UpdateCardFromAgentAttempt(
 	if metadataChanged || statusChanged {
 		s.notifyWorkspaceChanged(p.WorkspaceID)
 	}
+	if criteriaChanged {
+		s.notifyWorkspaceChanged(p.WorkspaceID)
+	}
 	if (p.OngoingState != nil && *p.OngoingState == domain.OngoingStateActive) || shouldWakeBuiltIn {
 		s.notifyWorkReady()
 	}
 
 	return UpdateCardFromAttemptResult{
 		Card:                updated,
-		Changed:             metadataChanged || statusChanged,
+		Changed:             metadataChanged || statusChanged || criteriaChanged,
 		StatusChanged:       statusChanged,
 		PreviousDescription: previousDescription,
 	}, nil
