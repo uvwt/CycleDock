@@ -240,10 +240,9 @@ export const api = {
     const qs = params.toString();
     return request<CardDetail>(`/cards/${id}${qs ? `?${qs}` : ""}`);
   },
-  cardDeviceUsage: (id: string, cursor?: string, scheduleID?: string) => {
+  cardDeviceUsage: (id: string, cursor?: string) => {
     const params = new URLSearchParams();
     if (cursor) params.set("cursor", cursor);
-    if (scheduleID) params.set("schedule_id", scheduleID);
     return request<CardDeviceUsagePage>(`/cards/${id}/device-usage?${params}`);
   },
   cardTimelineBefore: (id: string, beforeSequence: number, limit = 50) =>

@@ -1,0 +1,169 @@
+// 设备执行记录的合并逻辑：同一轮次（turn）里同一台设备的多条命令回执，对使用者来说是
+// 一次「它做了这件事」，所以合并成一条，只保留最早开始、整体结果和是否有重试。
+export type DeviceUsageRow = {
+  device_name?: string;
+  device_node_id: string;
+  observed_at: string;
+  status: "succeeded" | "failed";
+  duration_ms?: number;
+  attempt_status?: string;
+  attempt_number?: number;
+  error_summary?: string;
+  turn_id: string;
+};
+
+export type DeviceUsageStatus = "succeeded" | "failed" | "running";
+
+export type DeviceUsageRecord = {
+  key: string;
+  deviceName: string;
+  deviceNodeID: string;
+  /** 没有完整的时间证据时，不把回执时间当作开始时间。 */
+  startTime: number | null;
+  /** 最后一次命令的结束时间。 */
+  endTime: number;
+  /** 只有拿到过真实耗时时才给出，否则为 null（界面不显示耗时）。 */
+  durationMS: number | null;
+  status: DeviceUsageStatus;
+  /** 这条记录里包含的设备命令次数。 */
+  runs: number;
+  /** 在成功前确实发生的执行重试次数。 */
+  retries: number;
+  /** 一句话失败原因，取已存错误摘要的首行并截断。 */
+  reason: string | null;
+};
+
+const RUNNING_ATTEMPT_STATUSES = new Set(["queued", "running"]);
+const REASON_LIMIT = 120;
+
+function observedTime(row: DeviceUsageRow): number {
+  const value = Date.parse(row.observed_at);
+  return Number.isFinite(value) ? value : 0;
+}
+
+function knownDuration(row: DeviceUsageRow): number {
+  const value = row.duration_ms;
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function oneLineReason(summary?: string): string | null {
+  const firstLine = (summary ?? "").split(/[\r\n]/)[0]?.trim() ?? "";
+  const collapsed = firstLine.replace(/\s+/g, " ").trim();
+  if (!collapsed || /(?:\b(?:error|exception|panic|stack trace|traceback|rpc|mcp|http\s*\d{3}|exit status|exec_command|node_tool_call)\b|\b(?:E[A-Z_]{3,}|[45]\d\d)\b|\b[a-z]+_[a-z_]+\b|:\/\/|[a-z]:\\|(?:^|\s)\/\S)/i.test(collapsed)) {
+    return null;
+  }
+  return collapsed.length > REASON_LIMIT
+    ? `${collapsed.slice(0, REASON_LIMIT).trim()}…`
+    : collapsed;
+}
+
+export function buildDeviceUsageRecords(rows: DeviceUsageRow[]): DeviceUsageRecord[] {
+  const groups = new Map<string, DeviceUsageRow[]>();
+  for (const row of rows) {
+    const key = `${row.turn_id}\u0000${row.device_node_id}`;
+    const bucket = groups.get(key);
+    if (bucket) {
+      bucket.push(row);
+    } else {
+      groups.set(key, [row]);
+    }
+  }
+
+  const records: DeviceUsageRecord[] = [];
+  for (const [key, bucket] of groups) {
+    const ordered = [...bucket].sort((left, right) => observedTime(left) - observedTime(right));
+    let startTime = Number.POSITIVE_INFINITY;
+    let endTime = 0;
+    let hasCompleteTiming = true;
+    for (const row of ordered) {
+      const observed = observedTime(row);
+      const duration = knownDuration(row);
+      if (observed <= 0 || duration <= 0 || duration >= observed) {
+        hasCompleteTiming = false;
+      } else {
+        startTime = Math.min(startTime, observed - duration);
+      }
+      endTime = Math.max(endTime, observed);
+    }
+    if (endTime <= 0) {
+      continue;
+    }
+
+    const latest = ordered[ordered.length - 1];
+    const attempts = new Map<number, DeviceUsageRow>();
+    for (const row of ordered) {
+      if (row.attempt_number && row.attempt_number > 0) {
+        attempts.set(row.attempt_number, row);
+      }
+    }
+    const byAttempt = [...attempts.entries()].sort(([left], [right]) => left - right);
+    const finalRow = byAttempt.at(-1)?.[1] ?? latest;
+    const running = RUNNING_ATTEMPT_STATUSES.has(finalRow.attempt_status ?? "");
+    const status: DeviceUsageStatus = running
+      ? "running"
+      : finalRow.status === "failed"
+        ? "failed"
+        : "succeeded";
+    const priorFailures = byAttempt.slice(0, -1).filter(([, row]) =>
+      row.attempt_status === "failed" || row.status === "failed",
+    ).length;
+
+    records.push({
+      key,
+      deviceName: ordered[0].device_name?.trim() || ordered[0].device_node_id,
+      deviceNodeID: ordered[0].device_node_id,
+      startTime: hasCompleteTiming ? startTime : null,
+      endTime,
+      durationMS: hasCompleteTiming && !running ? endTime - startTime : null,
+      status,
+      runs: ordered.length,
+      retries: status === "succeeded" ? priorFailures : 0,
+      reason: status === "failed" ? oneLineReason(finalRow.error_summary) : null,
+    });
+  }
+
+  return records.sort((left, right) => right.endTime - left.endTime);
+}
+
+export type DeviceUsageSummary = {
+  status: DeviceUsageStatus;
+  /** 最近连续同结果的记录条数，最多 3。 */
+  count: number;
+  /** 最新一条记录的开始时间。 */
+  at: number | null;
+} | null;
+
+export function summarizeDeviceUsage(
+  records: DeviceUsageRecord[],
+): DeviceUsageSummary {
+  const latest = records[0];
+  if (!latest) {
+    return null;
+  }
+  let count = 0;
+  for (const record of records) {
+    if (record.status !== latest.status || count === 3) {
+      break;
+    }
+    count += 1;
+  }
+  return { status: latest.status, count, at: latest.startTime };
+}
+
+export function deviceUsageDevices(records: DeviceUsageRecord[]): {
+  deviceNodeID: string;
+  deviceName: string;
+}[] {
+  const seen = new Map<string, { deviceNodeID: string; deviceName: string }>();
+  for (const record of records) {
+    if (!seen.has(record.deviceNodeID)) {
+      seen.set(record.deviceNodeID, {
+        deviceNodeID: record.deviceNodeID,
+        deviceName: record.deviceName,
+      });
+    }
+  }
+  return [...seen.values()].sort((left, right) =>
+    left.deviceName.localeCompare(right.deviceName),
+  );
+}

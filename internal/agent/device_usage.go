@@ -22,7 +22,7 @@ func (r *Runner) deviceUsageRecorder(card store.AgentCardContext, names map[stri
 		defer cancel()
 		key := sha256.Sum256([]byte(receipt.NodeID + "\x00" + receipt.SessionID))
 		if err := r.store.RecordCardDeviceUsage(ctx, card.WorkspaceID, card.CardID, card.AttemptID,
-			hex.EncodeToString(key[:]), receipt.NodeID, names[receipt.NodeID], status, observedAt); err != nil {
+			hex.EncodeToString(key[:]), receipt.NodeID, names[receipt.NodeID], status, receipt.DurationMS, observedAt); err != nil {
 			r.logger.Warn("Could not store device execution receipt", "attempt_id", card.AttemptID)
 		}
 	}

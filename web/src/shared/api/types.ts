@@ -254,6 +254,9 @@ export type CardDeviceUsagePage = {
     device_node_id: string;
     observed_at: string;
     status: "succeeded" | "failed";
+    duration_ms: number;
+    attempt_status: string;
+    error_summary?: string;
     turn_id: string;
     turn_number: number;
     attempt_number: number;

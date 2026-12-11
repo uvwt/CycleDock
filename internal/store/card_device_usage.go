@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,6 +18,9 @@ type CardDeviceUsage struct {
 	DeviceNodeID  string            `json:"device_node_id"`
 	ObservedAt    time.Time         `json:"observed_at"`
 	Status        string            `json:"status"`
+	DurationMS    int64             `json:"duration_ms"`
+	AttemptStatus string            `json:"attempt_status"`
+	ErrorSummary  string            `json:"error_summary,omitempty"`
 	TurnID        uuid.UUID         `json:"turn_id"`
 	TurnNumber    int64             `json:"turn_number"`
 	AttemptNumber int               `json:"attempt_number"`
@@ -32,18 +36,34 @@ type CardDeviceUsagePage struct {
 
 var ErrInvalidDeviceUsageCursor = errors.New("invalid device usage cursor")
 
+const deviceUsageReasonLimit = 120
+
+// deviceUsageErrorLine 只取已存错误摘要的第一行并截断，避免把堆栈或多行日志带到界面。
+func deviceUsageErrorLine(summary string) string {
+	line := strings.TrimSpace(summary)
+	if index := strings.IndexAny(line, "\r\n"); index >= 0 {
+		line = strings.TrimSpace(line[:index])
+	}
+	line = strings.TrimSpace(strings.Join(strings.Fields(line), " "))
+	runes := []rune(line)
+	if len(runes) > deviceUsageReasonLimit {
+		line = strings.TrimSpace(string(runes[:deviceUsageReasonLimit])) + "…"
+	}
+	return line
+}
+
 type deviceUsageCursor struct {
 	At      int64
 	Attempt uuid.UUID
 	Call    string
 }
 
-func (s *Store) RecordCardDeviceUsage(ctx context.Context, workspaceID, cardID, attemptID uuid.UUID, callID, nodeID, name, status string, observedAt time.Time) error {
+func (s *Store) RecordCardDeviceUsage(ctx context.Context, workspaceID, cardID, attemptID uuid.UUID, callID, nodeID, name, status string, durationMS int64, observedAt time.Time) error {
 	_, err := s.pool.Exec(ctx, `INSERT INTO card_device_usage
-		(workspace_id, card_id, attempt_id, call_id, device_node_id, device_name, status, observed_at_us)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		(workspace_id, card_id, attempt_id, call_id, device_node_id, device_name, status, duration_ms, observed_at_us)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT (workspace_id, card_id, attempt_id, call_id) DO NOTHING`,
-		workspaceID, cardID, attemptID, callID, nodeID, name, status, observedAt.UnixMicro())
+		workspaceID, cardID, attemptID, callID, nodeID, name, status, durationMS, observedAt.UnixMicro())
 	return err
 }
 
@@ -63,7 +83,8 @@ func (s *Store) ListCardDeviceUsage(ctx context.Context, workspaceID, cardID uui
 	}
 	const pageSize = 20
 	// 排程归属只取 Turn 的原始记录，不从当前启用的排程反推。
-	rows, err := s.pool.Query(ctx, `SELECT u.device_name, u.device_node_id, u.status,
+	rows, err := s.pool.Query(ctx, `SELECT u.device_name, u.device_node_id, u.status, u.duration_ms,
+		a.status, a.error_summary,
 		u.observed_at_us, u.attempt_id, u.call_id, t.id, a.attempt_number, t.source,
 		t.schedule_id, t.scheduled_for,
 		(SELECT count(*) + 1 FROM card_turns earlier WHERE earlier.workspace_id=t.workspace_id
@@ -94,11 +115,13 @@ func (s *Store) ListCardDeviceUsage(ctx context.Context, workspaceID, cardID uui
 		var item CardDeviceUsage
 		var schedule uuid.NullUUID
 		var scheduledFor sqldb.Timestamptz
-		if err := rows.Scan(&item.DeviceName, &item.DeviceNodeID, &item.Status,
+		if err := rows.Scan(&item.DeviceName, &item.DeviceNodeID, &item.Status, &item.DurationMS,
+			&item.AttemptStatus, &item.ErrorSummary,
 			&last.At, &last.Attempt, &last.Call, &item.TurnID, &item.AttemptNumber, &item.Source,
 			&schedule, &scheduledFor, &item.TurnNumber); err != nil {
 			return CardDeviceUsagePage{}, err
 		}
+		item.ErrorSummary = deviceUsageErrorLine(item.ErrorSummary)
 		item.ObservedAt = time.UnixMicro(last.At).UTC()
 		if item.Source == domain.TurnSourceSchedule {
 			if schedule.Valid {

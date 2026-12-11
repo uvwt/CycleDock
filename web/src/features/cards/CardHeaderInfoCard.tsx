@@ -648,7 +648,7 @@ export function CardHeaderInfoCard({
       />
 
       {/* 卡片等待与定时自唤醒 */}
-      <CardDeviceUsageSection key={card.id} cardID={card.id} schedules={detail?.schedules} />
+      <CardDeviceUsageSection key={card.id} cardID={card.id} />
       <CardWatchersSection
         cardID={card.id}
         onChanged={() => {

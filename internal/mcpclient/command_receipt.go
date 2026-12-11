@@ -10,9 +10,10 @@ const FirstPartyNexusDockServerName = "__nexusdock_first_party"
 
 // CommandReceipt 只保留已结束命令的执行证据，不携带命令内容。
 type CommandReceipt struct {
-	NodeID    string
-	SessionID string
-	Succeeded bool
+	NodeID     string
+	SessionID  string
+	Succeeded  bool
+	DurationMS int64
 }
 
 func completedCommandReceipt(name string, args map[string]any, result *mcp.CallToolResult) *CommandReceipt {
@@ -33,5 +34,10 @@ func completedCommandReceipt(name string, args map[string]any, result *mcp.CallT
 	if !hasStatus || !hasExitCode || !strings.HasPrefix(sessionID, "session-") || len(sessionID) > 128 || strings.TrimSpace(nodeID) == "" || len(nodeID) > 128 {
 		return nil
 	}
-	return &CommandReceipt{NodeID: strings.TrimSpace(nodeID), SessionID: sessionID, Succeeded: succeeded}
+	// 耗时来自节点自身报告的执行时长，只保留正数，缺失时按未知处理。
+	durationMS := int64(0)
+	if elapsed, ok := fields["elapsed_ms"].(float64); ok && elapsed > 0 && elapsed < 1<<40 {
+		durationMS = int64(elapsed)
+	}
+	return &CommandReceipt{NodeID: strings.TrimSpace(nodeID), SessionID: sessionID, Succeeded: succeeded, DurationMS: durationMS}
 }
