@@ -221,6 +221,27 @@ export function resolveUnreadDividerPlacement<TRow extends TimelineRowLike>(
 }
 
 /**
+ * 未读浮标（会话右侧「查看未读 N 条消息」）是否展示。
+ *
+ * 规则：
+ * 1. 没有未读落位（未读条数为 0，或水位线无效）时不展示；
+ * 2. 本次会话已经把这个水位线交给用户看过（点了浮标跳转，或自己滚到未读起点）后不再展示；
+ * 3. 用「已看过的水位线」比较而不是布尔标记：停留期间又来了一批新消息、水位线推进时浮标会自动重新出现。
+ */
+export function shouldShowUnreadPill(params: {
+  unreadCount: number;
+  anchorSequence: number | null | undefined;
+  seenAnchorSequence: number | null;
+}): boolean {
+  const { unreadCount, anchorSequence, seenAnchorSequence } = params;
+  if (!Number.isFinite(unreadCount) || unreadCount <= 0) return false;
+  if (typeof anchorSequence !== "number" || !Number.isFinite(anchorSequence)) {
+    return false;
+  }
+  return seenAnchorSequence !== anchorSequence;
+}
+
+/**
  * 判断处于停留态（已完成首次进入初始化）的卡片是否需要再次触发自动已读。
  *
  * 关键不变量：

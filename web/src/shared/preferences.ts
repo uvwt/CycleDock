@@ -952,6 +952,7 @@ const en = {
   以下为未读消息: "Unread messages",
   "1 条未读消息": "1 unread message",
   "{{count}} 条未读消息": "{{count}} unread messages",
+  "查看未读 {{count}} 条消息": "View {{count}} unread messages",
   未读状态更新失败: "Failed to update unread state",
   置顶: "Pin",
   取消置顶: "Unpin",
