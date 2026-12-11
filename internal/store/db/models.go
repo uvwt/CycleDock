@@ -123,6 +123,7 @@ type CardDeviceUsage struct {
 	DeviceName   string    `json:"device_name"`
 	ObservedAtUs int64     `json:"observed_at_us"`
 	Status       string    `json:"status"`
+	DurationMs   int64     `json:"duration_ms"`
 }
 
 type CardReadCursor struct {

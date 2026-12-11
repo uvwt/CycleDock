@@ -28,6 +28,100 @@ let nexusConnected = true;
 const now = () => new Date().toISOString();
 const hoursAgo = (hours) =>
   new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
+const minutesAgo = (minutes) =>
+  new Date(Date.now() - minutes * 60 * 1000).toISOString();
+// 设备执行记录样例：三种展示状态（全部成功 / 含失败 / 重试合并）各有对应卡片。
+const deviceUsageRow = (minutes, fields) => ({
+  observed_at: minutesAgo(minutes),
+  attempt_status: "completed",
+  duration_ms: 0,
+  turn_number: 1,
+  attempt_number: 1,
+  source: "human",
+  ...fields,
+});
+const deviceUsageSamples = (cardID) => {
+  if (cardID === "discussion-1" || cardID === "todo-b") {
+    return [];
+  }
+  if (cardID === "ongoing-1") {
+    return [
+      deviceUsageRow(68, {
+        device_name: "TianYi",
+        device_node_id: "node_tianyi",
+        status: "succeeded",
+        duration_ms: 5000,
+        turn_id: "turn-demo-21",
+        turn_number: 21,
+        attempt_number: 2,
+      }),
+      deviceUsageRow(70, {
+        device_name: "TianYi",
+        device_node_id: "node_tianyi",
+        status: "failed",
+        duration_ms: 4000,
+        error_summary: "远程设备连接超时\n second line must stay hidden",
+        attempt_status: "failed",
+        turn_id: "turn-demo-21",
+        turn_number: 21,
+        source: "schedule",
+        schedule_id: "schedule-demo",
+        scheduled_for: minutesAgo(71),
+      }),
+      deviceUsageRow(180, {
+        device_name: "MacMini",
+        device_node_id: "node_macmini",
+        status: "succeeded",
+        duration_ms: 1200,
+        turn_id: "turn-demo-20",
+        turn_number: 20,
+      }),
+      deviceUsageRow(300, {
+        device_name: "MacMini",
+        device_node_id: "node_macmini",
+        status: "failed",
+        duration_ms: 95000,
+        error_summary: "云端备份目录不可写，检查磁盘空间是否已满",
+        turn_id: "turn-demo-19",
+        turn_number: 19,
+      }),
+    ];
+  }
+  return [
+    deviceUsageRow(34, {
+      device_name: "MacMini",
+      device_node_id: "node_macmini",
+      status: "succeeded",
+      duration_ms: 1500,
+      turn_id: "turn-demo-12",
+      turn_number: 12,
+    }),
+    deviceUsageRow(35, {
+      device_name: "MacMini",
+      device_node_id: "node_macmini",
+      status: "succeeded",
+      duration_ms: 2000,
+      turn_id: "turn-demo-12",
+      turn_number: 12,
+    }),
+    deviceUsageRow(180, {
+      device_name: "TianYi",
+      device_node_id: "node_tianyi",
+      status: "succeeded",
+      duration_ms: 800,
+      turn_id: "turn-demo-11",
+      turn_number: 11,
+    }),
+    deviceUsageRow(1500, {
+      device_name: "MacMini",
+      device_node_id: "node_macmini",
+      status: "succeeded",
+      duration_ms: 2600,
+      turn_id: "turn-demo-10",
+      turn_number: 10,
+    }),
+  ];
+};
 let remoteChannels = [
   {
     id: "ch-feishu-main",
@@ -1007,20 +1101,8 @@ http
           const card = cards.find((x) => x.id === id);
           if (!card) return failure(res);
           if (rest === "device-usage") {
-            const filter = url.searchParams.get("schedule_id");
             const offset = url.searchParams.has("cursor") ? 20 : 0;
-            const sample = id === "discussion-1" ? [] : Array.from({ length: id === "ongoing-1" ? 24 : 2 }, (_, i) => ({
-              device_name: i % 3 === 0 ? "Demo Laptop" : "Demo Workstation",
-              device_node_id: i % 3 === 0 ? "node_demo_laptop" : "node_demo_workstation",
-              observed_at: hoursAgo(i + 1),
-              status: i % 4 === 0 ? "failed" : "succeeded",
-              turn_id: `turn-demo-${24 - i}`,
-              turn_number: 24 - i,
-              attempt_number: 1,
-              source: id === "ongoing-1" && i % 2 === 0 ? "schedule" : "human",
-              ...(id === "ongoing-1" && i % 2 === 0 ? { schedule_id: "schedule-demo", scheduled_for: hoursAgo(i + 1.1) } : {}),
-            }));
-            const entries = filter ? sample.filter((item) => item.schedule_id === filter) : sample;
+            const entries = deviceUsageSamples(id);
             return data(res, { items: entries.slice(offset, offset + 20), ...(entries.length > offset + 20 ? { next_cursor: "demo-older" } : {}) });
           }
           if (rest === "stream") {

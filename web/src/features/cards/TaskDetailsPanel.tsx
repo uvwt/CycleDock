@@ -82,7 +82,7 @@ export function TaskDetailsPanel({
         )}
       </Section>
 
-      <CardDeviceUsageSection key={card.id} cardID={card.id} schedules={detail.schedules} />
+      <CardDeviceUsageSection key={card.id} cardID={card.id} />
 
       {card.kind === "ongoing" && (
         <>

@@ -39,11 +39,11 @@ func TestCardDeviceUsage(t *testing.T) {
 			}
 			for i := range 21 {
 				node := fmt.Sprintf("node_%d", i%2)
-				if err := s.RecordCardDeviceUsage(ctx, f.WorkspaceID, f.CardID, attempt.Attempt.ID, fmt.Sprintf("call-%02d", i), node, node, "succeeded", now); err != nil {
+				if err := s.RecordCardDeviceUsage(ctx, f.WorkspaceID, f.CardID, attempt.Attempt.ID, fmt.Sprintf("call-%02d", i), node, node, "succeeded", int64(100+i), now); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if err := s.RecordCardDeviceUsage(ctx, f.WorkspaceID, f.CardID, attempt.Attempt.ID, "call-00", "node_duplicate", "Duplicate", "failed", now); err != nil {
+			if err := s.RecordCardDeviceUsage(ctx, f.WorkspaceID, f.CardID, attempt.Attempt.ID, "call-00", "node_duplicate", "Duplicate", "failed", 0, now); err != nil {
 				t.Fatal(err)
 			}
 			page, err = s.ListCardDeviceUsage(ctx, f.WorkspaceID, f.CardID, uuid.NullUUID{}, "")
@@ -53,6 +53,9 @@ func TestCardDeviceUsage(t *testing.T) {
 			for _, item := range page.Items {
 				if item.TurnID != manual.TurnID || item.TurnNumber != 1 || item.AttemptNumber != 1 || item.Source != domain.TurnSourceHuman || item.ScheduleID != nil {
 					t.Fatalf("wrong attribution: %+v", item)
+				}
+				if item.DurationMS < 0 || item.AttemptStatus == "" {
+					t.Fatalf("missing device evidence: %+v", item)
 				}
 			}
 			older, err := s.ListCardDeviceUsage(ctx, f.WorkspaceID, f.CardID, uuid.NullUUID{}, page.NextCursor)
@@ -88,12 +91,15 @@ func TestCardDeviceUsage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := s.RecordCardDeviceUsage(ctx, f.WorkspaceID, f.CardID, scheduled.Attempt.ID, "call", "node_0", "Previously used device", "failed", now.Add(time.Second)); err != nil {
+			if err := s.RecordCardDeviceUsage(ctx, f.WorkspaceID, f.CardID, scheduled.Attempt.ID, "call", "node_0", "Previously used device", "failed", 2500, now.Add(time.Second)); err != nil {
 				t.Fatal(err)
 			}
 			page, err = s.ListCardDeviceUsage(ctx, f.WorkspaceID, f.CardID, uuid.NullUUID{UUID: schedule.ID, Valid: true}, "")
 			if err != nil || len(page.Items) != 1 || page.Items[0].TurnID != scheduled.Turn.ID || page.Items[0].TurnNumber != 2 || page.Items[0].ScheduledFor == nil || page.Items[0].Status != "failed" {
 				t.Fatalf("schedule history: %+v, %v", page, err)
+			}
+			if page.Items[0].DurationMS != 2500 {
+				t.Fatalf("schedule duration: %+v", page.Items[0])
 			}
 			page, err = s.ListCardDeviceUsage(ctx, f.WorkspaceID, f.CardID, uuid.NullUUID{UUID: other.ID, Valid: true}, "")
 			if err != nil || len(page.Items) != 0 {
