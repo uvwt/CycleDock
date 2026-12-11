@@ -72,7 +72,7 @@ jobs:
           npm ci
           npm run lint
           npm run build
-          node --test e2e/execution.test.mjs e2e/execution-render.test.mjs e2e/model-selection-isolation.test.mjs e2e/settings-instructions.test.mjs e2e/card-header-markers.test.mjs e2e/checkin-criteria.test.mjs
+          node --test e2e/execution.test.mjs e2e/execution-render.test.mjs e2e/model-selection-isolation.test.mjs e2e/settings-instructions.test.mjs e2e/card-header-markers.test.mjs e2e/checkin-criteria.test.mjs e2e/unread-divider.test.mjs
           npm audit --omit=dev --audit-level=high
       - name: Docker Compose smoke
         shell: bash

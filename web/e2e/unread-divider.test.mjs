@@ -6,6 +6,7 @@ import {
   resolveIncomingUnreadDividerAnchor,
   resolveInitialUnreadDividerAnchor,
   resolveUnreadDividerPlacement,
+  shouldShowUnreadPill,
   shouldTriggerStayAutoRead,
 } from "../src/features/timeline/unreadDivider.ts";
 
@@ -265,6 +266,56 @@ test("停留期间自动已读防重入：同一消息序号不重复发 POST /r
       lastMarkedSequence: 2,
       effectiveLatestSequence: 3,
       suppressed: true,
+    }),
+    false,
+  );
+});
+
+test("未读浮标：有未读且本次会话没看过该水位线时展示，看过或未读归零后隐藏", () => {
+  // 未读 3 条、用户还没跳到未读起点：展示「查看未读 3 条消息」。
+  assert.equal(
+    shouldShowUnreadPill({
+      unreadCount: 3,
+      anchorSequence: 12,
+      seenAnchorSequence: null,
+    }),
+    true,
+  );
+
+  // 点过浮标或自己滚到未读起点后，同一水位线不再重复展示。
+  assert.equal(
+    shouldShowUnreadPill({
+      unreadCount: 3,
+      anchorSequence: 12,
+      seenAnchorSequence: 12,
+    }),
+    false,
+  );
+
+  // 停留期间又来了一批新消息，水位线推进到 13：浮标重新出现。
+  assert.equal(
+    shouldShowUnreadPill({
+      unreadCount: 1,
+      anchorSequence: 13,
+      seenAnchorSequence: 12,
+    }),
+    true,
+  );
+
+  // 未读归零或水位线不可用时一律不展示。
+  assert.equal(
+    shouldShowUnreadPill({
+      unreadCount: 0,
+      anchorSequence: 12,
+      seenAnchorSequence: null,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldShowUnreadPill({
+      unreadCount: 2,
+      anchorSequence: null,
+      seenAnchorSequence: null,
     }),
     false,
   );

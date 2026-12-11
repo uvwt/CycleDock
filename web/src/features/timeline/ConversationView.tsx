@@ -11,6 +11,7 @@ import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import {
   ArrowDown,
+  ArrowUp,
   Bot,
   Check,
   Clock,
@@ -68,7 +69,10 @@ import {
 } from "./ExecutionStatus";
 import { BubbleRetryMenu } from "./BubbleRetryMenu";
 import { RichText } from "./RichText";
-import { resolveUnreadDividerPlacement } from "./unreadDivider";
+import {
+  resolveUnreadDividerPlacement,
+  shouldShowUnreadPill,
+} from "./unreadDivider";
 import { ToolApprovalCard } from "./ToolApprovalCard";
 import {
   MessageAttachmentGrid,
@@ -1598,9 +1602,11 @@ export function ConversationView({
   const bottom = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const unreadDividerElRef = useRef<HTMLDivElement>(null);
-  const initialUnreadAlignedRef = useRef(false);
   const stick = useRef(true);
   const [showLatest, setShowLatest] = useState(false);
+  // 记录本次会话里已经被用户「看过」的未读水位线：点浮标跳转或自己滚到未读起点时写入。
+  // 与水位线值比较而不是布尔标记，新一段未读到来自动重新出现浮标，也免去切卡时的显式重置。
+  const [seenUnreadAnchor, setSeenUnreadAnchor] = useState<number | null>(null);
   const [desktopSelectionPopover, setDesktopSelectionPopover] = useState<{
     quote: QuotedMessage;
     top: number;
@@ -1761,6 +1767,16 @@ export function ConversationView({
     unreadDividerAfterSequence,
     hasMoreBefore,
   );
+  // 右侧「查看未读 N 条消息」浮标：只在本次会话还没把用户带到未读起点时出现。
+  const unreadPillCount = unreadDividerPlacement?.unreadCount ?? 0;
+  const showUnreadPill = shouldShowUnreadPill({
+    unreadCount: unreadPillCount,
+    anchorSequence: unreadDividerAfterSequence,
+    seenAnchorSequence: seenUnreadAnchor,
+  });
+  const unreadPillLabel = t("查看未读 {{count}} 条消息", {
+    count: unreadPillCount,
+  });
 
   const groupStarts = new Set<string>();
   const statusByHeader = new Map<string, Attempt[]>();
@@ -1867,6 +1883,19 @@ export function ConversationView({
     }
   };
 
+  // 未读区间入口（分隔符）是否已经落在可视区域内：用来判断用户是否已经自己滚到了未读起点。
+  const isUnreadStartVisible = () => {
+    const element = list.current;
+    const dividerEl = unreadDividerElRef.current;
+    if (!element || !dividerEl) return false;
+    const containerRect = element.getBoundingClientRect();
+    const dividerRect = dividerEl.getBoundingClientRect();
+    return (
+      dividerRect.top >= containerRect.top &&
+      dividerRect.bottom <= containerRect.bottom
+    );
+  };
+
   // 仅在真实新内容到达或底部避让高度变化（而非用户滚动触发的组件重渲染）时，若处于吸底状态则跟随最新内容滚动
   const contentSignature = [
     sortedEvents.length,
@@ -1902,29 +1931,18 @@ export function ConversationView({
     return () => observer.disconnect();
   }, []);
 
-  // 首次进入且未读消息超出单屏高度时，将视口对齐到未读分隔符上方一点，方便从第一条未读顺着阅读；
-  // 若未读消息较少（吸底时分隔符仍在视口内），则维持默认吸底，不破坏既有体验。
-  const unreadDividerTargetKey = unreadDividerPlacement?.targetItemKey ?? null;
+  // 打开会话一律停在最新消息（底部），不再自动跳到上次已读位置：
+  // 未读区间入口交给右侧「查看未读 N 条消息」浮标，由用户决定什么时候回看。
+  // 例外：未读起点本来就落在可视范围内（未读消息不足一屏）时浮标没有带路价值，直接按已看过处理。
   useEffect(() => {
-    if (!unreadDividerTargetKey || initialUnreadAlignedRef.current) return;
+    if (!showUnreadPill) return;
     const raf = window.requestAnimationFrame(() => {
-      const element = list.current;
-      const dividerEl = unreadDividerElRef.current;
-      if (!element || !dividerEl) return;
-      initialUnreadAlignedRef.current = true;
-      const containerRect = element.getBoundingClientRect();
-      const dividerRect = dividerEl.getBoundingClientRect();
-      const dividerTop = dividerRect.top - containerRect.top + element.scrollTop;
-      const distanceFromDividerToBottom = element.scrollHeight - dividerTop;
-      if (distanceFromDividerToBottom > element.clientHeight - 40) {
-        element.scrollTop = Math.max(0, dividerTop - 56);
-        stick.current = false;
-        setShowLatest(true);
-        onNearBottomChangeRef.current?.(false);
+      if (isUnreadStartVisible()) {
+        setSeenUnreadAnchor(unreadDividerAfterSequence ?? null);
       }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [unreadDividerTargetKey]);
+  }, [showUnreadPill, unreadDividerAfterSequence]);
 
   // 首次挂载或会话切换时，等待富文本和字体渲染稳定后再次对齐底部，防止末尾消息被遮挡
   useEffect(() => {
@@ -2169,6 +2187,14 @@ export function ConversationView({
     [findEventElement, flashTargetMessage, t],
   );
 
+  // 右侧未读浮标：跳到第一条未读消息并闪烁一次，同时把这段未读记为已看过。
+  const handleJumpToFirstUnread = () => {
+    const placement = unreadDividerPlacement;
+    if (!placement) return;
+    setSeenUnreadAnchor(unreadDividerAfterSequence ?? null);
+    void handleJumpToEvent(placement.targetEventID);
+  };
+
   function onScroll() {
     const element = list.current;
     if (!element) return;
@@ -2183,11 +2209,37 @@ export function ConversationView({
     const nearBottom = distanceToBottom < 100;
     stick.current = nearBottom;
     onNearBottomChangeRef.current?.(nearBottom);
+    // 用户自己滚到未读起点时同样算看过，浮标立即消失。
+    if (showUnreadPill && isUnreadStartVisible()) {
+      setSeenUnreadAnchor(unreadDividerAfterSequence ?? null);
+    }
     setShowLatest((prev) => {
       const next = !nearBottom;
       return prev !== next ? next : prev;
     });
   }
+
+  // 浮层统一避让输入区：CardPage 传入输入区高度时贴在它上方，主聊天浮窗与桌面端用固定底部间距。
+  const floatingBottomStyle =
+    bottomInsetPx !== undefined
+      ? {
+          bottom: `${bottomInsetPx <= 24 ? 16 : Math.max(88, bottomInsetPx + 8)}px`,
+        }
+      : undefined;
+  const floatingBottomClass =
+    bottomInsetPx !== undefined ? "" : compact ? "bottom-4" : "bottom-24";
+  // 未读浮标额外抬高一个聊天入口浮球的高度：右下角固定的聊天入口是拖拽浮球，
+  // 与输入区上沿同一水平带，不避开就会把「查看未读 N 条消息」压掉半截。
+  const unreadPillBottomStyle =
+    bottomInsetPx !== undefined
+      ? {
+          bottom: `${(bottomInsetPx <= 24 ? 16 : Math.max(88, bottomInsetPx + 8)) + 56}px`,
+        }
+      : undefined;
+  const unreadPillBottomClass =
+    bottomInsetPx !== undefined ? "" : compact ? "bottom-20" : "bottom-24";
+  // 有未读浮标时右侧已经提供了明确的跳转入口，不再同时叠一个居中的「跳到最新」箭头。
+  const showLatestFab = showLatest && !showUnreadPill;
 
   return (
     <div className="relative z-0 flex min-h-0 w-full flex-1 flex-col">
@@ -2531,27 +2583,36 @@ export function ConversationView({
         />
       </ChatMessageList>
 
+      {showUnreadPill && (
+        <div
+          style={unreadPillBottomStyle}
+          className={`pointer-events-none absolute inset-x-0 z-10 flex justify-end px-3 ${unreadPillBottomClass}`}
+        >
+          <button
+            type="button"
+            data-testid="unread-jump-fab"
+            title={unreadPillLabel}
+            aria-label={unreadPillLabel}
+            onClick={handleJumpToFirstUnread}
+            className="pointer-events-auto inline-flex max-w-full items-center gap-1.5 rounded-full border border-primary/30 bg-surface px-3 py-1.5 text-xs font-medium text-primary shadow-md backdrop-blur-sm transition hover:bg-primary/10 active:scale-95 dark:border-sky-400/40 dark:text-sky-300"
+          >
+            <ArrowUp className="size-3.5 shrink-0" />
+            <span className="truncate">{unreadPillLabel}</span>
+          </button>
+        </div>
+      )}
+
       <div
-        style={
-          bottomInsetPx !== undefined
-            ? { bottom: `${bottomInsetPx <= 24 ? 16 : Math.max(88, bottomInsetPx + 8)}px` }
-            : undefined
-        }
-        className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center transition-all duration-200 ${
-          bottomInsetPx !== undefined
-            ? ""
-            : compact
-              ? "bottom-4"
-              : "bottom-24"
-        } ${
-          showLatest
+        style={floatingBottomStyle}
+        className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center transition-all duration-200 ${floatingBottomClass} ${
+          showLatestFab
             ? "opacity-100 translate-y-0"
             : "opacity-0 translate-y-2 pointer-events-none"
         }`}
       >
         <button
           type="button"
-          tabIndex={showLatest ? 0 : -1}
+          tabIndex={showLatestFab ? 0 : -1}
           title={t("跳到最新")}
           aria-label={t("跳到最新")}
           onClick={() => {

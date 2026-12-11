@@ -2463,6 +2463,9 @@ test("ConversationView 在首条未读消息正上方渲染未读消息分隔符
   assert.ok(u2Idx >= 0 && dividerIdx > u2Idx && u3Idx > dividerIdx);
   assert.ok(html.includes('data-unread-count="2"'));
   assert.ok(html.includes("2 条未读消息"));
+  // 右侧「查看未读 N 条消息」浮标与分隔符同源：进入会话默认停在最新，浮标才是回到未读起点的入口。
+  assert.ok(html.includes('data-testid="unread-jump-fab"'));
+  assert.ok(html.includes("查看未读 2 条消息"));
 
   // 无未读水位线时不渲染分隔符
   const htmlWithoutDivider = renderToStaticMarkup(
@@ -2478,6 +2481,7 @@ test("ConversationView 在首条未读消息正上方渲染未读消息分隔符
     }),
   );
   assert.equal(htmlWithoutDivider.includes("data-unread-divider"), false);
+  assert.equal(htmlWithoutDivider.includes("unread-jump-fab"), false);
 });
 
 test("气泡轻引用按正文复杂度自动切换行内混排与顶部单行，输入框引用条同步去粗竖线", () => {
