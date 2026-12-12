@@ -113,7 +113,8 @@ SELECT
     w.name AS workspace_name,
     s.name AS source_name,
     s.kind AS source_kind,
-    ws.expires_at
+    ws.expires_at,
+    ws.created_at
 FROM web_sessions ws
 JOIN human_accounts ha
   ON ha.id = ws.human_account_id
@@ -163,6 +164,15 @@ WHERE token_digest = sqlc.arg(token_digest)
       WHERE m.human_account_id = web_sessions.human_account_id
         AND m.workspace_id = sqlc.arg(workspace_id)
   );
+
+-- name: ExtendWebSessionExpiry :execrows
+-- 会话滑动续期：只把尚未过期且新到期时间更晚的会话往前推，避免并发请求互相把
+-- expires_at 写回旧值，也让调用方可以用受影响行数判断本次是否需要重设浏览器 Cookie。
+UPDATE web_sessions
+SET expires_at = sqlc.arg(expires_at)
+WHERE token_digest = sqlc.arg(token_digest)
+  AND expires_at > now()
+  AND expires_at < sqlc.arg(expires_at);
 
 -- name: DeleteWebSession :exec
 DELETE FROM web_sessions

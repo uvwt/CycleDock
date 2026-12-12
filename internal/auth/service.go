@@ -22,6 +22,12 @@ const (
 	defaultAdminName     = "Administrator"
 )
 
+// 会话有效期缺省值：单次有效期 7 天，活跃使用可滑动续期，但绝对生命周期不超过 30 天。
+const (
+	DefaultSessionTTL         = 7 * 24 * time.Hour
+	DefaultSessionMaxLifetime = 30 * 24 * time.Hour
+)
+
 var (
 	ErrUnauthorized       = errors.New("unauthorized")
 	ErrLoginDisabled      = errors.New("self-hosted login is disabled")
@@ -32,9 +38,10 @@ var (
 )
 
 type Config struct {
-	AdminPassword string
-	SessionTTL    time.Duration
-	OIDC          OIDCConfig
+	AdminPassword      string
+	SessionTTL         time.Duration
+	SessionMaxLifetime time.Duration
+	OIDC               OIDCConfig
 }
 
 type Identity struct {
@@ -54,6 +61,15 @@ type Session struct {
 	Identity  Identity
 }
 
+// AuthenticatedSession 是 Cookie 会话认证结果。ExpiresAt 是服务端当前生效的到期时间；
+// Renewed 表示本次认证刚把会话推送到了更晚的到期时间，浏览器 Cookie 必须同步重设，
+// 否则会出现服务端会话仍有效而浏览器 Cookie 先失效的情况。
+type AuthenticatedSession struct {
+	Identity  Identity
+	ExpiresAt time.Time
+	Renewed   bool
+}
+
 type WorkspaceMembership struct {
 	ID         uuid.UUID
 	Name       string
@@ -62,11 +78,12 @@ type WorkspaceMembership struct {
 }
 
 type Service struct {
-	pool          *sqldb.DB
-	queries       *db.Queries
-	adminPassword []byte
-	sessionTTL    time.Duration
-	oidc          oidcRuntime
+	pool               *sqldb.DB
+	queries            *db.Queries
+	adminPassword      []byte
+	sessionTTL         time.Duration
+	sessionMaxLifetime time.Duration
+	oidc               oidcRuntime
 }
 
 func New(pool *sqldb.DB, config Config) (*Service, error) {
@@ -77,14 +94,22 @@ func New(pool *sqldb.DB, config Config) (*Service, error) {
 		return nil, fmt.Errorf("%w: CYCLEDOCK_ADMIN_PASSWORD must be at least 12 characters", ErrInvalidConfig)
 	}
 	if config.SessionTTL <= 0 {
-		config.SessionTTL = 7 * 24 * time.Hour
+		config.SessionTTL = DefaultSessionTTL
+	}
+	if config.SessionMaxLifetime <= 0 {
+		config.SessionMaxLifetime = DefaultSessionMaxLifetime
+	}
+	// 续期窗口超过绝对生命周期时按绝对生命周期收敛，保证任何配置下会话都是有界且可续期的。
+	if config.SessionTTL > config.SessionMaxLifetime {
+		config.SessionTTL = config.SessionMaxLifetime
 	}
 
 	service := &Service{
-		pool:          pool,
-		queries:       db.New(pool),
-		adminPassword: []byte(config.AdminPassword),
-		sessionTTL:    config.SessionTTL,
+		pool:               pool,
+		queries:            db.New(pool),
+		adminPassword:      []byte(config.AdminPassword),
+		sessionTTL:         config.SessionTTL,
+		sessionMaxLifetime: config.SessionMaxLifetime,
 	}
 	if err := service.configureOIDC(config.OIDC); err != nil {
 		return nil, err
@@ -319,7 +344,8 @@ func (s *Service) createSession(ctx context.Context, identity Identity) (Session
 	}
 	token := base64.RawURLEncoding.EncodeToString(raw)
 	digest := sha256.Sum256([]byte(token))
-	expiresAt := time.Now().UTC().Add(s.sessionTTL)
+	// 新会话同样受绝对生命周期约束；缺省 TTL 小于上限，因此等价于原来的固定 7 天到期。
+	expiresAt := time.Now().UTC().Add(min(s.sessionTTL, s.sessionMaxLifetime))
 	if err := s.queries.CreateWebSession(ctx, db.CreateWebSessionParams{
 		ID:             uuid.New(),
 		HumanAccountID: identity.HumanAccountID,
@@ -333,22 +359,22 @@ func (s *Service) createSession(ctx context.Context, identity Identity) (Session
 	return Session{Token: token, ExpiresAt: expiresAt, Identity: identity}, nil
 }
 
-func (s *Service) Authenticate(ctx context.Context, token string) (Identity, error) {
+func (s *Service) Authenticate(ctx context.Context, token string) (AuthenticatedSession, error) {
 	if token == "" {
-		return Identity{}, ErrUnauthorized
+		return AuthenticatedSession{}, ErrUnauthorized
 	}
 	digest := sha256.Sum256([]byte(token))
 	row, err := s.queries.GetWebSessionIdentity(ctx, digest[:])
 	if errors.Is(err, sqldb.ErrNoRows) {
-		return Identity{}, ErrUnauthorized
+		return AuthenticatedSession{}, ErrUnauthorized
 	}
 	if err != nil {
-		return Identity{}, fmt.Errorf("load web session: %w", err)
+		return AuthenticatedSession{}, fmt.Errorf("load web session: %w", err)
 	}
 	if row.SourceKind != string(domain.SourceKindHuman) {
-		return Identity{}, ErrInvalidHumanSource
+		return AuthenticatedSession{}, ErrInvalidHumanSource
 	}
-	return Identity{
+	identity := Identity{
 		HumanAccountID: row.HumanAccountID,
 		WorkspaceID:    row.WorkspaceID,
 		SourceID:       row.SourceID,
@@ -357,7 +383,37 @@ func (s *Service) Authenticate(ctx context.Context, token string) (Identity, err
 		WorkspaceName:  row.WorkspaceName,
 		SourceName:     row.SourceName,
 		Role:           row.Role,
-	}, nil
+	}
+
+	// 滑动续期只在剩余有效期不足 TTL 一半时才写库，常规请求保持纯读路径。
+	expiresAt := row.ExpiresAt.Time
+	if now := time.Now().UTC(); expiresAt.Sub(now) < s.sessionTTL/2 {
+		renewedExpiresAt := s.renewalExpiry(now, row.CreatedAt.Time)
+		if renewedExpiresAt.After(expiresAt) {
+			affected, err := s.queries.ExtendWebSessionExpiry(ctx, db.ExtendWebSessionExpiryParams{
+				ExpiresAt:   sqldb.Timestamptz{Time: renewedExpiresAt, Valid: true},
+				TokenDigest: digest[:],
+			})
+			if err != nil {
+				return AuthenticatedSession{}, fmt.Errorf("extend web session: %w", err)
+			}
+			// 0 行表示并发请求刚好先完成了续期，它的响应已经下发新 Cookie，本次不重复重设。
+			if affected > 0 {
+				return AuthenticatedSession{Identity: identity, ExpiresAt: renewedExpiresAt, Renewed: true}, nil
+			}
+		}
+	}
+	return AuthenticatedSession{Identity: identity, ExpiresAt: expiresAt}, nil
+}
+
+// renewalExpiry 计算续期后的到期时间：now+TTL，但不得晚于 created_at+绝对上限，
+// 因此常用用户不会被 7 天强制重登，同时也不会存在无上限会话。
+func (s *Service) renewalExpiry(now, createdAt time.Time) time.Time {
+	target := now.Add(s.sessionTTL)
+	if limit := createdAt.Add(s.sessionMaxLifetime); target.After(limit) {
+		return limit
+	}
+	return target
 }
 
 func (s *Service) ListWorkspaces(ctx context.Context, humanAccountID uuid.UUID) ([]WorkspaceMembership, error) {
@@ -374,19 +430,19 @@ func (s *Service) ListWorkspaces(ctx context.Context, humanAccountID uuid.UUID) 
 	return items, nil
 }
 
-func (s *Service) SwitchWorkspace(ctx context.Context, token string, workspaceID uuid.UUID) (Identity, error) {
+func (s *Service) SwitchWorkspace(ctx context.Context, token string, workspaceID uuid.UUID) (AuthenticatedSession, error) {
 	if token == "" {
-		return Identity{}, ErrUnauthorized
+		return AuthenticatedSession{}, ErrUnauthorized
 	}
 	digest := sha256.Sum256([]byte(token))
 	changed, err := s.queries.SwitchWebSessionWorkspace(ctx, db.SwitchWebSessionWorkspaceParams{
 		TokenDigest: digest[:], WorkspaceID: workspaceID,
 	})
 	if err != nil {
-		return Identity{}, fmt.Errorf("switch web session workspace: %w", err)
+		return AuthenticatedSession{}, fmt.Errorf("switch web session workspace: %w", err)
 	}
 	if changed != 1 {
-		return Identity{}, ErrWorkspaceAccess
+		return AuthenticatedSession{}, ErrWorkspaceAccess
 	}
 	return s.Authenticate(ctx, token)
 }
