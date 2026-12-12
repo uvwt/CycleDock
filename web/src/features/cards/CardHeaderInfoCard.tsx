@@ -346,19 +346,19 @@ export function CardHeaderInfoCard({
         <CardDescriptionCollapsible description={card.description.trim()} />
       ) : null}
 
-      {/* Ongoing 健康巡检开关：关闭后不再展示健康状态，也不再接受巡检写入 */}
+      {/* Ongoing 健康巡检开关：打开=启用巡检；关闭后不再展示健康状态，也不再接受巡检写入 */}
       {card.kind === "ongoing" && (
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-3 text-sm text-secondary-foreground">
             <label htmlFor={checkinToggleID} className="cursor-pointer select-none">
-              {t("关闭健康巡检")}
+              {t("健康巡检")}
             </label>
             <Switch
               id={checkinToggleID}
-              aria-label={t("关闭健康巡检")}
-              checked={checkinDisabled}
+              aria-label={t("健康巡检")}
+              checked={!checkinDisabled}
               disabled={checkinMutation.isPending}
-              onCheckedChange={(checked) => checkinMutation.mutate(Boolean(checked))}
+              onCheckedChange={(checked) => checkinMutation.mutate(!checked)}
             />
           </div>
           {checkinMutation.isError && (
