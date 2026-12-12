@@ -82,7 +82,7 @@ func (api *API) login(w http.ResponseWriter, r *http.Request) {
 		api.handleError(w, err)
 		return
 	}
-	api.setSessionCookie(w, session)
+	api.setSessionCookie(w, session.Token, session.ExpiresAt)
 	writeJSON(w, http.StatusOK, newIdentityResponse(session.Identity))
 }
 
@@ -127,28 +127,43 @@ func (api *API) switchWorkspace(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
-	identity, err := api.auth.SwitchWorkspace(r.Context(), cookie.Value, workspaceID)
+	session, err := api.auth.SwitchWorkspace(r.Context(), cookie.Value, workspaceID)
 	if err != nil {
 		api.handleError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, newIdentityResponse(identity))
+	if session.Renewed {
+		api.setSessionCookie(w, cookie.Value, session.ExpiresAt)
+	}
+	writeJSON(w, http.StatusOK, newIdentityResponse(session.Identity))
 }
 
 func (api *API) requireHuman(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		cookie, err := r.Cookie(sessionCookieName)
-		if err != nil {
-			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
-			return
-		}
-		identity, err := api.auth.Authenticate(r.Context(), cookie.Value)
+		identity, err := api.sessionFromRequest(w, r)
 		if err != nil {
 			api.handleError(w, err)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identityContextKey{}, identity)))
 	})
+}
+
+// sessionFromRequest 是所有 Cookie 人类会话的统一入口：认证成功且发生滑动续期时，
+// 必须同步重设浏览器 Cookie，否则会出现服务端会话仍有效、浏览器 Cookie 先失效的问题。
+func (api *API) sessionFromRequest(w http.ResponseWriter, r *http.Request) (auth.Identity, error) {
+	cookie, err := r.Cookie(sessionCookieName)
+	if err != nil {
+		return auth.Identity{}, auth.ErrUnauthorized
+	}
+	session, err := api.auth.Authenticate(r.Context(), cookie.Value)
+	if err != nil {
+		return auth.Identity{}, err
+	}
+	if session.Renewed {
+		api.setSessionCookie(w, cookie.Value, session.ExpiresAt)
+	}
+	return session.Identity, nil
 }
 
 func identityFromRequest(r *http.Request) auth.Identity {
@@ -177,12 +192,12 @@ const (
 	oidcReturnCookieName = "cycledock_auth_return"
 )
 
-func (api *API) setSessionCookie(w http.ResponseWriter, session auth.Session) {
-	maxAge := max(1, int(time.Until(session.ExpiresAt).Seconds()))
+func (api *API) setSessionCookie(w http.ResponseWriter, token string, expiresAt time.Time) {
+	maxAge := max(1, int(time.Until(expiresAt).Seconds()))
 	http.SetCookie(w, &http.Cookie{
-		Name: sessionCookieName, Value: session.Token, Path: "/",
+		Name: sessionCookieName, Value: token, Path: "/",
 		HttpOnly: true, Secure: api.secureCookie, SameSite: http.SameSiteLaxMode,
-		Expires: session.ExpiresAt, MaxAge: maxAge,
+		Expires: expiresAt, MaxAge: maxAge,
 	})
 }
 
@@ -248,7 +263,7 @@ func (api *API) oidcLoginCallback(w http.ResponseWriter, r *http.Request) {
 		api.redirectAuthError(w, r, code, returnTo)
 		return
 	}
-	api.setSessionCookie(w, session)
+	api.setSessionCookie(w, session.Token, session.ExpiresAt)
 	// OIDC 登录仅创建会话；设备 MCP OAuth 在用户主动连接时另行授权。
 	http.Redirect(w, r, returnTo, http.StatusFound)
 }
