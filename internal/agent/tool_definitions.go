@@ -163,6 +163,7 @@ func internalToolDefinitions() []modelclient.ToolDefinition {
 					"description": stringField(
 						"Updated Card description (scope, notes, or expected outcome). Pass an empty string to clear.",
 					),
+					"checkin_disabled": map[string]any{"type": "boolean", "description": "Ongoing cards only: disable health check-in without changing schedules. Pass false to re-enable."},
 					"checkin_criteria": stringField(
 						"Ongoing cards only: the saved natural-language check-in criteria (one sentence describing how to judge healthy vs abnormal). Write it when creating/configuring a check-in or when the user explicitly asks to adjust it; scheduled check-in turns cannot change it. Pass an empty string to clear.",
 					),

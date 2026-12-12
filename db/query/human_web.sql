@@ -45,6 +45,7 @@ SELECT
         WHERE e.workspace_id = c.workspace_id
           AND e.card_id = c.id
           AND e.event_type = 'checkin'
+          AND NOT c.checkin_disabled
         ORDER BY e.sequence DESC
         LIMIT 1
     ), 'unknown')::text AS health,
@@ -130,6 +131,7 @@ SELECT
         WHERE e.workspace_id = c.workspace_id
           AND e.card_id = c.id
           AND e.event_type = 'checkin'
+          AND NOT c.checkin_disabled
         ORDER BY e.sequence DESC
         LIMIT 1
     ), 'unknown')::text AS health,
@@ -216,6 +218,7 @@ SELECT
         WHERE e.workspace_id = c.workspace_id
           AND e.card_id = c.id
           AND e.event_type = 'checkin'
+          AND NOT c.checkin_disabled
         ORDER BY e.sequence DESC
         LIMIT 1
     ), 'unknown')::text AS health,
@@ -542,6 +545,14 @@ WHERE workspace_id = sqlc.arg(workspace_id)
   AND id = sqlc.arg(id)
 RETURNING *;
 
+-- name: SetCardCheckinDisabled :one
+UPDATE cards
+SET checkin_disabled = sqlc.arg(checkin_disabled),
+    updated_at = now()
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND id = sqlc.arg(id)
+RETURNING *;
+
 -- name: ListCardSchedules :many
 SELECT *
 FROM card_schedules
@@ -559,12 +570,17 @@ WHERE workspace_id = sqlc.arg(workspace_id)
   AND archived_at IS NULL;
 
 -- name: LatestCheckinForCard :one
-SELECT *
-FROM events
-WHERE workspace_id = sqlc.arg(workspace_id)
-  AND card_id = sqlc.arg(card_id)
-  AND event_type = 'checkin'
-ORDER BY sequence DESC
+SELECT e.*
+FROM events e
+JOIN cards c
+  ON c.workspace_id = e.workspace_id
+  AND c.id = e.card_id
+WHERE e.workspace_id = sqlc.arg(workspace_id)
+  AND e.card_id = sqlc.arg(card_id)
+  AND e.event_type = 'checkin'
+  -- 关闭健康巡检的卡片不再对外返回任何巡检结论；历史事件本身仍然保留在库里。
+  AND NOT c.checkin_disabled
+ORDER BY e.sequence DESC
 LIMIT 1;
 
 -- name: ListCardTimelineBefore :many
@@ -589,6 +605,10 @@ WITH scoped_events AS (
      AND sc.id = e.source_card_id
     WHERE e.workspace_id = sqlc.arg(workspace_id)
       AND e.card_id = sqlc.arg(card_id)
+      AND (e.event_type NOT IN ('checkin', 'checkin_ack') OR NOT EXISTS (
+        SELECT 1 FROM cards c WHERE c.workspace_id = e.workspace_id
+          AND c.id = e.card_id AND c.checkin_disabled
+      ))
       AND (sqlc.narg(before_sequence)::bigint IS NULL OR e.sequence < sqlc.narg(before_sequence)::bigint)
       -- 取消的排队输入保留在事件账本中，不再作为已发送气泡展示。
       AND NOT EXISTS (
@@ -626,6 +646,10 @@ LEFT JOIN cards sc
  AND sc.id = e.source_card_id
 WHERE e.workspace_id = sqlc.arg(workspace_id)
   AND e.card_id = sqlc.arg(card_id)
+  AND (e.event_type NOT IN ('checkin', 'checkin_ack') OR NOT EXISTS (
+    SELECT 1 FROM cards c WHERE c.workspace_id = e.workspace_id
+      AND c.id = e.card_id AND c.checkin_disabled
+  ))
   -- 取消的排队输入保留在事件账本中，不再作为已发送气泡展示。
   AND NOT EXISTS (
     SELECT 1 FROM card_turns t

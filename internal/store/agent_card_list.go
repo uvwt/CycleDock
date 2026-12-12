@@ -47,6 +47,7 @@ type AgentCardListItem struct {
 	Pinned                   bool
 	NotificationsMuted       bool
 	BuiltInAgentEnabled      bool
+	CheckinDisabled          bool
 	IsMainDiscussion         bool
 	UpdatedAt                time.Time
 }
@@ -141,7 +142,9 @@ func (s *Store) ListCardsForAgent(
 	}
 	if health != "" {
 		// 健康度语义仅存在于 Ongoing 卡片；指定 health 时同步限定 kind = 'ongoing'。
+		// 关闭健康巡检的卡片不再持有健康状态，因此任何 health 过滤都不命中它。
 		where = append(where, "c.kind = 'ongoing'")
+		where = append(where, "NOT c.checkin_disabled")
 		if health == "abnormal" {
 			where = append(where, "COALESCE(latest_checkin_status, 'unknown') IN ('warning', 'critical')")
 		} else {
@@ -170,6 +173,7 @@ func (s *Store) ListCardsForAgent(
 				c.pinned_at,
 				c.notifications_muted,
 				c.builtin_agent_enabled,
+				c.checkin_disabled,
 				c.updated_at,
 				p.main_discussion_id,
 				(
@@ -230,8 +234,9 @@ func (s *Store) ListCardsForAgent(
 			c.description,
 			COALESCE(c.todo_state, c.ongoing_state, c.discussion_state, '') AS state,
 			CASE
-				WHEN c.kind = 'ongoing' THEN COALESCE(c.latest_checkin_status, 'unknown')
-				ELSE ''
+				WHEN c.kind <> 'ongoing' THEN ''
+					WHEN c.checkin_disabled THEN 'unknown'
+					ELSE COALESCE(c.latest_checkin_status, 'unknown')
 			END AS health,
 			COALESCE(c.current_attempt_status, '') AS current_attempt_status,
 			COALESCE(c.latest_attempt_status, '') AS latest_attempt_status,
@@ -239,6 +244,7 @@ func (s *Store) ListCardsForAgent(
 			(c.pinned_at IS NOT NULL) AS pinned,
 			c.notifications_muted,
 			c.builtin_agent_enabled,
+			c.checkin_disabled,
 			COALESCE(c.main_discussion_id = c.id, false) AS is_main_discussion,
 			c.updated_at,
 			COUNT(*) OVER() AS total_matched
@@ -246,8 +252,8 @@ func (s *Store) ListCardsForAgent(
 		WHERE %s
 		ORDER BY
 			CASE
-				WHEN c.kind = 'ongoing' AND COALESCE(c.latest_checkin_status, 'unknown') = 'critical' THEN 0
-				WHEN c.kind = 'ongoing' AND COALESCE(c.latest_checkin_status, 'unknown') = 'warning' THEN 1
+				WHEN c.kind = 'ongoing' AND NOT c.checkin_disabled AND COALESCE(c.latest_checkin_status, 'unknown') = 'critical' THEN 0
+				WHEN c.kind = 'ongoing' AND NOT c.checkin_disabled AND COALESCE(c.latest_checkin_status, 'unknown') = 'warning' THEN 1
 				WHEN COALESCE(c.pending_count, 0) > 0 THEN 2
 				ELSE 3
 			END ASC,
@@ -285,6 +291,7 @@ func (s *Store) ListCardsForAgent(
 			&item.Pinned,
 			&item.NotificationsMuted,
 			&item.BuiltInAgentEnabled,
+			&item.CheckinDisabled,
 			&item.IsMainDiscussion,
 			&updatedAt,
 			&total,

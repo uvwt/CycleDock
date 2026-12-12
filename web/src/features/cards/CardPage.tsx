@@ -486,10 +486,11 @@ function CardPageContent({
 
   const combinedTimeline = useMemo(() => {
     const rawTimeline = detail.data?.timeline || [];
-    if (!olderEvents.length) return rawTimeline;
+    if (!olderEvents.length && !card?.checkin_disabled) return rawTimeline;
     const seen = new Set<string>();
     const res: TimelineEvent[] = [];
     for (const ev of [...olderEvents, ...rawTimeline]) {
+      if (card?.checkin_disabled && (ev.type === "checkin" || ev.type === "checkin_ack")) continue;
       const key = `${ev.type}-${ev.id || ev.sequence}`;
       if (!seen.has(key)) {
         seen.add(key);
@@ -497,7 +498,7 @@ function CardPageContent({
       }
     }
     return res;
-  }, [olderEvents, detail.data?.timeline]);
+  }, [olderEvents, detail.data?.timeline, card?.checkin_disabled]);
 
   useEffect(() => {
     if (actualProjectID && actualProjectID !== activeProjectID) {
@@ -1126,7 +1127,7 @@ function CardPageContent({
                 <span>{t("仅外部认领")}</span>
               </span>
             )}
-            {isOngoing && (
+            {isOngoing && !card.checkin_disabled && (
               <OngoingHealthBadge
                 health={detail.data.health ?? card.health}
                 hideWhenUnknown

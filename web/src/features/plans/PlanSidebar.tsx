@@ -451,7 +451,7 @@ export function PlanSidebar({
                       // 「运行中」正常卡片不放右侧胶囊，把横向空间还给标题。
                       const itemMeta =
                         group.key === "attention" ? (
-                          <OngoingHealthBadge health={card.health} size="xs" />
+                          <OngoingHealthBadge health={card.health} size="xs" hideWhenUnknown={card.checkin_disabled} />
                         ) : isInactive ? (
                           <span className="inline-flex items-center rounded-full bg-muted/80 px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
                             {card.ongoing_state === "archived"

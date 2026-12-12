@@ -194,9 +194,20 @@ export function CardHeaderInfoCard({
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
 
+  const checkinDisabled = detail?.card.checkin_disabled ?? card.checkin_disabled ?? false;
+  const checkinMutation = useMutation({
+    mutationFn: (disabled: boolean) => api.setCheckinDisabled(card.id, disabled),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: keys.card(card.id) }),
+        queryClient.invalidateQueries({ queryKey: keys.cards(card.project_id) }),
+      ]);
+    },
+  });
   const currentHealth = detail?.health ?? card.health;
   const canAcknowledge =
     card.kind === "ongoing" &&
+    !checkinDisabled &&
     (currentHealth === "warning" || currentHealth === "critical");
 
   const acknowledgeMutation = useMutation({
@@ -285,7 +296,7 @@ export function CardHeaderInfoCard({
               {kindLabel}
             </Badge>
             {card.kind !== "discussion" && <CardStatusSwitch card={card} />}
-            {card.kind === "ongoing" && (
+            {card.kind === "ongoing" && !checkinDisabled && (
               <OngoingHealthBadge
                 health={detail?.health ?? card.health}
                 size="xs"
@@ -335,7 +346,23 @@ export function CardHeaderInfoCard({
       ) : null}
 
       {/* Ongoing 巡检判定条件：描述写查什么，这里写如何判定健康与异常 */}
-      {card.kind === "ongoing" ? (
+      {card.kind === "ongoing" && (
+        <div>
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={checkinDisabled}
+              disabled={checkinMutation.isPending}
+              onChange={(event) => checkinMutation.mutate(event.currentTarget.checked)}
+            />
+            {t("关闭健康巡检")}
+          </label>
+          {checkinMutation.isError && (
+            <p role="alert" className="text-sm text-destructive">{checkinMutation.error.message}</p>
+          )}
+        </div>
+      )}
+      {card.kind === "ongoing" && !checkinDisabled ? (
         <Suspense fallback={null}>
           <CheckinCriteriaEditor card={detail?.card ?? card} />
         </Suspense>
@@ -470,7 +497,7 @@ export function CardHeaderInfoCard({
         </div>
       </div>
 
-      {card.kind === "ongoing" && detail?.last_checkin && (
+      {card.kind === "ongoing" && !checkinDisabled && detail?.last_checkin && (
         <div className="space-y-1.5 rounded-lg border border-line/50 bg-canvas/50 p-2.5 text-xs">
           <div className="flex items-center justify-between gap-2">
             <div className="text-[11px] font-medium text-muted-foreground">

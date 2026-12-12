@@ -84,6 +84,7 @@ type UpdateCardInput struct {
 	Description         *string `json:"description,omitempty"`
 	BuiltInAgentEnabled *bool   `json:"builtin_agent_enabled,omitempty" jsonschema:"Whether CycleDock's built-in Cycle Agent may claim Turns on this Card. Set false to leave this Card for external MCP clients."`
 	CheckinCriteria     *string `json:"checkin_criteria,omitempty" jsonschema:"Ongoing cards only: saved natural-language check-in criteria. Empty string clears it."`
+	CheckinDisabled     *bool   `json:"checkin_disabled,omitempty" jsonschema:"Ongoing cards only: disable health check-in for this Card. When disabled the health field is no longer reported and check_in writes are rejected."`
 }
 
 type MoveCardInput struct {
@@ -168,6 +169,7 @@ type CardView struct {
 	BuiltInAgentEnabled   bool   `json:"builtin_agent_enabled"`
 	// CheckinCriteria 只在 Ongoing 卡配置过时返回，未配置为空。
 	CheckinCriteria      string `json:"checkin_criteria,omitempty"`
+	CheckinDisabled      bool   `json:"checkin_disabled"`
 	CurrentAttemptStatus string `json:"current_attempt_status,omitempty"`
 	PendingTurnCount     int64  `json:"pending_turn_count,omitempty"`
 }

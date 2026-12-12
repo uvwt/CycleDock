@@ -28,6 +28,8 @@ type updateCardToolInput struct {
 	RequiredConfirmations *int32  `json:"required_confirmations"`
 	// CheckinCriteria 是 Ongoing 卡的巡检判定条件（自然语言一句话），空串表示清除。
 	CheckinCriteria *string `json:"checkin_criteria"`
+	// CheckinDisabled 表示关闭该 Ongoing 卡的健康巡检，关闭后不再对外暴露健康状态。
+	CheckinDisabled *bool `json:"checkin_disabled"`
 }
 
 func cardToolView(card db.Card) map[string]any {
@@ -59,6 +61,10 @@ func cardToolView(card db.Card) map[string]any {
 	if card.CheckinCriteria.Valid && card.CheckinCriteria.String != "" {
 		out["checkin_criteria"] = card.CheckinCriteria.String
 	}
+	// 健康巡检开关只对 Ongoing 卡有意义，避免在讨论/Todo 的视图里制造无意义的 false。
+	if card.Kind == string(domain.CardKindOngoing) {
+		out["checkin_disabled"] = card.CheckinDisabled
+	}
 	return out
 }
 
@@ -78,7 +84,7 @@ func (r attemptToolRuntime) updateCardTool(ctx adkagent.Context, args map[string
 	// 不得静默丢弃受保护字段，否则混合请求可能只执行描述更新。
 	for key, value := range args {
 		switch key {
-		case "card_id", "title", "description", "pinned", "builtin_agent_enabled", "todo_state", "ongoing_state", "discussion_state", "required_confirmations", "checkin_criteria":
+		case "card_id", "title", "description", "pinned", "builtin_agent_enabled", "todo_state", "ongoing_state", "discussion_state", "required_confirmations", "checkin_criteria", "checkin_disabled":
 			if value == nil {
 				return nil, fmt.Errorf("invalid update_card arguments: %s cannot be null", key)
 			}
@@ -111,6 +117,7 @@ func (r attemptToolRuntime) updateCardTool(ctx adkagent.Context, args map[string
 		BuiltInAgentEnabled:   input.BuiltInAgentEnabled,
 		RequiredConfirmations: input.RequiredConfirmations,
 		CheckinCriteria:       input.CheckinCriteria,
+		CheckinDisabled:       input.CheckinDisabled,
 		TurnSource:            r.context.TurnSource,
 		Now:                   time.Now().UTC(),
 	}
@@ -214,6 +221,7 @@ func (r attemptToolRuntime) listCardsTool(ctx adkagent.Context, args map[string]
 			"description_summary":         item.DescriptionSummary,
 			"state":                       item.State,
 			"health":                      item.Health,
+			"checkin_disabled":            item.CheckinDisabled,
 			"current_attempt_status":      item.CurrentAttemptStatus,
 			"latest_attempt_status":       item.LatestAttemptStatus,
 			"pending_tool_approval_count": item.PendingToolApprovalCount,

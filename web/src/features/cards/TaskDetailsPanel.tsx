@@ -87,33 +87,35 @@ export function TaskDetailsPanel({
       {card.kind === "ongoing" && (
         <>
           <Section title="定时任务">
-            <div className="flex items-center justify-between gap-2 text-sm text-secondary-foreground">
-              <div className="flex items-center gap-2">
-                <span>健康状态：</span>
-                <OngoingHealthBadge health={detail.health} />
+            {!card.checkin_disabled && (
+              <div className="flex items-center justify-between gap-2 text-sm text-secondary-foreground">
+                <div className="flex items-center gap-2">
+                  <span>健康状态：</span>
+                  <OngoingHealthBadge health={detail.health} />
+                </div>
+                {(detail.health === "warning" || detail.health === "critical") && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await api.acknowledgeCheckin(card.id);
+                        await onChange();
+                        toast.success("已标记为已确认");
+                      } catch (err) {
+                        toast.error(
+                          err instanceof Error ? err.message : "状态更新失败",
+                        );
+                      }
+                    }}
+                    className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md bg-emerald-600 px-2 text-xs font-medium text-white shadow-2xs transition hover:bg-emerald-500 active:scale-95"
+                  >
+                    <Check className="size-3" />
+                    <span>已确认</span>
+                  </button>
+                )}
               </div>
-              {(detail.health === "warning" || detail.health === "critical") && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      await api.acknowledgeCheckin(card.id);
-                      await onChange();
-                      toast.success("已标记为已确认");
-                    } catch (err) {
-                      toast.error(
-                        err instanceof Error ? err.message : "状态更新失败",
-                      );
-                    }
-                  }}
-                  className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md bg-emerald-600 px-2 text-xs font-medium text-white shadow-2xs transition hover:bg-emerald-500 active:scale-95"
-                >
-                  <Check className="size-3" />
-                  <span>已确认</span>
-                </button>
-              )}
-            </div>
-            {detail.last_checkin && (
+            )}
+            {!card.checkin_disabled && detail.last_checkin && (
               <p className="mt-2 text-xs leading-5 text-faint">
                 最近巡检：{detail.last_checkin.content || "已记录"}
               </p>

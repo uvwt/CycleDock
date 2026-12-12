@@ -40,10 +40,15 @@ WHERE workspace_id = $1 AND card_id = $2
 ORDER BY sequence;
 
 -- name: LatestCheckin :one
-SELECT *
-FROM events
-WHERE workspace_id = $1
-  AND card_id = $2
-  AND event_type = 'checkin'
-ORDER BY sequence DESC
+SELECT e.*
+FROM events e
+JOIN cards c
+  ON c.workspace_id = e.workspace_id
+  AND c.id = e.card_id
+WHERE e.workspace_id = $1
+  AND e.card_id = $2
+  AND e.event_type = 'checkin'
+  -- 关闭健康巡检的卡片不再对外返回任何巡检结论；历史事件本身仍然保留在库里。
+  AND NOT c.checkin_disabled
+ORDER BY e.sequence DESC
 LIMIT 1;

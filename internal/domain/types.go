@@ -249,4 +249,7 @@ var (
 	ErrHumanRequired        = errors.New("human source required")
 	ErrInvalidTransition    = errors.New("invalid card state transition")
 	ErrBuiltInAgentDisabled = errors.New("built-in Cycle Agent is disabled")
+	// ErrCheckinDisabled 表示该卡片已关闭健康巡检：巡检写入必须整单拒绝，
+	// 既不能静默写入，也不能用 check-in_ack 之类旁路继续维护健康状态。
+	ErrCheckinDisabled = errors.New("card health check-in is disabled")
 )

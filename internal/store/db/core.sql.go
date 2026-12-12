@@ -20,7 +20,7 @@ INSERT INTO cards (
     builtin_agent_enabled
 )
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-RETURNING id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled, checkin_criteria
+RETURNING id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled, checkin_criteria, checkin_disabled
 `
 
 type CreateCardParams struct {
@@ -81,6 +81,7 @@ func (q *Queries) CreateCard(ctx context.Context, arg CreateCardParams) (Card, e
 		&i.NotificationsMuted,
 		&i.BuiltinAgentEnabled,
 		&i.CheckinCriteria,
+		&i.CheckinDisabled,
 	)
 	return i, err
 }
@@ -176,7 +177,7 @@ func (q *Queries) CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams
 }
 
 const getCard = `-- name: GetCard :one
-SELECT id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled, checkin_criteria
+SELECT id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled, checkin_criteria, checkin_disabled
 FROM cards
 WHERE workspace_id = $1 AND id = $2
 `
@@ -212,6 +213,7 @@ func (q *Queries) GetCard(ctx context.Context, arg GetCardParams) (Card, error) 
 		&i.NotificationsMuted,
 		&i.BuiltinAgentEnabled,
 		&i.CheckinCriteria,
+		&i.CheckinDisabled,
 	)
 	return i, err
 }
@@ -242,12 +244,17 @@ func (q *Queries) GetSource(ctx context.Context, arg GetSourceParams) (Source, e
 }
 
 const latestCheckin = `-- name: LatestCheckin :one
-SELECT id, sequence, workspace_id, card_id, event_type, actor_source_id, attempt_id, content, checkin_status, idempotency_key, request_hash, created_at, message, confirmation_round, source_card_id, tool_approval_id
-FROM events
-WHERE workspace_id = $1
-  AND card_id = $2
-  AND event_type = 'checkin'
-ORDER BY sequence DESC
+SELECT e.id, e.sequence, e.workspace_id, e.card_id, e.event_type, e.actor_source_id, e.attempt_id, e.content, e.checkin_status, e.idempotency_key, e.request_hash, e.created_at, e.message, e.confirmation_round, e.source_card_id, e.tool_approval_id
+FROM events e
+JOIN cards c
+  ON c.workspace_id = e.workspace_id
+  AND c.id = e.card_id
+WHERE e.workspace_id = $1
+  AND e.card_id = $2
+  AND e.event_type = 'checkin'
+  -- 关闭健康巡检的卡片不再对外返回任何巡检结论；历史事件本身仍然保留在库里。
+  AND NOT c.checkin_disabled
+ORDER BY e.sequence DESC
 LIMIT 1
 `
 
