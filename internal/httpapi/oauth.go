@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/uvwt/CycleDock/internal/auth"
 	"github.com/uvwt/CycleDock/internal/oauth"
 )
 
@@ -221,7 +220,7 @@ func (api *API) oauthAuthorizeForm(w http.ResponseWriter, r *http.Request) {
 	}
 
 	consentURL := oauthConsentPagePath + "?" + oauthConsentQueryValues(normalized, state).Encode()
-	if _, err := api.webIdentityFromCookie(r); err != nil {
+	if _, err := api.sessionFromRequest(w, r); err != nil {
 		http.Redirect(w, r, "/?return_to="+url.QueryEscape(consentURL), http.StatusFound)
 		return
 	}
@@ -351,7 +350,7 @@ func (api *API) oauthAuthorizeSubmit(w http.ResponseWriter, r *http.Request) {
 		api.handleOAuthAuthorizeValidationError(w, err)
 		return
 	}
-	identity, err := api.webIdentityFromCookie(r)
+	identity, err := api.sessionFromRequest(w, r)
 	if err != nil {
 		writeOAuthAuthorizeError(w, http.StatusUnauthorized, "login_required", "sign in to CycleDock before authorizing this client")
 		return
@@ -511,14 +510,6 @@ func (api *API) writeConsentValidationError(w http.ResponseWriter, err error) {
 		api.logger.Error("OAuth consent error", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "OAuth 授权服务暂时不可用")
 	}
-}
-
-func (api *API) webIdentityFromCookie(r *http.Request) (auth.Identity, error) {
-	cookie, err := r.Cookie(sessionCookieName)
-	if err != nil {
-		return auth.Identity{}, auth.ErrUnauthorized
-	}
-	return api.auth.Authenticate(r.Context(), cookie.Value)
 }
 
 func (api *API) handleOAuthAuthorizeValidationError(w http.ResponseWriter, err error) {

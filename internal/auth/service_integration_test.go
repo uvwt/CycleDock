@@ -102,10 +102,14 @@ func TestSelfHostedSessionStoresDigestAndAuthenticates(t *testing.T) {
 		t.Fatalf("web session must store SHA-256 digest only: len=%d", len(digest))
 	}
 
-	identity, err := service.Authenticate(ctx, session.Token)
+	authenticated, err := service.Authenticate(ctx, session.Token)
 	if err != nil {
 		t.Fatalf("authenticate: %v", err)
 	}
+	if authenticated.Renewed {
+		t.Fatal("fresh session must not be renewed on first authenticate")
+	}
+	identity := authenticated.Identity
 	if identity.HumanAccountID != session.Identity.HumanAccountID ||
 		identity.WorkspaceID != session.Identity.WorkspaceID ||
 		identity.SourceID != session.Identity.SourceID {

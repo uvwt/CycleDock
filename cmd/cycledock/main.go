@@ -89,8 +89,21 @@ func main() {
 	}
 
 	publicURL := strings.TrimRight(strings.TrimSpace(os.Getenv("CYCLEDOCK_PUBLIC_URL")), "/")
+	// 会话有效期可配置但保留安全缺省：单次 7 天、绝对生命周期 30 天，绝不出现无上限会话。
+	sessionTTL, err := envPositiveDuration("CYCLEDOCK_SESSION_TTL", auth.DefaultSessionTTL)
+	if err != nil {
+		logger.Error("configure web session TTL", "error", err)
+		os.Exit(1)
+	}
+	sessionMaxLifetime, err := envPositiveDuration("CYCLEDOCK_SESSION_MAX_LIFETIME", auth.DefaultSessionMaxLifetime)
+	if err != nil {
+		logger.Error("configure web session absolute lifetime", "error", err)
+		os.Exit(1)
+	}
 	authService, err := auth.New(pool, auth.Config{
-		AdminPassword: os.Getenv("CYCLEDOCK_ADMIN_PASSWORD"),
+		AdminPassword:      os.Getenv("CYCLEDOCK_ADMIN_PASSWORD"),
+		SessionTTL:         sessionTTL,
+		SessionMaxLifetime: sessionMaxLifetime,
 		OIDC: auth.OIDCConfig{
 			Issuer:    os.Getenv("CYCLEDOCK_OIDC_ISSUER"),
 			ClientID:  os.Getenv("CYCLEDOCK_OIDC_CLIENT_ID"),

@@ -51,6 +51,12 @@ Self-hosted password 只用于 Human Web，不作为 MCP OAuth 的替代品。
 - SameSite=Lax。
 - 数据库只存 token SHA-256 digest。
 - Session 绑定 Workspace + Human Source + expires_at。
+- 滑动续期：认证时若剩余有效期不足单次有效期（缺省 7 天）的一半，把 expires_at 推到 now + 单次有效期；
+  未达阈值只读库，不产生 UPDATE。
+- 绝对生命周期：expires_at 永不超过 created_at + 绝对上限（缺省 30 天），续期到上限后不再后延；
+  因此常用用户不会被 7 天强制重登，同时也不存在无上限会话。
+- 续期发生时 HTTP 层同步重设浏览器 Cookie（Expires / MaxAge 与新到期时间一致），避免 Cookie 先于服务端会话失效。
+- 两个窗口可用 `CYCLEDOCK_SESSION_TTL` / `CYCLEDOCK_SESSION_MAX_LIFETIME` 配置（Go duration 语法，如 `168h`）。
 
 业务请求中的 workspace_id / source_id 不可信；由 Session 决定。
 

@@ -217,6 +217,29 @@ func (q *Queries) DeleteWebSession(ctx context.Context, tokenDigest []byte) erro
 	return err
 }
 
+const extendWebSessionExpiry = `-- name: ExtendWebSessionExpiry :execrows
+UPDATE web_sessions
+SET expires_at = $1
+WHERE token_digest = $2
+  AND expires_at > now()
+  AND expires_at < $1
+`
+
+type ExtendWebSessionExpiryParams struct {
+	ExpiresAt   sqldb.Timestamptz `json:"expires_at"`
+	TokenDigest []byte            `json:"token_digest"`
+}
+
+// 会话滑动续期：只把尚未过期且新到期时间更晚的会话往前推，避免并发请求互相把
+// expires_at 写回旧值，也让调用方可以用受影响行数判断本次是否需要重设浏览器 Cookie。
+func (q *Queries) ExtendWebSessionExpiry(ctx context.Context, arg ExtendWebSessionExpiryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, extendWebSessionExpiry, arg.ExpiresAt, arg.TokenDigest)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getFirstWorkspace = `-- name: GetFirstWorkspace :one
 SELECT id, name, created_at, updated_at
 FROM workspaces
@@ -377,7 +400,8 @@ SELECT
     w.name AS workspace_name,
     s.name AS source_name,
     s.kind AS source_kind,
-    ws.expires_at
+    ws.expires_at,
+    ws.created_at
 FROM web_sessions ws
 JOIN human_accounts ha
   ON ha.id = ws.human_account_id
@@ -405,6 +429,7 @@ type GetWebSessionIdentityRow struct {
 	SourceName     string            `json:"source_name"`
 	SourceKind     string            `json:"source_kind"`
 	ExpiresAt      sqldb.Timestamptz `json:"expires_at"`
+	CreatedAt      sqldb.Timestamptz `json:"created_at"`
 }
 
 func (q *Queries) GetWebSessionIdentity(ctx context.Context, tokenDigest []byte) (GetWebSessionIdentityRow, error) {
@@ -421,6 +446,7 @@ func (q *Queries) GetWebSessionIdentity(ctx context.Context, tokenDigest []byte)
 		&i.SourceName,
 		&i.SourceKind,
 		&i.ExpiresAt,
+		&i.CreatedAt,
 	)
 	return i, err
 }
