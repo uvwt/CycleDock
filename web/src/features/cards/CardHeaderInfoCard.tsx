@@ -1,4 +1,4 @@
-import { Suspense, lazy, useMemo, useState } from "react";
+import { Suspense, lazy, useId, useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Link2, ListChecks, Calendar, Activity, Bell, BellOff, Bot, BotOff, Check, CheckCircle2, Clock, AlertCircle, X, ChevronDown, ChevronUp } from "lucide-react";
 import { toast } from "sonner";
@@ -19,7 +19,7 @@ import { useCardNotificationMute } from "../../shared/lib/useCardNotificationMut
 import { useAgentStatus } from "../models/useAgentStatus";
 import type { TaskProgress } from "../../shared/realtime/cardStreamState";
 import { Badge } from "../../shared/ui/badge";
-import { Spinner } from "../../shared/ui/components";
+import { Spinner, Switch } from "../../shared/ui/components";
 import { OngoingHealthBadge } from "../../shared/ui/OngoingHealthBadge";
 import { CardStatusSwitch } from "./CardStatusSwitch";
 import { CardToolWhitelistsSection } from "./CardToolWhitelistsSection";
@@ -195,6 +195,7 @@ export function CardHeaderInfoCard({
   const navigate = useNavigate();
 
   const checkinDisabled = detail?.card.checkin_disabled ?? card.checkin_disabled ?? false;
+  const checkinToggleID = useId();
   const checkinMutation = useMutation({
     mutationFn: (disabled: boolean) => api.setCheckinDisabled(card.id, disabled),
     onSuccess: async () => {
@@ -345,18 +346,21 @@ export function CardHeaderInfoCard({
         <CardDescriptionCollapsible description={card.description.trim()} />
       ) : null}
 
-      {/* Ongoing 巡检判定条件：描述写查什么，这里写如何判定健康与异常 */}
+      {/* Ongoing 健康巡检开关：关闭后不再展示健康状态，也不再接受巡检写入 */}
       {card.kind === "ongoing" && (
-        <div>
-          <label className="flex items-center gap-2 text-sm">
-            <input
-              type="checkbox"
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-3 text-sm text-secondary-foreground">
+            <label htmlFor={checkinToggleID} className="cursor-pointer select-none">
+              {t("关闭健康巡检")}
+            </label>
+            <Switch
+              id={checkinToggleID}
+              aria-label={t("关闭健康巡检")}
               checked={checkinDisabled}
               disabled={checkinMutation.isPending}
-              onChange={(event) => checkinMutation.mutate(event.currentTarget.checked)}
+              onCheckedChange={(checked) => checkinMutation.mutate(Boolean(checked))}
             />
-            {t("关闭健康巡检")}
-          </label>
+          </div>
           {checkinMutation.isError && (
             <p role="alert" className="text-sm text-destructive">{checkinMutation.error.message}</p>
           )}
