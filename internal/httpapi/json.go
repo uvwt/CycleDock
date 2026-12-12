@@ -92,6 +92,8 @@ func (api *API) handleError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, domain.ErrHumanRequired):
 		writeError(w, http.StatusForbidden, "human_required", "this action requires a human")
+	case errors.Is(err, domain.ErrCheckinDisabled):
+		writeError(w, http.StatusConflict, "checkin_disabled", err.Error())
 	case errors.Is(err, domain.ErrInvalidTransition):
 		writeError(w, http.StatusConflict, "invalid_transition", err.Error())
 	default:

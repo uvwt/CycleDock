@@ -635,13 +635,18 @@ func (s *Store) AddAttemptEvent(ctx context.Context, p AttemptEventParams) (uuid
 			return uuid.Nil, false, fmt.Errorf("valid check-in status required")
 		}
 		var kind string
+		var checkinDisabled bool
 		if err := tx.QueryRow(ctx, `
-			SELECT kind FROM cards WHERE workspace_id=$1 AND id=$2
-		`, p.WorkspaceID, p.CardID).Scan(&kind); err != nil {
+			SELECT kind, checkin_disabled FROM cards WHERE workspace_id=$1 AND id=$2
+		`, p.WorkspaceID, p.CardID).Scan(&kind, &checkinDisabled); err != nil {
 			return uuid.Nil, false, err
 		}
 		if kind != string(domain.CardKindOngoing) {
 			return uuid.Nil, false, fmt.Errorf("%w: check-in requires ongoing card", domain.ErrInvalidTransition)
+		}
+		// 关闭健康巡检的卡片必须整单拒绝：既不静默写入，也不假装成功。
+		if checkinDisabled {
+			return uuid.Nil, false, fmt.Errorf("%w: this card has check-in disabled", domain.ErrCheckinDisabled)
 		}
 	}
 

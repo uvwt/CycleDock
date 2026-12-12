@@ -209,13 +209,15 @@ func (s *Store) ListProjectActivityAgents(
 	return s.queries.ListActivityAgents(ctx, workspaceID)
 }
 
-// UpdateCardParams 描述卡片可编辑字段（文本与卡片级内置 Agent 开关）的原子更新参数。
+// UpdateCardParams 描述卡片可编辑字段（文本、卡片级内置 Agent 开关与健康巡检开关）的原子更新参数。
 type UpdateCardParams struct {
 	Title               *string
 	Description         *string
 	BuiltInAgentEnabled *bool
 	// CheckinCriteria 为 nil 表示不改动；指向空白表示清除配置，仅 Ongoing 卡片可写。
 	CheckinCriteria *string
+	// CheckinDisabled 为 nil 表示不改动；仅 Ongoing 卡片可写，关闭后该卡不再对外暴露健康状态。
+	CheckinDisabled *bool
 }
 
 func (s *Store) UpdateCardText(
@@ -236,7 +238,7 @@ func (s *Store) UpdateCard(
 	workspaceID, cardID uuid.UUID,
 	p UpdateCardParams,
 ) (db.Card, error) {
-	if p.Title == nil && p.Description == nil && p.BuiltInAgentEnabled == nil && p.CheckinCriteria == nil {
+	if p.Title == nil && p.Description == nil && p.BuiltInAgentEnabled == nil && p.CheckinCriteria == nil && p.CheckinDisabled == nil {
 		return db.Card{}, fmt.Errorf("%w: at least one field is required", domain.ErrConflict)
 	}
 	tx, err := s.pool.Begin(ctx)
@@ -330,6 +332,21 @@ func (s *Store) UpdateCard(
 		}
 		card, err = q.UpdateCardCheckinCriteria(ctx, db.UpdateCardCheckinCriteriaParams{
 			CheckinCriteria: value,
+			WorkspaceID:     workspaceID,
+			ID:              cardID,
+		})
+		if err != nil {
+			return db.Card{}, err
+		}
+	}
+
+	// 关闭健康巡检只属于 Ongoing 卡：Discussion/Todo 没有健康语义，不允许设置该开关。
+	if p.CheckinDisabled != nil {
+		if current.Kind != string(domain.CardKindOngoing) {
+			return db.Card{}, fmt.Errorf("%w: health check-in switch requires ongoing card", domain.ErrInvalidTransition)
+		}
+		card, err = q.SetCardCheckinDisabled(ctx, db.SetCardCheckinDisabledParams{
+			CheckinDisabled: *p.CheckinDisabled,
 			WorkspaceID:     workspaceID,
 			ID:              cardID,
 		})

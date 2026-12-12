@@ -35,6 +35,8 @@ type UpdateCardFromAttemptParams struct {
 	// CheckinCriteria 为 nil 表示不改动；空串表示清除（仅 Ongoing 卡可用）。
 	// 是否允许本轮改写由 TurnSource 与当前已存条件共同决定，见 domain.CheckinCriteriaWriteDecision。
 	CheckinCriteria *string
+	// CheckinDisabled 为 nil 表示不改动；仅 Ongoing 卡可写，关闭后该卡不再对外暴露健康状态。
+	CheckinDisabled *bool
 	// TurnSource 是当前 Attempt 所属 Turn 的来源，用于约束判定条件的写入时机。
 	TurnSource domain.TurnSource
 	Now        time.Time
@@ -64,7 +66,8 @@ func (s *Store) UpdateCardFromAgentAttempt(
 		p.OngoingState == nil &&
 		p.DiscussionState == nil &&
 		p.RequiredConfirmations == nil &&
-		p.CheckinCriteria == nil {
+		p.CheckinCriteria == nil &&
+		p.CheckinDisabled == nil {
 		return UpdateCardFromAttemptResult{}, fmt.Errorf("%w: at least one card field must be provided", domain.ErrConflict)
 	}
 
@@ -176,6 +179,10 @@ func (s *Store) UpdateCardFromAgentAttempt(
 	}
 
 	kind := domain.CardKind(current.Kind)
+	// 健康巡检开关只属于 Ongoing 卡：Discussion/Todo 没有健康语义。
+	if p.CheckinDisabled != nil && kind != domain.CardKindOngoing {
+		return UpdateCardFromAttemptResult{}, fmt.Errorf("%w: health check-in switch requires ongoing card", domain.ErrInvalidTransition)
+	}
 	switch kind {
 	case domain.CardKindTodo:
 		if p.OngoingState != nil || p.DiscussionState != nil {
@@ -252,6 +259,12 @@ func (s *Store) UpdateCardFromAgentAttempt(
 	newBuiltInAgentEnabled := current.BuiltinAgentEnabled
 	if p.BuiltInAgentEnabled != nil && *p.BuiltInAgentEnabled != current.BuiltinAgentEnabled {
 		newBuiltInAgentEnabled = *p.BuiltInAgentEnabled
+		metadataChanged = true
+	}
+
+	newCheckinDisabled := current.CheckinDisabled
+	if p.CheckinDisabled != nil && *p.CheckinDisabled != current.CheckinDisabled {
+		newCheckinDisabled = *p.CheckinDisabled
 		metadataChanged = true
 	}
 
@@ -391,9 +404,10 @@ func (s *Store) UpdateCardFromAgentAttempt(
 			    pinned_at = $5,
 			    required_confirmations = $6,
 			    builtin_agent_enabled = $7,
+			    checkin_disabled = $8,
 			    updated_at = now()
 			WHERE workspace_id = $1 AND id = $2
-		`, p.WorkspaceID, p.TargetCardID, newTitle, newDesc, newPinnedAt, newRequiredConfirmations, newBuiltInAgentEnabled); err != nil {
+		`, p.WorkspaceID, p.TargetCardID, newTitle, newDesc, newPinnedAt, newRequiredConfirmations, newBuiltInAgentEnabled, newCheckinDisabled); err != nil {
 			return UpdateCardFromAttemptResult{}, mapConstraintError(err)
 		}
 	}

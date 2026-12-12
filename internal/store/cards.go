@@ -472,15 +472,20 @@ func (s *Store) AcknowledgeCheckin(
 	}
 
 	var kind string
+	var checkinDisabled bool
 	if err := tx.QueryRow(ctx, `
-		SELECT kind
+		SELECT kind, checkin_disabled
 		FROM cards
 		WHERE workspace_id = $1 AND id = $2
-	`, workspaceID, cardID).Scan(&kind); err != nil {
+	`, workspaceID, cardID).Scan(&kind, &checkinDisabled); err != nil {
 		return err
 	}
 	if domain.CardKind(kind) != domain.CardKindOngoing {
 		return domain.ErrInvalidTransition
+	}
+
+	if checkinDisabled {
+		return domain.ErrCheckinDisabled
 	}
 
 	var latestSeq int64

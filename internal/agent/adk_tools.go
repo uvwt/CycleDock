@@ -291,6 +291,9 @@ func (r attemptToolRuntime) internalHandler(
 				Checkin:        &status,
 				IdempotencyKey: stringArg(args, "idempotency_key"),
 			})
+			if errors.Is(err, domain.ErrCheckinDisabled) {
+				return map[string]any{"error": "CHECKIN_DISABLED: this card has health check-in disabled; finish without check_in"}, nil
+			}
 			if err != nil {
 				return nil, err
 			}

@@ -131,6 +131,8 @@ func stableToolError(err error) error {
 		return errors.New("ATTEMPT_NOT_CURRENT: attempt is no longer current or is owned by another source")
 	case errors.Is(err, domain.ErrHumanRequired):
 		return errors.New("HUMAN_REQUIRED: this action is reserved for a human")
+	case errors.Is(err, domain.ErrCheckinDisabled):
+		return errors.New("CHECKIN_DISABLED: this card has health check-in disabled; finish the work without check_in, or re-enable check-in first")
 	case errors.Is(err, domain.ErrInvalidTransition):
 		return errors.New("INVALID_TRANSITION: the requested state transition is not allowed")
 	case errors.Is(err, domain.ErrConflict):

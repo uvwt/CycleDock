@@ -104,6 +104,7 @@ type Card struct {
 	NotificationsMuted    bool              `json:"notifications_muted"`
 	BuiltinAgentEnabled   bool              `json:"builtin_agent_enabled"`
 	CheckinCriteria       sqldb.Text        `json:"checkin_criteria"`
+	CheckinDisabled       bool              `json:"checkin_disabled"`
 }
 
 type CardAttachment struct {

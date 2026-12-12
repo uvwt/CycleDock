@@ -85,8 +85,8 @@ func TestFinalBaselineUsesOnlyTurnAttemptExecutionSchema(t *testing.T) {
 	`).Scan(&migrationVersion); err != nil {
 		t.Fatal(err)
 	}
-	if migrationVersion != 60 {
-		t.Fatalf("migration version=%d want 60", migrationVersion)
+	if migrationVersion != 61 {
+		t.Fatalf("migration version=%d want 61", migrationVersion)
 	}
 }
 

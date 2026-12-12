@@ -44,11 +44,11 @@ function resolvedOngoingState(card: Pick<Card, "ongoing_state">): OngoingState {
  * 已暂停、已归档或已人工确认（acknowledged）的卡片不占异常置顶位。
  */
 export function isPlanAttentionCard(
-  card: Pick<Card, "kind" | "ongoing_state" | "health">,
+  card: Pick<Card, "kind" | "ongoing_state" | "health" | "checkin_disabled">,
 ): boolean {
   if (card.kind !== "ongoing") return false;
   if (resolvedOngoingState(card) !== "active") return false;
-  return card.health === "critical" || card.health === "warning";
+  return !card.checkin_disabled && (card.health === "critical" || card.health === "warning");
 }
 
 function isPlanRunning(

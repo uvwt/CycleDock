@@ -197,8 +197,9 @@ func updateCardHandler(dataStore *store.Store) mcp.ToolHandlerFor[UpdateCardInpu
 		if err != nil {
 			return nil, CardOutput{}, err
 		}
-		if input.Title == nil && input.Description == nil && input.BuiltInAgentEnabled == nil && input.CheckinCriteria == nil {
-			return nil, CardOutput{}, errors.New("INVALID_REQUEST: at least one of title, description, builtin_agent_enabled or checkin_criteria is required")
+		if input.Title == nil && input.Description == nil && input.BuiltInAgentEnabled == nil &&
+			input.CheckinCriteria == nil && input.CheckinDisabled == nil {
+			return nil, CardOutput{}, errors.New("INVALID_REQUEST: at least one of title, description, builtin_agent_enabled, checkin_criteria or checkin_disabled is required")
 		}
 		var params store.UpdateCardParams
 		if input.Title != nil {
@@ -214,6 +215,7 @@ func updateCardHandler(dataStore *store.Store) mcp.ToolHandlerFor[UpdateCardInpu
 		}
 		params.BuiltInAgentEnabled = input.BuiltInAgentEnabled
 		params.CheckinCriteria = input.CheckinCriteria
+		params.CheckinDisabled = input.CheckinDisabled
 
 		card, err := dataStore.UpdateCard(ctx, actor.WorkspaceID, cardID, params)
 		if err != nil {
@@ -542,7 +544,8 @@ func cardView(card db.Card, projectName, health string) CardView {
 		ID: card.ID.String(), ProjectID: card.ProjectID.String(), ProjectName: projectName,
 		Kind: card.Kind, Title: card.Title, Description: card.Description,
 		RequiredConfirmations: card.RequiredConfirmations, BuiltInAgentEnabled: card.BuiltinAgentEnabled,
-		Health: health,
+		Health:          health,
+		CheckinDisabled: card.CheckinDisabled,
 	}
 	if card.DiscussionState.Valid {
 		view.DiscussionState = card.DiscussionState.String
@@ -568,6 +571,7 @@ func cardSummaryView(card db.ListWorkspaceCardSummariesRow) CardView {
 		Kind: card.Kind, Title: card.Title, Description: card.Description,
 		RequiredConfirmations: card.RequiredConfirmations, BuiltInAgentEnabled: card.BuiltinAgentEnabled,
 		Health:           card.Health,
+		CheckinDisabled:  card.CheckinDisabled,
 		PendingTurnCount: card.PendingTurnCount,
 	}
 	if card.DiscussionState.Valid {

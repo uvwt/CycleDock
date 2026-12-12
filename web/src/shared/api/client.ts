@@ -265,6 +265,8 @@ export const api = {
     request<Card>(`/cards/${id}`, "PATCH", { title, description }),
   updateCardCheckinCriteria: (id: string, criteria: string | null) =>
     request<Card>(`/cards/${id}`, "PATCH", { checkin_criteria: criteria }),
+  setCheckinDisabled: (id: string, disabled: boolean) =>
+    request<Card>(`/cards/${id}`, "PATCH", { checkin_disabled: disabled }),
   pinCard: (id: string, pinned: boolean) =>
     request<Card>(`/cards/${id}/pin`, "POST", { pinned }),
   toggleCardNotifications: (id: string, muted: boolean) =>

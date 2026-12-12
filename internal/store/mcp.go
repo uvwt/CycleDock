@@ -597,11 +597,12 @@ func (s *Store) AddAgentCheckIn(
 	}
 
 	var kind, ongoingState string
+	var checkinDisabled bool
 	if err := tx.QueryRow(ctx, `
-		SELECT kind, COALESCE(ongoing_state, '')
+		SELECT kind, COALESCE(ongoing_state, ''), checkin_disabled
 		FROM cards
 		WHERE workspace_id = $1 AND id = $2
-	`, p.WorkspaceID, p.CardID).Scan(&kind, &ongoingState); err != nil {
+	`, p.WorkspaceID, p.CardID).Scan(&kind, &ongoingState, &checkinDisabled); err != nil {
 		if errors.Is(err, sqldb.ErrNoRows) {
 			return uuid.Nil, false, domain.ErrNotFound
 		}
@@ -609,6 +610,10 @@ func (s *Store) AddAgentCheckIn(
 	}
 	if kind != string(domain.CardKindOngoing) {
 		return uuid.Nil, false, fmt.Errorf("%w: check-in requires ongoing card", domain.ErrInvalidTransition)
+	}
+	// 关闭健康巡检的卡片必须整单拒绝：既不静默写入，也不假装成功。
+	if checkinDisabled {
+		return uuid.Nil, false, fmt.Errorf("%w: this card has check-in disabled", domain.ErrCheckinDisabled)
 	}
 	if ongoingState != string(domain.OngoingStateActive) {
 		return uuid.Nil, false, fmt.Errorf("%w: ongoing card must be active to check in", domain.ErrInvalidTransition)

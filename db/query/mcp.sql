@@ -18,6 +18,7 @@ SELECT
         WHERE e.workspace_id = c.workspace_id
           AND e.card_id = c.id
           AND e.event_type = 'checkin'
+          AND NOT c.checkin_disabled
         ORDER BY e.sequence DESC
         LIMIT 1
     ), 'unknown')::text AS health,
@@ -112,6 +113,10 @@ FROM (
      AND s.id = e.actor_source_id
     WHERE e.workspace_id = sqlc.arg(workspace_id)
       AND e.card_id = sqlc.arg(card_id)
+      AND (e.event_type NOT IN ('checkin', 'checkin_ack') OR NOT EXISTS (
+        SELECT 1 FROM cards c WHERE c.workspace_id = e.workspace_id
+          AND c.id = e.card_id AND c.checkin_disabled
+      ))
     ORDER BY e.sequence DESC
     LIMIT sqlc.arg(event_limit)
 ) recent

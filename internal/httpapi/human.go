@@ -187,6 +187,7 @@ type cardResponse struct {
 	BuiltinAgentEnabled      bool       `json:"builtin_agent_enabled"`
 	// CheckinCriteria 是 Ongoing 卡的巡检判定条件（自然语言），未配置时返回 null。
 	CheckinCriteria *string   `json:"checkin_criteria"`
+	CheckinDisabled bool      `json:"checkin_disabled"`
 	CreatedAt       time.Time `json:"created_at"`
 	UpdatedAt       time.Time `json:"updated_at"`
 
@@ -1182,11 +1183,12 @@ func (api *API) updateCard(w http.ResponseWriter, r *http.Request) {
 		BuiltInAgentEnabled *bool   `json:"builtin_agent_enabled,omitempty"`
 		// checkin_criteria 使用 RawMessage 区分「未提交」与显式 null（清除配置）。
 		CheckinCriteria json.RawMessage `json:"checkin_criteria,omitempty"`
+		CheckinDisabled *bool           `json:"checkin_disabled,omitempty"`
 	}
 	if !decodeJSON(w, r, &request) {
 		return
 	}
-	if request.Title == nil && request.Description == nil && request.BuiltInAgentEnabled == nil && request.CheckinCriteria == nil {
+	if request.Title == nil && request.Description == nil && request.BuiltInAgentEnabled == nil && request.CheckinCriteria == nil && request.CheckinDisabled == nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "at least one field must be provided")
 		return
 	}
@@ -1204,6 +1206,7 @@ func (api *API) updateCard(w http.ResponseWriter, r *http.Request) {
 		params.Description = &desc
 	}
 	params.BuiltInAgentEnabled = request.BuiltInAgentEnabled
+	params.CheckinDisabled = request.CheckinDisabled
 	if request.CheckinCriteria != nil {
 		// 显式 null 与空串都表示清除已保存的判定条件。
 		criteria := ""
@@ -2060,6 +2063,7 @@ func cardToResponse(card db.Card) cardResponse {
 		Title: card.Title, Description: card.Description,
 		NotificationsMuted:  card.NotificationsMuted,
 		BuiltinAgentEnabled: card.BuiltinAgentEnabled,
+		CheckinDisabled:     card.CheckinDisabled,
 		CreatedAt:           card.CreatedAt.Time, UpdatedAt: card.UpdatedAt.Time,
 	}
 	if card.CheckinCriteria.Valid && card.CheckinCriteria.String != "" {
@@ -2123,6 +2127,7 @@ func cardSummaryToResponse(card db.ListProjectCardSummariesRow) cardResponse {
 		Title: card.Title, Description: card.Description,
 		NotificationsMuted:  card.NotificationsMuted,
 		BuiltinAgentEnabled: card.BuiltinAgentEnabled,
+		CheckinDisabled:     card.CheckinDisabled,
 		Health:              card.Health, CreatedAt: card.CreatedAt.Time, UpdatedAt: card.UpdatedAt.Time,
 		LatestMessageSequence:    &latestMessageSequence,
 		LastReadMessageSequence:  &lastReadMessageSequence,
@@ -2176,6 +2181,7 @@ func activeCardSummaryToResponse(card db.ListProjectActiveCardSummariesRow) card
 		Title: card.Title, Description: card.Description,
 		NotificationsMuted:  card.NotificationsMuted,
 		BuiltinAgentEnabled: card.BuiltinAgentEnabled,
+		CheckinDisabled:     card.CheckinDisabled,
 		Health:              card.Health, CreatedAt: card.CreatedAt.Time, UpdatedAt: card.UpdatedAt.Time,
 		LatestMessageSequence:    &latestMessageSequence,
 		LastReadMessageSequence:  &lastReadMessageSequence,
@@ -2229,6 +2235,7 @@ func doneCardSummaryToResponse(card db.ListProjectDoneCardsPagedRow) cardRespons
 		Title: card.Title, Description: card.Description,
 		NotificationsMuted:  card.NotificationsMuted,
 		BuiltinAgentEnabled: card.BuiltinAgentEnabled,
+		CheckinDisabled:     card.CheckinDisabled,
 		Health:              card.Health, CreatedAt: card.CreatedAt.Time, UpdatedAt: card.UpdatedAt.Time,
 		LatestMessageSequence:    &latestMessageSequence,
 		LastReadMessageSequence:  &lastReadMessageSequence,
