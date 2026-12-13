@@ -351,6 +351,9 @@ function SortableRouteEditor({
         api_key_env: route.api_key_env,
         route_id: route.id,
         reasoning_effort: route.reasoning_effort || "",
+        // 与服务端保存路径同一份草稿：没保存先测连接时也要带上后缀兼容勾选，
+        // 否则测出来的下发方式和真正聊天会不一致。
+        reasoning_suffix_compatible: route.reasoning_suffix_compatible,
       }),
     onSuccess: (result) =>
       toast[result.ok ? "success" : "warning"](result.message),
@@ -487,6 +490,11 @@ function SortableRouteEditor({
                   api_key: "",
                   api_key_env: selected.api_key_env,
                   api_key_configured: selected.api_key_configured,
+                  // 换服务商后同一个模型名就不再是同一个模型：旧的 CPA 后缀授权与档位都要重新判定，
+                  // 不然同名普通模型会继承上一个服务商的授权。
+                  reasoning_suffix_compatible: undefined,
+                  reasoning_effort: undefined,
+                  reasoning_levels: undefined,
                 });
               }}
               aria-label="服务商 Endpoint"

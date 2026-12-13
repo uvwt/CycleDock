@@ -376,4 +376,172 @@ func TestReasoningLevelsSurviveColdStartResave(t *testing.T) {
 	if len(resavedBody.Routes[0].ReasoningLevels) != 3 {
 		t.Fatalf("冷启动后档位列表 = %+v, want 3 档", resavedBody.Routes[0].ReasoningLevels)
 	}
+
+	// 能力与下发方式必须成对保留：只留档位、丢掉下发方式，请求里就看不到已选的 high。
+	stored := readStoredRouteReasoning(t, pool, routeID)
+	if stored.effort != "high" || stored.delivery != modelclient.ReasoningDeliveryChatField {
+		t.Fatalf("冷启动落库 effort=%q delivery=%q, want high/%q",
+			stored.effort, stored.delivery, modelclient.ReasoningDeliveryChatField)
+	}
+	request := sendChatWithStoredRoute(t, upstream, stored, stored.effort)
+	if got := request["model"]; got != "gpt-6.3-astra" {
+		t.Fatalf("冷启动后请求模型名 = %v, want gpt-6.3-astra（不得拼后缀）", got)
+	}
+	if got := request["reasoning_effort"]; got != "high" {
+		t.Fatalf("冷启动后请求 reasoning_effort = %v, want high", got)
+	}
+
+	// 反证：目录恢复可用且上游明确没有声明，属于“确认不支持”，不能再沿用旧结论。
+	upstream.setModelsBody(`{"data":[{"id":"gpt-6.3-astra"}]}`)
+	rejected := saveSingleRoute(t, coldHandler, coldCookie, routeBody)
+	if rejected.Code != http.StatusBadRequest {
+		t.Fatalf("确认不支持后仍接受了档位: %d %s", rejected.Code, rejected.Body.String())
+	}
+}
+
+// enqueueCommentWithEffort 入队一条“带着当前档位”的留言，模拟“选完立刻发送”，
+// 此时卡片上的会话覆盖可能还没落库。
+func enqueueCommentWithEffort(
+	t *testing.T,
+	handler http.Handler,
+	cookie *http.Cookie,
+	cardID, key, content, effort string,
+) string {
+	t.Helper()
+	recorder := doJSON(t, handler, http.MethodPost, "/api/v1/cards/"+cardID+"/comments",
+		map[string]any{
+			"content": content, "dispatch_mode": "enqueue", "reasoning_effort": effort,
+		}, cookie, map[string]string{"Idempotency-Key": key})
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("enqueue comment with effort %q: %d %s", effort, recorder.Code, recorder.Body.String())
+	}
+	var body struct {
+		TurnID string `json:"turn_id"`
+	}
+	decodeRecorder(t, recorder, &body)
+	if body.TurnID == "" {
+		t.Fatalf("enqueue comment with effort %q returned empty turn id", effort)
+	}
+	return body.TurnID
+}
+
+// TestReasoningSelectionCarriesIntoEnqueuedTurn 覆盖“选档即发”：
+// 选择器的保存是异步的，发言本身必须带着刚选的档位，否则这一轮用的还是上一档。
+func TestReasoningSelectionCarriesIntoEnqueuedTurn(t *testing.T) {
+	handler, pool, _ := newHTTPIntegration(t)
+	cookie := loginOwnerCookie(t, handler)
+	upstream := newFakeReasoningUpstream(t,
+		`{"data":[{"id":"gpt-6.3-astra","supported_reasoning_levels":["low","medium","high"]}]}`)
+	routeID := uuid.NewString()
+	saved := saveSingleRoute(t, handler, cookie, map[string]any{
+		"id": routeID, "enabled": true, "provider_type": "openai_compatible",
+		"provider_base_url": upstream.baseURL(), "model": "gpt-6.3-astra",
+		"reasoning_effort": "",
+	})
+	if saved.Code != http.StatusOK {
+		t.Fatalf("保存路由: %d %s", saved.Code, saved.Body.String())
+	}
+	card := createTestDiscussion(t, handler, cookie, "Reasoning Carry")
+
+	// 卡片覆盖仍是空：发言自带 high，入队时必须按 high 定格。
+	turnID := enqueueCommentWithEffort(t, handler, cookie, card.ID, "carry-high", "carry", "high")
+	var snapshot string
+	if err := pool.QueryRow(context.Background(),
+		`SELECT reasoning_effort FROM card_turns WHERE id = $1`,
+		uuid.MustParse(turnID)).Scan(&snapshot); err != nil {
+		t.Fatalf("读取入队档位: %v", err)
+	}
+	if snapshot != "high" {
+		t.Fatalf("入队档位 = %q, want high（选完立刻发送不该沿用上一档）", snapshot)
+	}
+	// 真实请求：按落库路由 + 这一轮定格的档位构造，档位必须真的出现在请求里。
+	stored := readStoredRouteReasoning(t, pool, routeID)
+	request := sendChatWithStoredRoute(t, upstream, stored, snapshot)
+	if got := request["model"]; got != "gpt-6.3-astra" {
+		t.Fatalf("请求模型名 = %v, want gpt-6.3-astra", got)
+	}
+	if got := request["reasoning_effort"]; got != "high" {
+		t.Fatalf("请求 reasoning_effort = %v, want high", got)
+	}
+
+	// 恢复默认要能在同一条路径上生效：空字符串表示这次发言跟随路由默认。
+	turnReset := enqueueCommentWithEffort(t, handler, cookie, card.ID, "carry-default", "reset", "")
+	if err := pool.QueryRow(context.Background(),
+		`SELECT reasoning_effort FROM card_turns WHERE id = $1`,
+		uuid.MustParse(turnReset)).Scan(&snapshot); err != nil {
+		t.Fatalf("读取恢复默认后的入队档位: %v", err)
+	}
+	if snapshot != "" {
+		t.Fatalf("恢复默认后入队档位 = %q, want empty", snapshot)
+	}
+
+	// 携带一个当前模型不支持的档位：直接拒绝，不能悄悄降级成别的档位。
+	unsupported := doJSON(t, handler, http.MethodPost, "/api/v1/cards/"+card.ID+"/comments",
+		map[string]any{
+			"content": "unsupported", "dispatch_mode": "enqueue", "reasoning_effort": "max",
+		}, cookie, map[string]string{"Idempotency-Key": "carry-unsupported"})
+	if unsupported.Code != http.StatusBadRequest {
+		t.Fatalf("不支持的档位应被拒绝: %d %s", unsupported.Code, unsupported.Body.String())
+	}
+}
+
+// TestProviderTestConnectionMatchesSavedDelivery 覆盖设置页“没保存先测连接”：
+// 同一份草稿必须得到和保存路径相同的下发方式，否则测的时候不带档位、真跑却带上。
+func TestProviderTestConnectionMatchesSavedDelivery(t *testing.T) {
+	handler, _, _ := newHTTPIntegration(t)
+	cookie := loginOwnerCookie(t, handler)
+
+	t.Run("普通服务声明档位：按标准字段下发", func(t *testing.T) {
+		upstream := newFakeReasoningUpstream(t,
+			`{"data":[{"id":"gpt-6.3-astra","supported_reasoning_levels":["low","medium","high"]}]}`)
+		tested := doJSON(t, handler, http.MethodPost, "/api/v1/agent/provider-test", map[string]any{
+			"provider_type": "openai_compatible", "provider_base_url": upstream.baseURL(),
+			"model": "gpt-6.3-astra", "reasoning_effort": "high",
+			"reasoning_suffix_compatible": false,
+		}, cookie, nil)
+		if tested.Code != http.StatusOK {
+			t.Fatalf("测试连接: %d %s", tested.Code, tested.Body.String())
+		}
+		request := upstream.lastChatRequest(t)
+		if got := request["model"]; got != "gpt-6.3-astra" {
+			t.Fatalf("测试请求模型名 = %v, want gpt-6.3-astra（不得拼后缀）", got)
+		}
+		if got := request["reasoning_effort"]; got != "high" {
+			t.Fatalf("测试请求 reasoning_effort = %v, want high", got)
+		}
+	})
+
+	t.Run("勾选后缀兼容：按 CPA 后缀下发", func(t *testing.T) {
+		upstream := newFakeReasoningUpstream(t, `{"data":[{"id":"gpt-6.3-astra"}]}`)
+		tested := doJSON(t, handler, http.MethodPost, "/api/v1/agent/provider-test", map[string]any{
+			"provider_type": "openai_compatible", "provider_base_url": upstream.baseURL(),
+			"model": "gpt-6.3-astra", "reasoning_effort": "high",
+			"reasoning_suffix_compatible": true,
+		}, cookie, nil)
+		if tested.Code != http.StatusOK {
+			t.Fatalf("测试连接: %d %s", tested.Code, tested.Body.String())
+		}
+		request := upstream.lastChatRequest(t)
+		if got := request["model"]; got != "gpt-6.3-astra(high)" {
+			t.Fatalf("测试请求模型名 = %v, want gpt-6.3-astra(high)", got)
+		}
+		if _, exists := request["reasoning_effort"]; exists {
+			t.Fatalf("后缀方式不应同时带 reasoning_effort: %#v", request)
+		}
+	})
+
+	t.Run("同名普通服务未勾选：不拼后缀", func(t *testing.T) {
+		upstream := newFakeReasoningUpstream(t, `{"data":[{"id":"gpt-6.3-astra"}]}`)
+		tested := doJSON(t, handler, http.MethodPost, "/api/v1/agent/provider-test", map[string]any{
+			"provider_type": "openai_compatible", "provider_base_url": upstream.baseURL(),
+			"model": "gpt-6.3-astra", "reasoning_effort": "high",
+		}, cookie, nil)
+		if tested.Code != http.StatusOK {
+			t.Fatalf("测试连接: %d %s", tested.Code, tested.Body.String())
+		}
+		request := upstream.lastChatRequest(t)
+		if got := request["model"]; got != "gpt-6.3-astra" {
+			t.Fatalf("测试请求模型名 = %v, want gpt-6.3-astra", got)
+		}
+	})
 }

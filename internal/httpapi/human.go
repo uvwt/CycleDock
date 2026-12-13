@@ -1569,6 +1569,14 @@ func (api *API) submitComment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	identity := identityFromRequest(r)
+	// 随发言携带的档位来自「选完立刻发送」：先确认当前模型真的支持它，
+	// 否则宁可当场拒绝，也不要让这一轮悄悄退回上一档。
+	if reasoningEffort != nil && *reasoningEffort != "" &&
+		!api.cardSupportsReasoningLevel(r.Context(), identity.WorkspaceID, cardID, *reasoningEffort) {
+		writeError(w, http.StatusBadRequest, "unsupported_reasoning_effort",
+			fmt.Sprintf("Model does not support reasoning effort %q.", *reasoningEffort))
+		return
+	}
 	result, err := api.store.SubmitSessionComment(r.Context(), store.SubmitSessionCommentParams{
 		WorkspaceID: identity.WorkspaceID, CardID: cardID,
 		AuthorSourceID:        identity.SourceID,

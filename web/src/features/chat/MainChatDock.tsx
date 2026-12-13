@@ -30,6 +30,7 @@ import {
   upsertCachedProjectCard,
 } from "../../shared/lib/card-cache";
 import { activeCardAutoReadSuppression } from "../../shared/lib/card-read-state";
+import { carriedReasoningEffort } from "../models/reasoning-carry";
 import type { QuotedMessage } from "../timeline/ConversationView";
 import { useUnreadDividerSession } from "../timeline/useUnreadDividerSession";
 import { useCardStream } from "../../shared/realtime/useCardStream";
@@ -563,6 +564,11 @@ export function MainChatDock() {
           }
         : null;
       const deviceTarget = target;
+      // 与卡片页一致：把选择器上的当前档位随这条发言带上，避免慢网下用上一个已保存的值。
+      const carriedEffort = carriedReasoningEffort(
+        main.data?.preferred_reasoning_effort,
+        main.data?.reasoning_levels,
+      );
       const result = await api.send(
         cardID,
         text,
@@ -572,6 +578,7 @@ export function MainChatDock() {
         main.data?.preferred_model_route_id || undefined,
         attachments.map((att) => att.id),
         quote,
+        carriedEffort,
       );
       return { ...result, content: text, attachments, quote, deviceTarget };
     },

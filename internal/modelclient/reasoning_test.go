@@ -239,6 +239,110 @@ func TestReasoningLevelsResolution(t *testing.T) {
 	}
 }
 
+// TestResolveReasoningProfilePairsCapabilityWithDelivery 覆盖保存路径的证据判定：
+// 能力（有哪些档位）和下发方式（怎么传下去）必须成对给出，且“探测失败”与
+// “确认不支持”要区分开——前者可沿用旧结论，后者必须作废旧授权。
+func TestResolveReasoningProfilePairsCapabilityWithDelivery(t *testing.T) {
+	priorThreeLevels := RouteReasoningPrior{
+		Model:     "gpt-6.3-astra",
+		BaseURL:   "https://llm.example.com/v1",
+		Transport: TransportChatCompletions,
+		Delivery:  ReasoningDeliveryChatField,
+		Levels:    []string{"low", "medium", "high"},
+		Source:    ReasoningSourceProvider,
+	}
+	tests := []struct {
+		name         string
+		input        ReasoningProfileInput
+		wantLevels   []string
+		wantSource   string
+		wantDelivery string
+	}{
+		{
+			name: "上游声明档位：直接采用并按字段下发",
+			input: ReasoningProfileInput{
+				Transport:      TransportChatCompletions,
+				ModelID:        "gpt-6.3-astra",
+				ProviderLevels: []string{"low", "high"},
+				ProviderKnown:  true,
+			},
+			wantLevels:   []string{"low", "high"},
+			wantSource:   ReasoningSourceProvider,
+			wantDelivery: ReasoningDeliveryChatField,
+		},
+		{
+			name: "目录读到了但确实没声明：确认不支持，不沿用旧结论",
+			input: ReasoningProfileInput{
+				Transport:       TransportChatCompletions,
+				ModelID:         "gpt-6.3-astra",
+				ProviderKnown:   true,
+				Prior:           priorThreeLevels,
+				PriorApplicable: true,
+			},
+		},
+		{
+			name: "目录不可用且同服务同协议：能力与下发方式成对沿用",
+			input: ReasoningProfileInput{
+				Transport:       TransportChatCompletions,
+				ModelID:         "gpt-6.3-astra",
+				Prior:           priorThreeLevels,
+				PriorApplicable: true,
+			},
+			wantLevels:   []string{"low", "medium", "high"},
+			wantSource:   ReasoningSourceProvider,
+			wantDelivery: ReasoningDeliveryChatField,
+		},
+		{
+			name: "目录不可用但换了服务商：旧结论作废",
+			input: ReasoningProfileInput{
+				Transport:       TransportChatCompletions,
+				ModelID:         "gpt-6.3-astra",
+				Prior:           priorThreeLevels,
+				PriorApplicable: false,
+			},
+		},
+		{
+			name: "受控表来源的旧档位在取消后缀授权后作废",
+			input: ReasoningProfileInput{
+				Transport: TransportChatCompletions,
+				ModelID:   "gpt-6.3-astra",
+				Prior: RouteReasoningPrior{
+					Model:     "gpt-6.3-astra",
+					BaseURL:   "https://llm.example.com/v1",
+					Transport: TransportChatCompletions,
+					Delivery:  ReasoningDeliveryModelSuffix,
+					Levels:    []string{"low", "medium", "high", "xhigh", "max"},
+					Source:    ReasoningSourceBuiltin,
+				},
+				PriorApplicable: true,
+			},
+		},
+		{
+			name: "Responses 协议始终用正式字段",
+			input: ReasoningProfileInput{
+				Transport: TransportResponses,
+				ModelID:   "gpt-5.4",
+			},
+			wantDelivery: ReasoningDeliveryResponsesField,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			profile := ResolveReasoningProfile(test.input)
+			if !reflect.DeepEqual(profile.Levels, test.wantLevels) {
+				t.Fatalf("levels = %#v, want %#v", profile.Levels, test.wantLevels)
+			}
+			if profile.Source != test.wantSource {
+				t.Fatalf("source = %q, want %q", profile.Source, test.wantSource)
+			}
+			if profile.Delivery != test.wantDelivery {
+				t.Fatalf("delivery = %q, want %q", profile.Delivery, test.wantDelivery)
+			}
+		})
+	}
+}
+
 func TestSupportsReasoningLevelRejectsUnknownLevel(t *testing.T) {
 	cpaLevels := []string{"low", "medium", "high", "xhigh", "max"}
 	if SupportsReasoningLevel(nil, "high") {

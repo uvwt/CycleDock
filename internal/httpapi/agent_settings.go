@@ -357,16 +357,28 @@ func (api *API) saveAgentSettings(w http.ResponseWriter, r *http.Request) {
 			reasoningBaseURL = store.NormalizeAPIBaseURL(credBaseURL)
 		}
 		prev, hasPrev := existingRoutesByID[routeID]
-		prior := modelclient.RouteReasoningPrior{
-			Model:    prev.Model,
-			BaseURL:  prev.ProviderBaseUrl,
-			Delivery: prev.ReasoningDelivery,
+		// 上一版的服务地址同样要按“真正生效的地址”取：自定义服务允许只配凭据地址，
+		// 否则地址对不上会被误判成换了服务商，白白丢掉已确认的能力与下发方式。
+		priorBaseURL := store.NormalizeAPIBaseURL(prev.ProviderBaseUrl)
+		if priorBaseURL == "" && prev.ApiCredentialID.Valid {
+			if cred, ok := existingCredsByID[prev.ApiCredentialID.UUID]; ok {
+				priorBaseURL = store.NormalizeAPIBaseURL(cred.BaseUrl)
+			}
 		}
-		// 档位能力（支持哪些等级）与下发方式（怎么传下去）是两件事，分别解析后一起落库。
+		prior := modelclient.RouteReasoningPrior{
+			Model:     prev.Model,
+			BaseURL:   priorBaseURL,
+			Transport: reasoningTransportForProvider(prev.ProviderType),
+			Delivery:  prev.ReasoningDelivery,
+			Levels:    modelclient.SplitReasoningLevels(prev.ReasoningLevels),
+			Source:    prev.ReasoningLevelsSource,
+		}
+		// 档位能力（支持哪些等级）与下发方式（怎么传下去）是两件事，但必须成对解析、成对落库：
+		// 只留能力不留下发方式，发请求时就会把用户已选的档位悄悄丢掉。
 		// 落库的理由：/models 缓存会过期，进程冷启动时也可能还没拉过目录，
 		// 发请求时若回查缓存，会把用户已经保存的档位静默丢掉。
-		// 能力只看证据：上游 /models 的声明。缓存未命中时在这里补一次短超时探测，
-		// 否则「普通服务声明了档位」会被误判成不支持；探测失败仍按没有声明处理。
+		// 证据只看上游 /models 的声明。缓存未命中时在这里补一次短超时探测，
+		// 否则「普通服务声明了档位」会被误判成不支持；探测失败则说明能力未知。
 		// 探测用的密钥只从本次请求或该路由/凭据已存的密文里取，取不到就匿名探测。
 		probeAPIKey := strings.TrimSpace(route.APIKey)
 		if probeAPIKey == "" && apiCredentialID != nil {
@@ -380,7 +392,7 @@ func (api *API) saveAgentSettings(w http.ResponseWriter, r *http.Request) {
 				probeAPIKey = decrypted
 			}
 		}
-		declaredLevels := api.probeDeclaredReasoningLevels(r.Context(), reasoningBaseURL, probeAPIKey, modelID)
+		declaredLevels, declaredKnown := api.readProviderReasoningLevels(r.Context(), reasoningBaseURL, probeAPIKey, modelID)
 		// 括号后缀只对 Chat Completions 有意义；Responses 有正式字段，不需要这条路由级兼容性。
 		// 是否兼容后缀只看证据：手写过的旧后缀、用户显式勾选、或上一版已确认且服务商与模型未变。
 		cpaSuffixCompatible := false
@@ -389,19 +401,23 @@ func (api *API) saveAgentSettings(w http.ResponseWriter, r *http.Request) {
 				route.Model, modelID, reasoningBaseURL, route.ReasoningSuffixCompatible, prior,
 			)
 		}
-		reasoningLevels, reasoningLevelsSource := modelclient.ReasoningLevels(declaredLevels, modelID, cpaSuffixCompatible)
-		if len(reasoningLevels) == 0 && hasPrev && prior.SameRoute(modelID, reasoningBaseURL) {
-			// 冷启动时 /models 缓存可能还没拉过：沿用上一版落库的能力快照，
-			// 避免重新保存时把已经确认过的档位判成“不支持”而拒绝保存。
-			reasoningLevels = modelclient.SplitReasoningLevels(prev.ReasoningLevels)
-			reasoningLevelsSource = prev.ReasoningLevelsSource
-		}
+		// 冷启动时 /models 目录不可用属于“能力未知”：同服务、同模型、同协议才成对沿用上一版结论；
+		// 目录读到了却没有声明则属于“确认不支持”，旧的授权到此作废。
+		profile := modelclient.ResolveReasoningProfile(modelclient.ReasoningProfileInput{
+			Transport:        reasoningTransport,
+			ModelID:          modelID,
+			SuffixCompatible: cpaSuffixCompatible,
+			ProviderLevels:   declaredLevels,
+			ProviderKnown:    declaredKnown,
+			Prior:            prior,
+			PriorApplicable:  hasPrev && prior.SameUpstream(modelID, reasoningBaseURL, reasoningTransport),
+		})
+		reasoningLevels, reasoningLevelsSource, reasoningDelivery := profile.Levels, profile.Source, profile.Delivery
 		// 档位必须在已确认的能力范围内，避免把不支持的等级静默保存成“已生效”。
 		if reasoningEffort != "" && !modelclient.SupportsReasoningLevel(reasoningLevels, reasoningEffort) {
 			writeError(w, http.StatusBadRequest, "unsupported_reasoning_effort", fmt.Sprintf("Model %q does not support reasoning effort %q.", modelID, reasoningEffort))
 			return
 		}
-		reasoningDelivery := modelclient.ResolveReasoningDelivery(reasoningTransport, cpaSuffixCompatible, declaredLevels)
 		baseModel := strings.TrimSpace(route.BaseModel)
 		if hasPrev && !strings.EqualFold(modelclient.BaseModelID(prev.Model), modelID) {
 			// 模型 ID 变更且未显式传入新底层模型时，清空旧底层模型关联，重新触发自动识别。
@@ -748,11 +764,21 @@ func (api *API) testAgentProvider(w http.ResponseWriter, r *http.Request) {
 		probeSuffixCompatible := modelclient.ResolveReasoningSuffixCompatible(
 			request.Model, probeModelID, resolved.baseURL, request.ReasoningSuffixCompatible, probePrior,
 		)
-		probeDelivery := modelclient.ResolveReasoningDelivery(
-			modelclient.TransportChatCompletions,
-			probeSuffixCompatible,
-			api.probeDeclaredReasoningLevels(r.Context(), resolved.baseURL, resolved.apiKey, probeModelID),
+		probeLevels, probeKnown := api.readProviderReasoningLevels(
+			r.Context(), resolved.baseURL, resolved.apiKey, probeModelID,
 		)
+		probeProfile := modelclient.ResolveReasoningProfile(modelclient.ReasoningProfileInput{
+			Transport:        modelclient.TransportChatCompletions,
+			ModelID:          probeModelID,
+			SuffixCompatible: probeSuffixCompatible,
+			ProviderLevels:   probeLevels,
+			ProviderKnown:    probeKnown,
+			Prior:            probePrior,
+			// 测试连接可能还没保存过这条路由：服务地址或模型变了就不沿用旧结论。
+			PriorApplicable: probePrior.SameUpstream(
+				probeModelID, resolved.baseURL, modelclient.TransportChatCompletions,
+			),
+		})
 		result = checker.Provider(r.Context(), agentcheck.ProviderInput{
 			BaseURL:           resolved.baseURL,
 			Model:             request.Model,
@@ -760,7 +786,7 @@ func (api *API) testAgentProvider(w http.ResponseWriter, r *http.Request) {
 			APIKeyEnv:         resolved.apiKeyEnv,
 			Timeout:           timeout,
 			ReasoningEffort:   request.ReasoningEffort,
-			ReasoningDelivery: probeDelivery,
+			ReasoningDelivery: probeProfile.Delivery,
 		})
 	case string(modelauth.ProviderChatGPT), string(modelauth.ProviderGrok):
 		if api.modelAuth == nil {

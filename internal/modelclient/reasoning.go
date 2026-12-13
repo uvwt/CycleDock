@@ -117,7 +117,8 @@ func SupportsReasoningLevel(levels []string, level string) bool {
 func SplitLegacyReasoningSuffix(modelID string) (string, string, bool) {
 	trimmed := strings.TrimSpace(modelID)
 	closing := strings.LastIndex(trimmed, ")")
-	if closing != len(trimmed)-1 {
+	// closing < 0 覆盖空模型名与完全没有右括号的模型名，避免对空串取切片。
+	if closing < 0 || closing != len(trimmed)-1 {
 		return trimmed, "", false
 	}
 	opening := strings.LastIndex(trimmed[:closing], "(")
@@ -186,12 +187,21 @@ type RouteReasoningPrior struct {
 	Model string
 	// BaseURL 是已保存的服务地址：地址变了就说明换了服务商，旧结论不再可信。
 	BaseURL string
+	// Transport 是已保存路由的传输协议：协议变了，档位的下发方式也跟着变。
+	Transport Transport
 	// Delivery 是已保存的下发方式，model_suffix 表示这条路由确认过 CPA 括号后缀。
 	Delivery string
+	// Levels 与 Source 是上一版落库的能力快照，只在没拿到新证据时成对沿用。
+	Levels []string
+	Source string
 }
 
-// SameRoute 表示这次保存仍然指向同一个服务商的同一个模型。
-func (p RouteReasoningPrior) SameRoute(modelID, baseURL string) bool {
+// SameUpstream 表示这次保存仍指向同一个服务商的同一个模型、同一种协议。
+// 三者任何一个变了，上一版的能力与下发方式都不再适用。
+func (p RouteReasoningPrior) SameUpstream(modelID, baseURL string, transport Transport) bool {
+	if p.Transport != "" && transport != "" && p.Transport != transport {
+		return false
+	}
 	return strings.EqualFold(BaseModelID(p.Model), BaseModelID(modelID)) &&
 		strings.EqualFold(normalizeBaseURL(p.BaseURL), normalizeBaseURL(baseURL))
 }
@@ -218,7 +228,9 @@ func ResolveReasoningSuffixCompatible(
 			return true
 		}
 	}
-	return prior.Delivery == ReasoningDeliveryModelSuffix && prior.SameRoute(modelID, baseURL)
+	// 上一版已经确认后缀兼容时，只有仍是同一个服务、同一个模型、同一种协议才继续沿用。
+	return prior.Delivery == ReasoningDeliveryModelSuffix &&
+		prior.SameUpstream(modelID, baseURL, TransportChatCompletions)
 }
 
 // normalizeBaseURL 只做比较用的归一化：去掉空白与结尾斜杠，忽略大小写由调用方处理。
@@ -261,6 +273,83 @@ func chatRequestModel(delivery, baseModel, level string) string {
 		return baseModel
 	}
 	return ComposeModelWithReasoning(baseModel, level)
+}
+
+// ReasoningProfileInput 汇总一次路由保存能拿到的档位证据。
+//
+// 三种情况必须分开，混在一起就会把已确认的能力误判成不支持，或把已关闭的授权留下去：
+//   - ProviderLevels 非空：上游这次明确声明了档位；
+//   - ProviderKnown 且 ProviderLevels 为空：目录读到了，但上游确实没有声明；
+//   - ProviderKnown=false：这次没拿到目录证据（探测失败、目录不可用），能力未知。
+type ReasoningProfileInput struct {
+	Transport        Transport
+	ModelID          string
+	SuffixCompatible bool
+	ProviderLevels   []string
+	ProviderKnown    bool
+	// Prior 是上一版落库结论，只有 PriorApplicable 时才可作为证据。
+	Prior           RouteReasoningPrior
+	PriorApplicable bool
+}
+
+// ReasoningProfile 把「模型支持哪些档位」和「档位怎么下发」成对给出。
+//
+// 两者必须一起落库：只留能力不留下发方式，发请求时就会把用户已选的档位悄悄丢掉。
+type ReasoningProfile struct {
+	Levels   []string
+	Source   string
+	Delivery string
+}
+
+// ResolveReasoningProfile 按证据解析一次保存的档位能力与下发方式。
+//
+// 证据优先级：
+//  1. 本次上游声明 —— 最可信，直接采用；
+//  2. 目录读到了但没有声明 —— 只剩路由级后缀兼容这条证据，既不能凭空补档位，
+//     也不能沿用上一版结论，这是“确认不支持”，旧的授权到此作废；
+//  3. 目录探测失败 —— 同服务、同模型、同协议时成对沿用上一版能力快照与下发方式，
+//     换服务商或换模型则一律作废，避免把旧服务商的授权带到同名模型上。
+//
+// 内置 CPA 受控档位只在当前路由仍确认后缀兼容时才成立：用户取消勾选后，
+// 上一版按受控表落库的档位也不能继续沿用。
+func ResolveReasoningProfile(in ReasoningProfileInput) ReasoningProfile {
+	if levels := NormalizeReasoningLevels(in.ProviderLevels); len(levels) > 0 {
+		return ReasoningProfile{
+			Levels:   levels,
+			Source:   ReasoningSourceProvider,
+			Delivery: ResolveReasoningDelivery(in.Transport, in.SuffixCompatible, levels),
+		}
+	}
+	if in.ProviderKnown {
+		levels, source := ReasoningLevels(nil, in.ModelID, in.SuffixCompatible)
+		return ReasoningProfile{
+			Levels:   levels,
+			Source:   source,
+			Delivery: ResolveReasoningDelivery(in.Transport, in.SuffixCompatible, levels),
+		}
+	}
+	// 探测失败时才谈“沿用”：受控表来源的档位依赖后缀授权，授权没了就不再可信。
+	priorUsable := in.PriorApplicable &&
+		!(in.Prior.Source == ReasoningSourceBuiltin && !in.SuffixCompatible)
+	if priorUsable {
+		if levels := NormalizeReasoningLevels(in.Prior.Levels); len(levels) > 0 {
+			delivery := in.Prior.Delivery
+			// 后缀授权被收回后，旧的 model_suffix 结论作废，按当前证据重算。
+			if delivery == "" ||
+				(delivery == ReasoningDeliveryModelSuffix && !in.SuffixCompatible) {
+				delivery = ResolveReasoningDelivery(in.Transport, in.SuffixCompatible, levels)
+			}
+			return ReasoningProfile{Levels: levels, Source: in.Prior.Source, Delivery: delivery}
+		}
+	}
+	// 没有新证据也没有可沿用的旧结论：能力仍按受控表兜底（仅在后缀授权确认时生效），
+	// 否则返回空档位，让调用方隐藏档位控件。
+	levels, source := ReasoningLevels(nil, in.ModelID, in.SuffixCompatible)
+	return ReasoningProfile{
+		Levels:   levels,
+		Source:   source,
+		Delivery: ResolveReasoningDelivery(in.Transport, in.SuffixCompatible, levels),
+	}
 }
 
 // JoinReasoningLevels 把档位列表存成逗号分隔的单个文本列。
