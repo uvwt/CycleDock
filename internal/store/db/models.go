@@ -632,6 +632,7 @@ type WorkspaceModelRoute struct {
 	LimitsSource        string            `json:"limits_source"`
 	LimitsVerifiedAt    sqldb.Timestamptz `json:"limits_verified_at"`
 	ApiCredentialID     uuid.NullUUID     `json:"api_credential_id"`
+	ReasoningEffort     string            `json:"reasoning_effort"`
 }
 
 type WorkspaceNexusdockConnection struct {

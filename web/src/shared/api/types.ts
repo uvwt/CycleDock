@@ -306,6 +306,9 @@ export type ModelCatalogItem = {
   id: string;
   name: string;
   limits?: ModelLimits;
+  /** 该模型可选思考档位；缺失表示不支持或能力未知，界面不显示档位控件。 */
+  reasoning_levels?: string[];
+  reasoning_levels_source?: "provider" | "builtin";
 };
 export type APICredential = {
   id: string;
@@ -340,6 +343,11 @@ export type ModelRoute = {
   max_output_tokens?: number;
   limits_source?: ModelLimitsSource;
   limits_verified_at?: string;
+  /** 思考强度档位；空字符串表示跟随模型默认，不下发任何档位。 */
+  reasoning_effort?: string;
+  /** 该模型支持的档位；缺失表示不支持或能力未知，界面隐藏档位下拉。 */
+  reasoning_levels?: string[];
+  reasoning_levels_source?: "provider" | "builtin";
 };
 export type AgentStatus = {
   model_configured: boolean;

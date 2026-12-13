@@ -959,6 +959,7 @@ SELECT
     r.max_output_tokens,
     r.limits_source,
     r.limits_verified_at,
+    r.reasoning_effort,
     r.created_at,
     r.updated_at
 FROM workspace_model_routes r
@@ -988,6 +989,7 @@ type ListWorkspaceModelRoutesRow struct {
 	MaxOutputTokens     sqldb.Int4        `json:"max_output_tokens"`
 	LimitsSource        string            `json:"limits_source"`
 	LimitsVerifiedAt    sqldb.Timestamptz `json:"limits_verified_at"`
+	ReasoningEffort     string            `json:"reasoning_effort"`
 	CreatedAt           sqldb.Timestamptz `json:"created_at"`
 	UpdatedAt           sqldb.Timestamptz `json:"updated_at"`
 }
@@ -1020,6 +1022,7 @@ func (q *Queries) ListWorkspaceModelRoutes(ctx context.Context, workspaceID uuid
 			&i.MaxOutputTokens,
 			&i.LimitsSource,
 			&i.LimitsVerifiedAt,
+			&i.ReasoningEffort,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -1533,14 +1536,15 @@ INSERT INTO workspace_model_routes (
     id, workspace_id, position, enabled, provider_type, credential_id, api_credential_id,
     model, base_model,
     context_window_tokens, max_input_tokens, max_output_tokens,
-    limits_source, limits_verified_at
+    limits_source, limits_verified_at, reasoning_effort
 )
 VALUES (
     $1, $2, $3, $4,
     $5, $6, $7,
     $8, $9,
     $10, $11, $12,
-    COALESCE(NULLIF(btrim($13::text), ''), 'unknown'), $14
+    COALESCE(NULLIF(btrim($13::text), ''), 'unknown'), $14,
+    COALESCE($15::text, '')
 )
 ON CONFLICT (id) DO UPDATE
 SET position = EXCLUDED.position,
@@ -1555,9 +1559,10 @@ SET position = EXCLUDED.position,
     max_output_tokens = EXCLUDED.max_output_tokens,
     limits_source = EXCLUDED.limits_source,
     limits_verified_at = EXCLUDED.limits_verified_at,
+    reasoning_effort = EXCLUDED.reasoning_effort,
     updated_at = now()
 WHERE workspace_model_routes.workspace_id = EXCLUDED.workspace_id
-RETURNING id, workspace_id, position, enabled, provider_type, credential_id, model, created_at, updated_at, base_model, context_window_tokens, max_input_tokens, max_output_tokens, limits_source, limits_verified_at, api_credential_id
+RETURNING id, workspace_id, position, enabled, provider_type, credential_id, model, created_at, updated_at, base_model, context_window_tokens, max_input_tokens, max_output_tokens, limits_source, limits_verified_at, api_credential_id, reasoning_effort
 `
 
 type UpsertWorkspaceModelRouteParams struct {
@@ -1575,6 +1580,7 @@ type UpsertWorkspaceModelRouteParams struct {
 	MaxOutputTokens     sqldb.Int4        `json:"max_output_tokens"`
 	LimitsSource        string            `json:"limits_source"`
 	LimitsVerifiedAt    sqldb.Timestamptz `json:"limits_verified_at"`
+	ReasoningEffort     string            `json:"reasoning_effort"`
 }
 
 func (q *Queries) UpsertWorkspaceModelRoute(ctx context.Context, arg UpsertWorkspaceModelRouteParams) (WorkspaceModelRoute, error) {
@@ -1593,6 +1599,7 @@ func (q *Queries) UpsertWorkspaceModelRoute(ctx context.Context, arg UpsertWorks
 		arg.MaxOutputTokens,
 		arg.LimitsSource,
 		arg.LimitsVerifiedAt,
+		arg.ReasoningEffort,
 	)
 	var i WorkspaceModelRoute
 	err := row.Scan(
@@ -1612,6 +1619,7 @@ func (q *Queries) UpsertWorkspaceModelRoute(ctx context.Context, arg UpsertWorks
 		&i.LimitsSource,
 		&i.LimitsVerifiedAt,
 		&i.ApiCredentialID,
+		&i.ReasoningEffort,
 	)
 	return i, err
 }

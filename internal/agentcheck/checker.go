@@ -27,6 +27,8 @@ type ProviderInput struct {
 	APIKey    string
 	APIKeyEnv string
 	Timeout   time.Duration
+	// ReasoningEffort 与正常聊天使用同一套解析：空值表示跟随模型默认。
+	ReasoningEffort string
 }
 
 type MCPInput struct {
@@ -78,10 +80,11 @@ func (c *Checker) Provider(ctx context.Context, input ProviderInput) Result {
 		input.Timeout = 120 * time.Second
 	}
 	return c.checkProvider(ctx, started, modelclient.Config{
-		BaseURL: input.BaseURL,
-		Model:   input.Model,
-		APIKey:  apiKey,
-		Timeout: input.Timeout,
+		BaseURL:         input.BaseURL,
+		Model:           input.Model,
+		APIKey:          apiKey,
+		Timeout:         input.Timeout,
+		ReasoningEffort: modelclient.CanonicalReasoningLevel(input.ReasoningEffort),
 	})
 }
 

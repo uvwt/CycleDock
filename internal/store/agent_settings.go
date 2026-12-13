@@ -49,6 +49,8 @@ type ModelRouteInput struct {
 	MaxOutputTokens     int
 	LimitsSource        string
 	LimitsVerifiedAt    *time.Time
+	// ReasoningEffort 是用户为该路由选定的思考强度；空字符串表示跟随模型默认。
+	ReasoningEffort string
 }
 
 type AgentSettingsInput struct {
@@ -301,6 +303,15 @@ func normalizeModelRoutes(routes []ModelRouteInput) ([]ModelRouteInput, error) {
 		}
 		if len(route.BaseModel) > 160 || strings.ContainsAny(route.BaseModel, "\r\n") {
 			return nil, fmt.Errorf("%w: invalid base_model", domain.ErrConflict)
+		}
+		// 思考强度只接受标准档位；空字符串表示跟随模型默认，不强制任何等级。
+		rawEffort := strings.TrimSpace(route.ReasoningEffort)
+		if rawEffort == "" {
+			route.ReasoningEffort = ""
+		} else if level := modelclient.CanonicalReasoningLevel(rawEffort); level == "" {
+			return nil, fmt.Errorf("%w: unsupported reasoning effort %q", domain.ErrConflict, rawEffort)
+		} else {
+			route.ReasoningEffort = level
 		}
 		validatedLimits, err := modelclient.ValidateUserModelLimits(modelclient.ModelLimits{
 			ContextWindowTokens: route.ContextWindowTokens,
@@ -659,6 +670,7 @@ func (s *Store) SaveAgentSettings(
 			MaxOutputTokens:     sqldb.Int4{Int32: int32(resolvedLimits.MaxOutputTokens), Valid: resolvedLimits.MaxOutputTokens > 0},
 			LimitsSource:        resolvedLimits.Source,
 			LimitsVerifiedAt:    verifiedAt,
+			ReasoningEffort:     route.ReasoningEffort,
 		})
 		if errors.Is(err, sqldb.ErrNoRows) {
 			return AgentSettings{}, fmt.Errorf("%w: model route id belongs to another workspace", domain.ErrConflict)

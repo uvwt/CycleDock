@@ -528,6 +528,7 @@ export const api = {
     api_key?: string;
     api_key_env?: string;
     route_id?: string;
+    reasoning_effort?: string;
   }) =>
     // 模型测试的服务端预算是 120 秒，前端留出返回测试结果的时间。
     request<TestResult>(

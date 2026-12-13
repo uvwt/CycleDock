@@ -92,9 +92,12 @@ func (c *Client) completeResponses(
 	requestCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	// 思考档位与模型名只在这里解析一次：Responses 用正式字段表达档位，模型名不带后缀。
+	baseModel, reasoningLevel := ResolveRouteReasoning(config.Model, config.ReasoningEffort)
+
 	activeMessages := messages
 	sentReasoning := messagesHaveResponsesReasoning(activeMessages)
-	if sentReasoning && c.reasoningInputUnsupported(config.BaseURL, config.Model) {
+	if sentReasoning && c.reasoningInputUnsupported(config.BaseURL, baseModel) {
 		activeMessages = stripMessagesReasoning(activeMessages)
 		sentReasoning = false
 	}
@@ -113,11 +116,11 @@ func (c *Client) completeResponses(
 			Strict: false,
 		})
 	}
-	reasoningEffort := strings.TrimSpace(config.ReasoningEffort)
-	includeReasoning := reasoningEffort != "" && !c.reasoningUnsupported(config.BaseURL, config.Model)
+	reasoningEffort := reasoningLevel
+	includeReasoning := reasoningEffort != "" && !c.reasoningUnsupported(config.BaseURL, baseModel)
 	// store=false 下仅在存在工具定义（可能进入同轮多步工具循环）时请求 encrypted_content，
 	// 以便同轮下一步无状态回传 reasoning；单轮纯文本调用不额外请求。
-	includeEncryptedReasoning := len(tools) > 0 && !c.reasoningIncludeUnsupported(config.BaseURL, config.Model)
+	includeEncryptedReasoning := len(tools) > 0 && !c.reasoningIncludeUnsupported(config.BaseURL, baseModel)
 	endpoint := strings.TrimRight(strings.TrimSpace(config.BaseURL), "/") + "/responses"
 
 	for {
@@ -132,7 +135,7 @@ func (c *Client) completeResponses(
 			Reasoning    *responsesReasoning `json:"reasoning,omitempty"`
 			Text         *responsesText      `json:"text,omitempty"`
 		}{
-			Model: strings.TrimSpace(config.Model), Instructions: instructions,
+			Model: baseModel, Instructions: instructions,
 			Input: input, Tools: responseTools, Store: false, Stream: true,
 		}
 		if includeEncryptedReasoning {
@@ -176,13 +179,13 @@ func (c *Client) completeResponses(
 			}
 			// 部分代理不支持 include=["reasoning.encrypted_content"]，遇到明确报错时降级并记住该模型。
 			if includeEncryptedReasoning && isUnsupportedReasoningIncludeError(response.StatusCode, responseBody) {
-				c.markReasoningIncludeUnsupported(config.BaseURL, config.Model)
+				c.markReasoningIncludeUnsupported(config.BaseURL, baseModel)
 				includeEncryptedReasoning = false
 				continue
 			}
 			// 部分端点拒绝在 input 回传 reasoning 条目，降级剥离后重发并记住该模型。
 			if sentReasoning && isUnsupportedReasoningInputError(response.StatusCode, responseBody) {
-				c.markReasoningInputUnsupported(config.BaseURL, config.Model)
+				c.markReasoningInputUnsupported(config.BaseURL, baseModel)
 				activeMessages = stripMessagesReasoning(activeMessages)
 				sentReasoning = false
 				instructions, input, err = buildResponsesInput(activeMessages)
@@ -193,7 +196,7 @@ func (c *Client) completeResponses(
 			}
 			// 部分非推理模型或代理端点不支持 reasoning.effort，遇到明确字段报错时降级重发并记住该模型。
 			if includeReasoning && isUnsupportedReasoningError(response.StatusCode, responseBody) {
-				c.markReasoningUnsupported(config.BaseURL, config.Model)
+				c.markReasoningUnsupported(config.BaseURL, baseModel)
 				includeReasoning = false
 				continue
 			}

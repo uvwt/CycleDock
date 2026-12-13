@@ -863,9 +863,13 @@ func (c *Client) Complete(
 
 	stream := config.OnTextDelta != nil || config.OnToolCall != nil
 	includeStreamUsage := stream && !c.streamUsageUnsupported(config.BaseURL)
+	// Chat Completions 用模型名后缀表达思考档位（例如 gpt-6.3-astra(high)），
+	// 请求体保持不新增 reasoning_effort 等扩展字段，避免不兼容的上游直接报错。
+	baseModel, reasoningLevel := ResolveRouteReasoning(config.Model, config.ReasoningEffort)
+	requestModel := c.chatRequestModel(config.BaseURL, baseModel, reasoningLevel)
 	activeMessages := messages
 	sentReasoning := messagesHaveChatReasoning(activeMessages)
-	if sentReasoning && c.reasoningInputUnsupported(config.BaseURL, config.Model) {
+	if sentReasoning && c.reasoningInputUnsupported(config.BaseURL, baseModel) {
 		activeMessages = stripMessagesReasoning(activeMessages)
 		sentReasoning = false
 	}
@@ -880,7 +884,7 @@ func (c *Client) Complete(
 			StreamOptions  *chatStreamOptions  `json:"stream_options,omitempty"`
 			ResponseFormat *chatResponseFormat `json:"response_format,omitempty"`
 		}{
-			Model: strings.TrimSpace(config.Model), Messages: activeMessages,
+			Model: requestModel, Messages: activeMessages,
 			Tools: tools, Temperature: config.Temperature, Stream: stream,
 		}
 		if includeStreamUsage {
@@ -935,7 +939,7 @@ func (c *Client) Complete(
 			}
 			// 部分上游虽然返回思考文本或签名，但拒绝在入参回传这些扩展字段；遇到明确字段报错时剥离后降级重发并记住该模型。
 			if sentReasoning && isUnsupportedReasoningInputError(response.StatusCode, responseBody) {
-				c.markReasoningInputUnsupported(config.BaseURL, config.Model)
+				c.markReasoningInputUnsupported(config.BaseURL, baseModel)
 				activeMessages = stripMessagesReasoning(activeMessages)
 				sentReasoning = false
 				continue

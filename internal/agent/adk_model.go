@@ -634,6 +634,8 @@ func reasoningRouteKey(route store.ModelRoute, config modelclient.Config) string
 		strings.TrimRight(strings.TrimSpace(config.BaseURL), "/"),
 		strings.TrimSpace(config.Model),
 		string(config.Transport),
+		// 思考档位影响上游实际行为，档位变化时不应复用上一档的推理上下文。
+		strings.TrimSpace(config.ReasoningEffort),
 	}, "\x00")
 }
 
@@ -748,7 +750,22 @@ func estimateMessageReasoningTokenUnits(reasoning *modelclient.MessageReasoning)
 	return units
 }
 
+// routeConfig 在按提供方构建好的传输配置上补上路由的思考档位。
+// 档位只在这里注入一次：Chat Completions 由 modelclient 转成模型名后缀，
+// Responses 由 modelclient 转成 reasoning.effort，不会重复传参。
 func (m *adkRouteModel) routeConfig(
+	ctx context.Context,
+	route store.ModelRoute,
+) (modelclient.Config, error) {
+	config, err := m.routeConfigForProvider(ctx, route)
+	if err != nil {
+		return config, err
+	}
+	config.ReasoningEffort = modelclient.CanonicalReasoningLevel(route.ReasoningEffort)
+	return config, nil
+}
+
+func (m *adkRouteModel) routeConfigForProvider(
 	ctx context.Context,
 	route store.ModelRoute,
 ) (modelclient.Config, error) {
