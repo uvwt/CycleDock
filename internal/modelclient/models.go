@@ -26,12 +26,18 @@ type ModelInfo struct {
 	ID     string       `json:"id"`
 	Name   string       `json:"name"`
 	Limits *ModelLimits `json:"limits,omitempty"`
+	// ReasoningLevels 只在该模型确实有可选思考档位时出现；
+	// 前端据此决定是否显示档位下拉，普通模型不带该字段即为“不支持”。
+	ReasoningLevels       []string `json:"reasoning_levels,omitempty"`
+	ReasoningLevelsSource string   `json:"reasoning_levels_source,omitempty"`
 }
 
 type catalogCacheEntry struct {
 	expiresAt      time.Time
 	models         []ModelInfo
 	providerLimits map[string]ModelLimits
+	// providerReasoningLevels 保存上游在 /models 里声明的档位，供保存配置时校验而不必重新探测。
+	providerReasoningLevels map[string][]string
 }
 
 type rawModelLimitFields struct {
@@ -57,7 +63,31 @@ type rawCatalogModelItem struct {
 	SupportedInAPI *bool                `json:"supported_in_api"`
 	Limits         *rawModelLimitFields `json:"limits"`
 	TopProvider    *rawModelLimitFields `json:"top_provider"`
+	// 部分 CPA / 代理部署会在模型条目里声明思考档位，两种常见写法都要能读到。
+	SupportedReasoningLevels []string                 `json:"supported_reasoning_levels"`
+	Thinking                 *rawReasoningDeclaration `json:"thinking"`
+	Reasoning                *rawReasoningDeclaration `json:"reasoning"`
 	rawModelLimitFields
+}
+
+// rawReasoningDeclaration 对应目录里的 {levels: [...]} 结构。
+// modes 等其它键属于模式而不是思考档位，这里刻意不解析。
+type rawReasoningDeclaration struct {
+	Levels []string `json:"levels"`
+}
+
+// declaredReasoningLevels 读取上游模型条目声明的思考档位。
+func declaredReasoningLevels(item rawCatalogModelItem) []string {
+	if len(item.SupportedReasoningLevels) > 0 {
+		return item.SupportedReasoningLevels
+	}
+	if item.Thinking != nil && len(item.Thinking.Levels) > 0 {
+		return item.Thinking.Levels
+	}
+	if item.Reasoning != nil {
+		return item.Reasoning.Levels
+	}
+	return nil
 }
 
 func extractProviderModelLimits(item rawCatalogModelItem, verifiedAt time.Time) *ModelLimits {
@@ -216,6 +246,45 @@ func (c *Client) CachedProviderModelLimits(baseURL, modelID string) (*ModelLimit
 	return &copied, true
 }
 
+// CachedProviderReasoningLevels 从短时缓存中读取服务商在 /models 里声明的思考档位。
+// 保存配置时用它做校验，不为了一次校验额外联网探测上游。
+func (c *Client) CachedProviderReasoningLevels(baseURL, modelID string) ([]string, bool) {
+	normalizedURL := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	normalizedModel := strings.TrimSpace(modelID)
+	if normalizedURL == "" || normalizedModel == "" {
+		return nil, false
+	}
+	now := time.Now()
+	c.catalogMu.Lock()
+	defer c.catalogMu.Unlock()
+	entry, ok := c.catalogCache[normalizedURL]
+	if !ok || now.After(entry.expiresAt) {
+		return nil, false
+	}
+	if levels, ok := entry.providerReasoningLevels[normalizedModel]; ok {
+		return levels, true
+	}
+	levels, ok := entry.providerReasoningLevels[strings.ToLower(normalizedModel)]
+	return levels, ok
+}
+
+// ProbeProviderReasoningLevels 探测服务商在 /models 里声明的思考档位：
+// 命中短时缓存直接返回，未命中时联网拉一次目录。返回 nil 表示上游没有声明，
+// 调用方不应据此猜档位，只应退回已确认的能力快照或隐藏控件。
+func (c *Client) ProbeProviderReasoningLevels(ctx context.Context, config Config, modelID string) ([]string, error) {
+	if levels, ok := c.CachedProviderReasoningLevels(config.BaseURL, modelID); ok {
+		return levels, nil
+	}
+	if _, _, err := c.fetchCatalog(ctx, config); err != nil {
+		return nil, err
+	}
+	levels, ok := c.CachedProviderReasoningLevels(config.BaseURL, modelID)
+	if !ok {
+		return nil, nil
+	}
+	return levels, nil
+}
+
 // ProbeModelLimits 查询指定服务商返回的模型容量信息（优先命中短时缓存，未命中时探测 /models）。
 func (c *Client) ProbeModelLimits(ctx context.Context, config Config, modelID string) (*ModelLimits, error) {
 	if cached, ok := c.CachedProviderModelLimits(config.BaseURL, modelID); ok {
@@ -292,6 +361,7 @@ func (c *Client) fetchCatalog(ctx context.Context, config Config) ([]ModelInfo, 
 	now := time.Now().UTC()
 	c.EnsureOnlineRegistry(ctx)
 	providerLimits := make(map[string]ModelLimits)
+	providerReasoningLevels := make(map[string][]string)
 	models := make([]ModelInfo, 0, len(decoded.Models)+len(decoded.Data))
 
 	appendItem := func(item rawCatalogModelItem, checkVisibility bool) {
@@ -330,10 +400,19 @@ func (c *Client) fetchCatalog(ctx context.Context, config Config) ([]ModelInfo, 
 		if resolved.HasKnownCapacity() {
 			itemLimits = &resolved
 		}
+		// 目录只回显上游声明的档位：同一个模型 ID 在不同服务商上能力可能完全不同，
+		// 这里不能凭模型名回填内置受控表，否则普通服务也会显示 CPA 的五档。
+		levels, levelsSource := ReasoningLevels(declaredReasoningLevels(item), id, false)
+		if levelsSource == ReasoningSourceProvider {
+			providerReasoningLevels[id] = levels
+			providerReasoningLevels[strings.ToLower(id)] = levels
+		}
 		models = append(models, ModelInfo{
-			ID:     id,
-			Name:   name,
-			Limits: itemLimits,
+			ID:                    id,
+			Name:                  name,
+			Limits:                itemLimits,
+			ReasoningLevels:       levels,
+			ReasoningLevelsSource: levelsSource,
 		})
 	}
 
@@ -352,9 +431,10 @@ func (c *Client) fetchCatalog(ctx context.Context, config Config) ([]ModelInfo, 
 		c.catalogCache = make(map[string]catalogCacheEntry)
 	}
 	c.catalogCache[baseURL] = catalogCacheEntry{
-		expiresAt:      now.Add(modelCatalogCacheTTL),
-		models:         models,
-		providerLimits: providerLimits,
+		expiresAt:               now.Add(modelCatalogCacheTTL),
+		models:                  models,
+		providerLimits:          providerLimits,
+		providerReasoningLevels: providerReasoningLevels,
 	}
 	c.catalogMu.Unlock()
 

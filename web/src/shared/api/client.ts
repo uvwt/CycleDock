@@ -286,6 +286,16 @@ export const api = {
     request<Card>(`/cards/${cardID}/model-route`, "POST", {
       preferred_model_route_id,
     }),
+  /**
+   * 设置卡片会话级思考强度覆盖。
+   * 传空字符串表示清除覆盖、重新跟随路由默认；该覆盖只对这张卡生效。
+   */
+  setCardReasoningEffort: (cardID: string, reasoning_effort: string) =>
+    request<{
+      preferred_reasoning_effort: string;
+      reasoning_levels?: string[];
+      route_default_reasoning_effort?: string;
+    }>(`/cards/${cardID}/reasoning-effort`, "PUT", { reasoning_effort }),
   deleteCard: (id: string) => request<void>(`/cards/${id}`, "DELETE"),
   deleteDiscussion: (id: string) => request<void>(`/cards/${id}`, "DELETE"),
   ongoingState: (id: string, state: string) =>
@@ -338,6 +348,9 @@ export const api = {
     preferred_model_route_id?: string | null,
     attachment_ids?: string[],
     quote?: CommentQuote | null,
+    // reasoning_effort 让“选完立刻发送”与界面显示一致：后端按本次携带的档位入队，
+    // 空字符串表示这次发言跟随路由默认。不传则由后端按卡片已存的会话级覆盖处理。
+    reasoning_effort?: string,
   ) =>
     request<{ event_id: string; turn_id: string }>(
       `/cards/${id}/comments`,
@@ -352,6 +365,7 @@ export const api = {
             ? attachment_ids
             : undefined,
         quote: quote ?? undefined,
+        reasoning_effort,
       },
       idempotencyKey || true,
     ),
@@ -528,6 +542,10 @@ export const api = {
     api_key?: string;
     api_key_env?: string;
     route_id?: string;
+    reasoning_effort?: string;
+    // reasoning_suffix_compatible 与保存路由同一语义：勾选过的路由才按 CPA 括号后缀下发，
+    // 测试连接必须带同一份草稿，否则“没保存先测试”和真正聊天会得出两种结论。
+    reasoning_suffix_compatible?: boolean;
   }) =>
     // 模型测试的服务端预算是 120 秒，前端留出返回测试结果的时间。
     request<TestResult>(

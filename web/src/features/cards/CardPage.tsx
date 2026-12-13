@@ -34,6 +34,7 @@ import {
   patchCachedCard,
 } from "../../shared/lib/card-cache";
 import { activeCardAutoReadSuppression } from "../../shared/lib/card-read-state";
+import { carriedReasoningEffort } from "../models/reasoning-carry";
 import {
   ConversationView,
   type ChoiceSelection,
@@ -572,6 +573,12 @@ function CardPageContent({
           }
         : null;
       const deviceTarget = target;
+      // 选完立刻发送时，档位保存可能还在路上：把选择器上的当前值随这条发言一起带上，
+      // 让入队档位与界面显示一致，而不是等下一轮才生效。
+      const carriedEffort = carriedReasoningEffort(
+        card?.preferred_reasoning_effort,
+        card?.reasoning_levels,
+      );
       const result = await api.send(
         cardID,
         text,
@@ -581,6 +588,7 @@ function CardPageContent({
         card?.preferred_model_route_id || undefined,
         attachments.map((att) => att.id),
         quote,
+        carriedEffort,
       );
       return { ...result, content: text, attachments, quote, deviceTarget };
     },
@@ -1349,6 +1357,8 @@ function CardPageContent({
                     cardID={cardID}
                     projectID={actualProjectID}
                     selectedRouteId={card?.preferred_model_route_id ?? null}
+                    reasoningEffort={card?.preferred_reasoning_effort ?? ""}
+                    reasoningLevels={card?.reasoning_levels}
                     cardBuiltInAgentEnabled={card?.builtin_agent_enabled}
                     comment={comment}
                     setComment={setComment}

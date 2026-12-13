@@ -271,7 +271,8 @@ func TestListModelsSupportsSubscriptionCatalogShapes(t *testing.T) {
 				t.Fatalf("model count = %d, want %d: %#v", len(got), len(test.want), got)
 			}
 			for i := range got {
-				if got[i] != test.want[i] {
+				// 逐字段比较：ModelInfo 现在带思考档位切片，不能再直接比较结构体。
+				if got[i].ID != test.want[i].ID || got[i].Name != test.want[i].Name {
 					t.Fatalf("model[%d] = %#v, want %#v", i, got[i], test.want[i])
 				}
 			}

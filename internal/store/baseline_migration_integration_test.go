@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -85,9 +87,42 @@ func TestFinalBaselineUsesOnlyTurnAttemptExecutionSchema(t *testing.T) {
 	`).Scan(&migrationVersion); err != nil {
 		t.Fatal(err)
 	}
-	if migrationVersion != 61 {
-		t.Fatalf("migration version=%d want 61", migrationVersion)
+	if want := latestPostgresMigrationVersion(t); migrationVersion != want {
+		t.Fatalf("migration version=%d want %d", migrationVersion, want)
 	}
+}
+
+// latestPostgresMigrationVersion 从迁移目录读出实际最新版本号。
+// 硬编码版本号会让每次新增迁移都变成一次无关的测试失败，这里直接对齐目录内容。
+func latestPostgresMigrationVersion(t *testing.T) int64 {
+	t.Helper()
+	_, filename, _, _ := runtime.Caller(0)
+	dir := filepath.Join(filepath.Dir(filename), "..", "..", "db", "migrations", "postgres")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read migrations dir: %v", err)
+	}
+	var latest int64
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
+			continue
+		}
+		prefix, _, ok := strings.Cut(entry.Name(), "_")
+		if !ok {
+			continue
+		}
+		version, err := strconv.ParseInt(prefix, 10, 64)
+		if err != nil {
+			continue
+		}
+		if version > latest {
+			latest = version
+		}
+	}
+	if latest == 0 {
+		t.Fatalf("no numbered migrations found in %s", dir)
+	}
+	return latest
 }
 
 func TestMigration000057CardBuiltInAgentEnabledUpDownUp(t *testing.T) {

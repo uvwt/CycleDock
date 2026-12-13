@@ -326,6 +326,24 @@ func (s *Store) SetCardPreferredModelRoute(
 	return card, err
 }
 
+// SetCardPreferredReasoningEffort 设置卡片会话级的思考强度覆盖。
+// 空字符串表示清除覆盖、重新跟随当前路由默认；这里只动卡片，不写全局路由配置。
+func (s *Store) SetCardPreferredReasoningEffort(
+	ctx context.Context,
+	workspaceID, cardID uuid.UUID,
+	effort string,
+) (db.Card, error) {
+	card, err := s.queries.SetCardPreferredReasoningEffort(ctx, db.SetCardPreferredReasoningEffortParams{
+		WorkspaceID:               workspaceID,
+		ID:                        cardID,
+		PreferredReasoningEffort:  effort,
+	})
+	if errors.Is(err, sqldb.ErrNoRows) {
+		return db.Card{}, domain.ErrNotFound
+	}
+	return card, err
+}
+
 func (s *Store) SetOngoingState(
 	ctx context.Context,
 	workspaceID, cardID, actorSourceID uuid.UUID,

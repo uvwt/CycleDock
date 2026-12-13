@@ -142,6 +142,24 @@ function providerAccounts(auth: ModelAuth[], provider: Provider) {
   return auth.find((item) => item.provider === provider)?.accounts ?? [];
 }
 
+const reasoningLevelLabels: Record<string, string> = {
+  low: "低",
+  medium: "中",
+  high: "高",
+  xhigh: "很高",
+  max: "最高",
+};
+
+// 思考档位候选只采用后端给出的能力证据（上游 /models 声明或内置受控表）。
+// 没有证据时返回空数组：界面隐藏档位控件，保留手填模型名的原有方式。
+function routeReasoningLevels(
+  route: ModelRoute,
+  matched?: ModelCatalogItem,
+): string[] {
+  if (route.reasoning_levels?.length) return route.reasoning_levels;
+  return matched?.reasoning_levels ?? [];
+}
+
 function SortableRouteEditor({
   route,
   auth,
@@ -225,6 +243,38 @@ function SortableRouteEditor({
   const matchedCatalogModel = catalogModels.find(
     (item) => item.id === route.model,
   );
+  // 思考强度紧跟模型名：候选档位按该模型自己的能力解析，不支持时不显示下拉。
+  const reasoningLevels = routeReasoningLevels(route, matchedCatalogModel);
+  const reasoningEffort = route.reasoning_effort ?? "";
+  const reasoningControl =
+    reasoningLevels.length > 0 ? (
+      <Select
+        size="sm"
+        value={reasoningEffort}
+        onChange={(event) =>
+          onChange({ ...route, reasoning_effort: event.target.value })
+        }
+        aria-label="思考强度"
+        title="思考强度：跟随模型默认表示不额外下发档位"
+        data-testid="reasoning-effort-select"
+        className="h-9 shrink-0"
+      >
+        <option value="">跟随模型默认</option>
+        {reasoningLevels.map((level) => (
+          <option key={level} value={level}>
+            {reasoningLevelLabels[level] ?? level}
+          </option>
+        ))}
+      </Select>
+    ) : (
+      <span
+        className="shrink-0 text-[11px] leading-tight text-muted-foreground"
+        title="该模型未声明可选思考档位，继续直接填写模型名"
+        data-testid="reasoning-effort-unsupported"
+      >
+        档位:不支持
+      </span>
+    );
   const effectiveSource: ModelLimitsSource =
     route.limits_source ??
     matchedCatalogModel?.limits?.source ??
@@ -247,14 +297,26 @@ function SortableRouteEditor({
 
   const applySelectedModel = (modelID: string) => {
     const matched = catalogModels.find((m) => m.id === modelID);
+    // 切换模型时只保留新模型支持的档位，否则退回“跟随模型默认”，避免把旧档位带过去。
+    const nextLevels = matched?.reasoning_levels ?? [];
+    const nextEffort =
+      route.reasoning_effort && nextLevels.includes(route.reasoning_effort)
+        ? route.reasoning_effort
+        : undefined;
     if (route.limits_source === "user") {
-      onChange({ ...route, model: modelID, base_model: undefined });
+      onChange({
+        ...route,
+        model: modelID,
+        base_model: undefined,
+        reasoning_effort: nextEffort,
+      });
       return;
     }
     onChange({
       ...route,
       model: modelID,
       base_model: undefined,
+      reasoning_effort: nextEffort,
       context_window_tokens: matched?.limits?.context_window_tokens,
       max_input_tokens: matched?.limits?.max_input_tokens,
       max_output_tokens: matched?.limits?.max_output_tokens,
@@ -288,6 +350,10 @@ function SortableRouteEditor({
         api_key: route.api_key,
         api_key_env: route.api_key_env,
         route_id: route.id,
+        reasoning_effort: route.reasoning_effort || "",
+        // 与服务端保存路径同一份草稿：没保存先测连接时也要带上后缀兼容勾选，
+        // 否则测出来的下发方式和真正聊天会不一致。
+        reasoning_suffix_compatible: route.reasoning_suffix_compatible,
       }),
     onSuccess: (result) =>
       toast[result.ok ? "success" : "warning"](result.message),
@@ -404,6 +470,7 @@ function SortableRouteEditor({
               aria-label="模型"
             />
           )}
+          {reasoningControl}
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 min-w-0">
@@ -423,6 +490,11 @@ function SortableRouteEditor({
                   api_key: "",
                   api_key_env: selected.api_key_env,
                   api_key_configured: selected.api_key_configured,
+                  // 换服务商后同一个模型名就不再是同一个模型：旧的 CPA 后缀授权与档位都要重新判定，
+                  // 不然同名普通模型会继承上一个服务商的授权。
+                  reasoning_suffix_compatible: undefined,
+                  reasoning_effort: undefined,
+                  reasoning_levels: undefined,
                 });
               }}
               aria-label="服务商 Endpoint"
@@ -475,6 +547,7 @@ function SortableRouteEditor({
                 ))}
                 <option value="__custom__">手动输入其它模型…</option>
               </Select>
+              {reasoningControl}
             </div>
           ) : (
             <div className="flex min-w-0 items-center gap-1.5">
@@ -495,6 +568,7 @@ function SortableRouteEditor({
                   下拉选择
                 </Button>
               )}
+              {reasoningControl}
             </div>
           )}
         </div>
@@ -537,14 +611,37 @@ function SortableRouteEditor({
           </span>
         </div>
 
-        <Button
+        <div className="flex shrink-0 items-center gap-2">
+          {!subscription && (
+            // 只有用户确认过的路由才允许拼 CPA 后缀：同名模型本身不算证据。
+            <label
+              className="flex cursor-pointer items-center gap-1.5 text-muted-foreground"
+              title="勾选后按 CPA 的 gpt-6.3-astra(high) 写法下发档位；不勾选时只用上游声明的标准字段"
+            >
+              <input
+                type="checkbox"
+                className="h-3.5 w-3.5 accent-primary"
+                checked={Boolean(route.reasoning_suffix_compatible)}
+                onChange={(event) =>
+                  onChange({
+                    ...route,
+                    reasoning_suffix_compatible: event.target.checked,
+                  })
+                }
+                data-testid="reasoning-suffix-compatible"
+              />
+              <span>模型名后缀档位</span>
+            </label>
+          )}
+          <Button
           type="button"
           variant="ghost"
           className="h-6 shrink-0 px-2 text-xs text-muted-foreground hover:text-foreground"
           onClick={() => setEditingLimits((prev) => !prev)}
-        >
-          {editingLimits ? "收起容量设置" : "编辑容量"}
-        </Button>
+          >
+            {editingLimits ? "收起容量设置" : "编辑容量"}
+          </Button>
+        </div>
       </div>
 
       {editingLimits && (
@@ -1145,6 +1242,9 @@ export function ModelsSettings() {
         max_input_tokens: r.max_input_tokens,
         max_output_tokens: r.max_output_tokens,
         limits_source: r.limits_source,
+        reasoning_effort: r.reasoning_effort || "",
+        // 路由级兼容选择必须随保存一起提交，否则后端只能靠历史证据推断。
+        reasoning_suffix_compatible: r.reasoning_suffix_compatible,
       }));
       return api.saveAgent({
         builtin_agent_enabled: draft.builtin_agent_enabled,

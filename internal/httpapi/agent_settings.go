@@ -58,6 +58,13 @@ type modelRouteResponse struct {
 	MaxOutputTokens     int        `json:"max_output_tokens,omitempty"`
 	LimitsSource        string     `json:"limits_source"`
 	LimitsVerifiedAt    *time.Time `json:"limits_verified_at,omitempty"`
+	// ReasoningEffort 是该路由保存的思考档位；空字符串表示跟随模型默认。
+	ReasoningEffort string `json:"reasoning_effort"`
+	// ReasoningLevels 只在该模型确实有可选档位时出现，前端据此显示或隐藏档位控件。
+	ReasoningLevels       []string `json:"reasoning_levels,omitempty"`
+	ReasoningLevelsSource string   `json:"reasoning_levels_source,omitempty"`
+	// ReasoningSuffixCompatible 表示该路由已确认接受 CPA 括号后缀（用户手写后缀或显式勾选）。
+	ReasoningSuffixCompatible bool `json:"reasoning_suffix_compatible"`
 }
 
 type mcpConnectionResponse struct {
@@ -258,6 +265,10 @@ func (api *API) saveAgentSettings(w http.ResponseWriter, r *http.Request) {
 			MaxInputTokens      int    `json:"max_input_tokens"`
 			MaxOutputTokens     int    `json:"max_output_tokens"`
 			LimitsSource        string `json:"limits_source"`
+			ReasoningEffort     string `json:"reasoning_effort"`
+			// ReasoningSuffixCompatible 是用户对该路由「接受 CPA 模型名括号后缀」的显式选择。
+			// 不传（nil）时按手写后缀与已落库结论推导，避免老客户端把已确认的能力清掉。
+			ReasoningSuffixCompatible *bool `json:"reasoning_suffix_compatible,omitempty"`
 		} `json:"routes"`
 		BuiltInAgentEnabled    *bool  `json:"builtin_agent_enabled,omitempty"`
 		SystemInstructions     string `json:"system_instructions"`
@@ -321,8 +332,94 @@ func (api *API) saveAgentSettings(w http.ResponseWriter, r *http.Request) {
 		if providerType == "" {
 			providerType = "openai_compatible"
 		}
+		// 配置只保存「基础模型名 + 档位」：历史手写的 gpt-6.3-astra(high) 在这里被识别成
+		// 基础模型加 high，改档或清空后不会残留旧后缀；其它含括号的自定义模型名原样保留。
+		modelID, reasoningEffort := modelclient.ResolveRouteReasoning(route.Model, route.ReasoningEffort)
+		credBaseURL := ""
+		if apiCredentialID != nil {
+			if cred, ok := existingCredsByID[*apiCredentialID]; ok {
+				credBaseURL = cred.BaseUrl
+			}
+		}
+		if raw := strings.TrimSpace(route.ReasoningEffort); raw != "" && reasoningEffort == "" {
+			// 明确拒绝无法识别的档位，而不是静默忽略后让人以为已经生效。
+			writeError(w, http.StatusBadRequest, "unsupported_reasoning_effort", fmt.Sprintf("Unknown reasoning effort %q.", raw))
+			return
+		}
+		reasoningTransport := modelclient.TransportResponses
+		if providerType == "" || providerType == "openai_compatible" {
+			reasoningTransport = modelclient.TransportChatCompletions
+		}
+		// 「是否同一个服务商的同一个模型」要用真正生效的地址：自定义服务允许只配凭据地址，
+		// 这时路由上的 provider_base_url 可能是空的。
+		reasoningBaseURL := store.NormalizeAPIBaseURL(route.ProviderBaseURL)
+		if reasoningBaseURL == "" {
+			reasoningBaseURL = store.NormalizeAPIBaseURL(credBaseURL)
+		}
+		prev, hasPrev := existingRoutesByID[routeID]
+		// 上一版的服务地址同样要按“真正生效的地址”取：自定义服务允许只配凭据地址，
+		// 否则地址对不上会被误判成换了服务商，白白丢掉已确认的能力与下发方式。
+		priorBaseURL := store.NormalizeAPIBaseURL(prev.ProviderBaseUrl)
+		if priorBaseURL == "" && prev.ApiCredentialID.Valid {
+			if cred, ok := existingCredsByID[prev.ApiCredentialID.UUID]; ok {
+				priorBaseURL = store.NormalizeAPIBaseURL(cred.BaseUrl)
+			}
+		}
+		prior := modelclient.RouteReasoningPrior{
+			Model:     prev.Model,
+			BaseURL:   priorBaseURL,
+			Transport: reasoningTransportForProvider(prev.ProviderType),
+			Delivery:  prev.ReasoningDelivery,
+			Levels:    modelclient.SplitReasoningLevels(prev.ReasoningLevels),
+			Source:    prev.ReasoningLevelsSource,
+		}
+		// 档位能力（支持哪些等级）与下发方式（怎么传下去）是两件事，但必须成对解析、成对落库：
+		// 只留能力不留下发方式，发请求时就会把用户已选的档位悄悄丢掉。
+		// 落库的理由：/models 缓存会过期，进程冷启动时也可能还没拉过目录，
+		// 发请求时若回查缓存，会把用户已经保存的档位静默丢掉。
+		// 证据只看上游 /models 的声明。缓存未命中时在这里补一次短超时探测，
+		// 否则「普通服务声明了档位」会被误判成不支持；探测失败则说明能力未知。
+		// 探测用的密钥只从本次请求或该路由/凭据已存的密文里取，取不到就匿名探测。
+		probeAPIKey := strings.TrimSpace(route.APIKey)
+		if probeAPIKey == "" && apiCredentialID != nil {
+			if cred, ok := existingCredsByID[*apiCredentialID]; ok && len(cred.ApiKeyCiphertext) > 0 {
+				if decrypted, err := api.store.APICredentialKey(cred); err == nil {
+					probeAPIKey = decrypted
+				}
+			}
+		} else if probeAPIKey == "" && hasPrev && len(prev.ApiKeyCiphertext) > 0 {
+			if decrypted, err := api.store.ModelRouteAPIKey(prev); err == nil {
+				probeAPIKey = decrypted
+			}
+		}
+		declaredLevels, declaredKnown := api.readProviderReasoningLevels(r.Context(), reasoningBaseURL, probeAPIKey, modelID)
+		// 括号后缀只对 Chat Completions 有意义；Responses 有正式字段，不需要这条路由级兼容性。
+		// 是否兼容后缀只看证据：手写过的旧后缀、用户显式勾选、或上一版已确认且服务商与模型未变。
+		cpaSuffixCompatible := false
+		if reasoningTransport == modelclient.TransportChatCompletions {
+			cpaSuffixCompatible = modelclient.ResolveReasoningSuffixCompatible(
+				route.Model, modelID, reasoningBaseURL, route.ReasoningSuffixCompatible, prior,
+			)
+		}
+		// 冷启动时 /models 目录不可用属于“能力未知”：同服务、同模型、同协议才成对沿用上一版结论；
+		// 目录读到了却没有声明则属于“确认不支持”，旧的授权到此作废。
+		profile := modelclient.ResolveReasoningProfile(modelclient.ReasoningProfileInput{
+			Transport:        reasoningTransport,
+			ModelID:          modelID,
+			SuffixCompatible: cpaSuffixCompatible,
+			ProviderLevels:   declaredLevels,
+			ProviderKnown:    declaredKnown,
+			Prior:            prior,
+			PriorApplicable:  hasPrev && prior.SameUpstream(modelID, reasoningBaseURL, reasoningTransport),
+		})
+		reasoningLevels, reasoningLevelsSource, reasoningDelivery := profile.Levels, profile.Source, profile.Delivery
+		// 档位必须在已确认的能力范围内，避免把不支持的等级静默保存成“已生效”。
+		if reasoningEffort != "" && !modelclient.SupportsReasoningLevel(reasoningLevels, reasoningEffort) {
+			writeError(w, http.StatusBadRequest, "unsupported_reasoning_effort", fmt.Sprintf("Model %q does not support reasoning effort %q.", modelID, reasoningEffort))
+			return
+		}
 		baseModel := strings.TrimSpace(route.BaseModel)
-		if prev, ok := existingRoutesByID[routeID]; ok && !strings.EqualFold(strings.TrimSpace(prev.Model), strings.TrimSpace(route.Model)) {
+		if hasPrev && !strings.EqualFold(modelclient.BaseModelID(prev.Model), modelID) {
 			// 模型 ID 变更且未显式传入新底层模型时，清空旧底层模型关联，重新触发自动识别。
 			if strings.EqualFold(baseModel, strings.TrimSpace(prev.BaseModel)) {
 				baseModel = ""
@@ -346,7 +443,7 @@ func (api *API) saveAgentSettings(w http.ResponseWriter, r *http.Request) {
 					identity.WorkspaceID,
 					modelauth.Provider(providerType),
 					*credentialID,
-					route.Model,
+					modelID,
 					10*time.Second,
 				); err == nil {
 					routeCfg = cfg
@@ -389,14 +486,14 @@ func (api *API) saveAgentSettings(w http.ResponseWriter, r *http.Request) {
 					routeCfg = modelclient.Config{
 						BaseURL: lookupBaseURL,
 						APIKey:  apiKey,
-						Model:   strings.TrimSpace(route.Model),
+						Model:   modelID,
 						Timeout: 8 * time.Second,
 					}
 				}
 			}
 
 			if api.model != nil && lookupBaseURL != "" {
-				if cached, ok := api.model.CachedProviderModelLimits(lookupBaseURL, route.Model); ok && cached != nil {
+				if cached, ok := api.model.CachedProviderModelLimits(lookupBaseURL, modelID); ok && cached != nil {
 					contextWindow = cached.ContextWindowTokens
 					maxInput = cached.MaxInputTokens
 					maxOutput = cached.MaxOutputTokens
@@ -405,18 +502,18 @@ func (api *API) saveAgentSettings(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if limitsSource != modelclient.LimitsSourceProvider {
-				if reg, canonical, ok := modelclient.LookupRegistryModelLimitsWithCanonical(route.Model, baseModel); ok {
+				if reg, canonical, ok := modelclient.LookupRegistryModelLimitsWithCanonical(modelID, baseModel); ok {
 					contextWindow = reg.ContextWindowTokens
 					maxInput = reg.MaxInputTokens
 					maxOutput = reg.MaxOutputTokens
 					limitsSource = reg.Source
 					now := time.Now().UTC()
 					limitsVerifiedAt = &now
-					if baseModel == "" && canonical != "" && !strings.EqualFold(canonical, strings.TrimSpace(route.Model)) {
+					if baseModel == "" && canonical != "" && !strings.EqualFold(canonical, modelID) {
 						baseModel = canonical
 					}
-				} else if api.model != nil && routeCfg.BaseURL != "" && strings.TrimSpace(route.Model) != "" {
-					if identifiedBase, llmLimits, ok := api.model.IdentifyBaseModelWithLLM(r.Context(), routeCfg, route.Model); ok {
+				} else if api.model != nil && routeCfg.BaseURL != "" && modelID != "" {
+					if identifiedBase, llmLimits, ok := api.model.IdentifyBaseModelWithLLM(r.Context(), routeCfg, modelID); ok {
 						baseModel = identifiedBase
 						contextWindow = llmLimits.ContextWindowTokens
 						maxInput = llmLimits.MaxInputTokens
@@ -434,22 +531,26 @@ func (api *API) saveAgentSettings(w http.ResponseWriter, r *http.Request) {
 		}
 
 		routes = append(routes, store.ModelRouteInput{
-			ID:                  routeID,
-			Enabled:             route.Enabled,
-			ProviderType:        providerType,
-			CredentialID:        credentialID,
-			APICredentialID:     apiCredentialID,
-			ProviderBaseURL:     route.ProviderBaseURL,
-			Model:               route.Model,
-			BaseModel:           baseModel,
-			APIKey:              route.APIKey,
-			APIKeyEnv:           route.APIKeyEnv,
-			ClearAPIKey:         route.ClearAPIKey,
-			ContextWindowTokens: contextWindow,
-			MaxInputTokens:      maxInput,
-			MaxOutputTokens:     maxOutput,
-			LimitsSource:        limitsSource,
-			LimitsVerifiedAt:    limitsVerifiedAt,
+			ID:                    routeID,
+			Enabled:               route.Enabled,
+			ProviderType:          providerType,
+			CredentialID:          credentialID,
+			APICredentialID:       apiCredentialID,
+			ProviderBaseURL:       route.ProviderBaseURL,
+			Model:                 modelID,
+			BaseModel:             baseModel,
+			APIKey:                route.APIKey,
+			APIKeyEnv:             route.APIKeyEnv,
+			ClearAPIKey:           route.ClearAPIKey,
+			ContextWindowTokens:   contextWindow,
+			MaxInputTokens:        maxInput,
+			MaxOutputTokens:       maxOutput,
+			LimitsSource:          limitsSource,
+			LimitsVerifiedAt:      limitsVerifiedAt,
+			ReasoningEffort:       reasoningEffort,
+			ReasoningLevels:       modelclient.JoinReasoningLevels(reasoningLevels),
+			ReasoningLevelsSource: reasoningLevelsSource,
+			ReasoningDelivery:     reasoningDelivery,
 		})
 	}
 	parseRouteID := func(raw, field string) (*uuid.UUID, error) {
@@ -627,6 +728,9 @@ func (api *API) testAgentProvider(w http.ResponseWriter, r *http.Request) {
 		APIKey          string `json:"api_key"`
 		APIKeyEnv       string `json:"api_key_env"`
 		RouteID         string `json:"route_id"`
+		ReasoningEffort string `json:"reasoning_effort"`
+		// ReasoningSuffixCompatible 与保存请求同一语义：显式选择该路由是否接受 CPA 括号后缀。
+		ReasoningSuffixCompatible *bool `json:"reasoning_suffix_compatible,omitempty"`
 	}
 	if !decodeJSON(w, r, &request) {
 		return
@@ -653,12 +757,36 @@ func (api *API) testAgentProvider(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
+		// 测试连接要和正式调用走同一条链路：先用同一套证据判断下发方式，
+		// 否则测的时候不带档位、真跑的时候却拼上后缀（或反过来），测试就失去意义。
+		probeModelID := modelclient.BaseModelID(request.Model)
+		probePrior := api.routeReasoningPrior(r.Context(), identity.WorkspaceID, request.RouteID)
+		probeSuffixCompatible := modelclient.ResolveReasoningSuffixCompatible(
+			request.Model, probeModelID, resolved.baseURL, request.ReasoningSuffixCompatible, probePrior,
+		)
+		probeLevels, probeKnown := api.readProviderReasoningLevels(
+			r.Context(), resolved.baseURL, resolved.apiKey, probeModelID,
+		)
+		probeProfile := modelclient.ResolveReasoningProfile(modelclient.ReasoningProfileInput{
+			Transport:        modelclient.TransportChatCompletions,
+			ModelID:          probeModelID,
+			SuffixCompatible: probeSuffixCompatible,
+			ProviderLevels:   probeLevels,
+			ProviderKnown:    probeKnown,
+			Prior:            probePrior,
+			// 测试连接可能还没保存过这条路由：服务地址或模型变了就不沿用旧结论。
+			PriorApplicable: probePrior.SameUpstream(
+				probeModelID, resolved.baseURL, modelclient.TransportChatCompletions,
+			),
+		})
 		result = checker.Provider(r.Context(), agentcheck.ProviderInput{
-			BaseURL:   resolved.baseURL,
-			Model:     request.Model,
-			APIKey:    resolved.apiKey,
-			APIKeyEnv: resolved.apiKeyEnv,
-			Timeout:   timeout,
+			BaseURL:           resolved.baseURL,
+			Model:             request.Model,
+			APIKey:            resolved.apiKey,
+			APIKeyEnv:         resolved.apiKeyEnv,
+			Timeout:           timeout,
+			ReasoningEffort:   request.ReasoningEffort,
+			ReasoningDelivery: probeProfile.Delivery,
 		})
 	case string(modelauth.ProviderChatGPT), string(modelauth.ProviderGrok):
 		if api.modelAuth == nil {
@@ -677,6 +805,7 @@ func (api *API) testAgentProvider(w http.ResponseWriter, r *http.Request) {
 			api.writeModelAuthError(w, err)
 			return
 		}
+		config.ReasoningEffort = modelclient.CanonicalReasoningLevel(request.ReasoningEffort)
 		result = checker.ProviderConfig(r.Context(), config)
 	default:
 		writeError(w, http.StatusBadRequest, "invalid_provider", "Unsupported model provider.")
@@ -916,14 +1045,15 @@ func apiCredentialsToResponse(creds []db.WorkspaceApiCredential) []apiCredential
 	return out
 }
 
+// agentSettingsToResponse 把工作区模型设置转成 API 响应。
+// 路由的思考档位回显与请求侧共用同一套解析规则：历史手写的 gpt-6.3-astra(high)
+// 显示成「gpt-6.3-astra + high」，可直接改档或清除。
 func (api *API) agentSettingsToResponse(settings store.AgentSettings) agentSettingsResponse {
-	resp := agentSettingsToResponse(settings)
-	resp.BuiltInAgentRuntimeEnabled = !api.disableBuiltInAgent
-	return resp
-}
-
-func agentSettingsToResponse(settings store.AgentSettings) agentSettingsResponse {
 	routes := make([]modelRouteResponse, 0, len(settings.Routes))
+	credsByID := make(map[uuid.UUID]db.WorkspaceApiCredential, len(settings.APICredentials))
+	for _, cred := range settings.APICredentials {
+		credsByID[cred.ID] = cred
+	}
 	now := time.Now().UTC()
 	for _, route := range settings.Routes {
 		credentialID := ""
@@ -962,23 +1092,47 @@ func agentSettingsToResponse(settings store.AgentSettings) agentSettingsResponse
 				}
 			}
 		}
+		// 模型名里的历史档位后缀在这里拆开回显，其它含括号的自定义模型名原样显示。
+		modelID, reasoningEffort := modelclient.ResolveRouteReasoning(route.Model, route.ReasoningEffort)
+		credBaseURL := ""
+		if route.ApiCredentialID.Valid {
+			if cred, ok := credsByID[route.ApiCredentialID.UUID]; ok {
+				credBaseURL = cred.BaseUrl
+			}
+		}
+		// 优先回显保存时解析好的档位：缓存过期或冷启动都不会让下拉变成空的。
+		// 存量路由还没有落库档位时才回查缓存；内置 CPA 受控表只在路由已确认接受后缀时补位。
+		reasoningSuffixCompatible := modelclient.RouteReasoningSuffixCompatible(route.Model, route.ReasoningDelivery)
+		reasoningLevels := modelclient.SplitReasoningLevels(route.ReasoningLevels)
+		reasoningLevelsSource := route.ReasoningLevelsSource
+		if len(reasoningLevels) == 0 {
+			reasoningLevels, reasoningLevelsSource = modelclient.ReasoningLevels(
+				api.routeDeclaredReasoningLevels(route.ProviderBaseUrl, credBaseURL, modelID),
+				modelID,
+				reasoningSuffixCompatible,
+			)
+		}
 		routes = append(routes, modelRouteResponse{
-			ID:                  route.ID.String(),
-			Enabled:             route.Enabled,
-			ProviderType:        route.ProviderType,
-			CredentialID:        credentialID,
-			APICredentialID:     apiCredentialID,
-			APICredentialName:   route.ApiCredentialName,
-			ProviderBaseURL:     route.ProviderBaseUrl,
-			Model:               route.Model,
-			BaseModel:           baseModel,
-			APIKeyEnv:           route.ApiKeyEnv,
-			APIKeyConfigured:    len(route.ApiKeyCiphertext) > 0 || route.ApiKeyEnv != "",
-			ContextWindowTokens: contextWindow,
-			MaxInputTokens:      maxInput,
-			MaxOutputTokens:     maxOutput,
-			LimitsSource:        limitsSource,
-			LimitsVerifiedAt:    verifiedAt,
+			ID:                        route.ID.String(),
+			Enabled:                   route.Enabled,
+			ProviderType:              route.ProviderType,
+			CredentialID:              credentialID,
+			APICredentialID:           apiCredentialID,
+			APICredentialName:         route.ApiCredentialName,
+			ProviderBaseURL:           route.ProviderBaseUrl,
+			Model:                     modelID,
+			BaseModel:                 baseModel,
+			APIKeyEnv:                 route.ApiKeyEnv,
+			APIKeyConfigured:          len(route.ApiKeyCiphertext) > 0 || route.ApiKeyEnv != "",
+			ContextWindowTokens:       contextWindow,
+			MaxInputTokens:            maxInput,
+			MaxOutputTokens:           maxOutput,
+			LimitsSource:              limitsSource,
+			LimitsVerifiedAt:          verifiedAt,
+			ReasoningEffort:           reasoningEffort,
+			ReasoningLevels:           reasoningLevels,
+			ReasoningLevelsSource:     reasoningLevelsSource,
+			ReasoningSuffixCompatible: reasoningSuffixCompatible,
 		})
 	}
 	defaultRouteID := ""
@@ -993,10 +1147,14 @@ func agentSettingsToResponse(settings store.AgentSettings) agentSettingsResponse
 	if settings.PlanModelRouteID.Valid {
 		planRouteID = settings.PlanModelRouteID.UUID.String()
 	}
+	runtimeEnabled := true
+	if api != nil {
+		runtimeEnabled = !api.disableBuiltInAgent
+	}
 	return agentSettingsResponse{
 		Configured:                 true,
 		BuiltInAgentEnabled:        settings.BuiltinAgentEnabled,
-		BuiltInAgentRuntimeEnabled: true,
+		BuiltInAgentRuntimeEnabled: runtimeEnabled,
 		Routes:                     routes,
 		APICredentials:             apiCredentialsToResponse(settings.APICredentials),
 		SystemInstructions:         settings.SystemInstructions,

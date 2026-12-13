@@ -1591,6 +1591,12 @@ http
           return data(res, [
             { id: "example-model", name: "Example Model" },
             { id: "example-model-pro", name: "Example Model Pro" },
+            {
+              id: "gpt-6.3-astra",
+              name: "GPT-6.3 Astra",
+              reasoning_levels: ["low", "medium", "high", "xhigh", "max"],
+              reasoning_levels_source: "builtin",
+            },
           ]);
         }
         if (route === "/agent/model-auth")

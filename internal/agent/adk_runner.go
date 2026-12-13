@@ -156,6 +156,8 @@ func (r *Runner) RunAttempt(ctx context.Context, claim store.AttemptClaim) (runE
 	llm.withArtifactService(r.artifactService)
 	llm.withAttachmentsService(r.attachments)
 	llm.budgetPolicy = r.compactionBudgetPolicy.withDefaults()
+	// 思考强度以这条 Turn 入队时定格的值优先，没有覆盖时仍用路由默认。
+	llm.setReasoningOverride(cardContext.TurnReasoningEffort)
 
 	historyService, _ := r.sessionService.(*agentsession.PostgresService)
 	replies := &replyState{}
@@ -193,6 +195,8 @@ func (r *Runner) RunAttempt(ctx context.Context, claim store.AttemptClaim) (runE
 	}
 	summaryLLM.withTraceContext(cardContext.CardID, cardContext.TurnID, cardContext.AttemptID, "compaction")
 	summaryLLM.shareActiveRouteFrom(llm)
+	// 压缩用同一轮的档位，保证同一 Turn 内多次调用输出口径一致。
+	summaryLLM.setReasoningOverride(cardContext.TurnReasoningEffort)
 	summaryLLM.withCompactionProfile(defaultCompactionRouteTimeout)
 	llm.compactionTimeBudget = newCompactionBudget(defaultCompactionTotalBudget)
 	// 压缩预算按 Attempt 只建一次：同一轮里 ADK 可能多次触发 tail-retention 压缩，

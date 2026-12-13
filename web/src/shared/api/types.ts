@@ -86,6 +86,10 @@ export type Card = {
   checkin_disabled?: boolean;
   checkin_criteria?: string | null;
   preferred_model_route_id?: string | null;
+  /** 卡片会话级思考强度覆盖；空字符串表示跟随当前路由默认。 */
+  preferred_reasoning_effort?: string;
+  /** 当前生效模型可选的思考档位；空/缺省表示该模型没有档位证据，输入框隐藏选择器。 */
+  reasoning_levels?: string[];
   /** 若该讨论卡由某个远程通道自动创建并托管，返回关联通道信息；标题与描述只读。 */
   managed_by_remote_channel_id?: string;
   managed_by_remote_channel_name?: string;
@@ -306,6 +310,9 @@ export type ModelCatalogItem = {
   id: string;
   name: string;
   limits?: ModelLimits;
+  /** 该模型可选思考档位；缺失表示不支持或能力未知，界面不显示档位控件。 */
+  reasoning_levels?: string[];
+  reasoning_levels_source?: "provider" | "builtin";
 };
 export type APICredential = {
   id: string;
@@ -340,6 +347,16 @@ export type ModelRoute = {
   max_output_tokens?: number;
   limits_source?: ModelLimitsSource;
   limits_verified_at?: string;
+  /** 思考强度档位；空字符串表示跟随模型默认，不下发任何档位。 */
+  reasoning_effort?: string;
+  /** 该模型支持的档位；缺失表示不支持或能力未知，界面隐藏档位下拉。 */
+  reasoning_levels?: string[];
+  reasoning_levels_source?: "provider" | "builtin";
+  /**
+   * 该路由是否接受 CPA 的模型名括号后缀（gpt-6.3-astra(high)）。
+   * 只对 Chat Completions 有意义；未确认时后端不会凭空拼后缀。
+   */
+  reasoning_suffix_compatible?: boolean;
 };
 export type AgentStatus = {
   model_configured: boolean;

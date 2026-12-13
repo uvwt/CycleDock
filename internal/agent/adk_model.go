@@ -154,6 +154,17 @@ type adkRouteModel struct {
 	lastObservation       RouteCallObservation
 	hasObservation        bool
 	turnReasoningByCallID map[string]*turnReasoningStep
+	// reasoningOverride 是当前 Turn 入队时定格下来的思考强度，空字符串表示按路由默认。
+	reasoningOverride string
+}
+
+// setReasoningOverride 应用该 Turn 入队时定格下来的思考强度。
+// 传空字符串表示这条 Turn 没有覆盖，仍按路由默认值发请求。
+func (m *adkRouteModel) setReasoningOverride(effort string) {
+	if m == nil {
+		return
+	}
+	m.reasoningOverride = modelclient.CanonicalReasoningLevel(effort)
 }
 
 func prioritizeRoutes(
@@ -634,6 +645,8 @@ func reasoningRouteKey(route store.ModelRoute, config modelclient.Config) string
 		strings.TrimRight(strings.TrimSpace(config.BaseURL), "/"),
 		strings.TrimSpace(config.Model),
 		string(config.Transport),
+		// 思考档位影响上游实际行为，档位变化时不应复用上一档的推理上下文。
+		strings.TrimSpace(config.ReasoningEffort),
 	}, "\x00")
 }
 
@@ -748,7 +761,41 @@ func estimateMessageReasoningTokenUnits(reasoning *modelclient.MessageReasoning)
 	return units
 }
 
+// routeConfig 在按提供方构建好的传输配置上补上路由的思考档位。
+// 档位只在这里注入一次：Chat Completions 由 modelclient 转成模型名后缀，
+// Responses 由 modelclient 转成 reasoning.effort，不会重复传参。
 func (m *adkRouteModel) routeConfig(
+	ctx context.Context,
+	route store.ModelRoute,
+) (modelclient.Config, error) {
+	config, err := m.routeConfigForProvider(ctx, route)
+	if err != nil {
+		return config, err
+	}
+	level := modelclient.CanonicalReasoningLevel(route.ReasoningEffort)
+	if m != nil {
+		// 会话级覆盖只影响这一条 Turn；入队时已定格，之后改档不会回溯已排队的消息。
+		if override := modelclient.CanonicalReasoningLevel(m.reasoningOverride); override != "" {
+			level = override
+		}
+	}
+	config.ReasoningEffort = level
+	// 下发方式优先用保存时落库的结论。存量路由还没落库时只认模型名里剩的手写后缀，
+	// 不再凭模型 ID 猜 CPA 后缀：同名模型可能来自完全不同的服务商。
+	delivery := route.ReasoningDelivery
+	if delivery == "" {
+		cpaSuffixCompatible := modelclient.RouteReasoningSuffixCompatible(route.Model, "")
+		transport := config.Transport
+		if transport == "" {
+			transport = modelclient.TransportChatCompletions
+		}
+		delivery = modelclient.ResolveReasoningDelivery(transport, cpaSuffixCompatible, nil)
+	}
+	config.ReasoningDelivery = delivery
+	return config, nil
+}
+
+func (m *adkRouteModel) routeConfigForProvider(
 	ctx context.Context,
 	route store.ModelRoute,
 ) (modelclient.Config, error) {

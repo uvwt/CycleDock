@@ -38,9 +38,12 @@ type Config struct {
 	// ReasoningEffort 可选的推理强度提示（例如 "low"），仅对支持该字段的 Responses API 序列化为 reasoning.effort。
 	// 留空时不发送该字段；Chat Completions 默认不透传，避免不兼容该扩展字段的通用 openai_compatible 上游报错。
 	ReasoningEffort string
-	Transport       Transport
-	Headers         map[string]string
-	OutputSchema    *OutputSchema
+	// ReasoningDelivery 指明档位怎么下发，由保存配置时解析并落库后传入。
+	// 留空表示沿用旧行为：Chat Completions 不额外传参，Responses 仍按 reasoning.effort 发送。
+	ReasoningDelivery string
+	Transport         Transport
+	Headers           map[string]string
+	OutputSchema      *OutputSchema
 	// OnTextDelta forwards text to the ephemeral browser stream; never store raw tool traces.
 	OnTextDelta func(string)
 	// OnToolCall 接收当前调用的累计参数快照；回调只用于临时预览，不提前执行工具。
@@ -863,25 +866,46 @@ func (c *Client) Complete(
 
 	stream := config.OnTextDelta != nil || config.OnToolCall != nil
 	includeStreamUsage := stream && !c.streamUsageUnsupported(config.BaseURL)
+	// Chat Completions 的档位下发方式由 config.ReasoningDelivery 决定：
+	// CPA 这类实测过的模型走模型名后缀，声明了档位的普通服务走标准 reasoning_effort 字段，
+	// 其余情况请求体与模型名都保持原样，避免不兼容的上游直接报错。
+	baseModel, reasoningLevel := ResolveRouteReasoning(config.Model, config.ReasoningEffort)
+	// 配置里没有落库下发方式时（旧数据、测试直接构造 Config）按同一规则推导一次：
+	// 只认模型名里还留着的手写后缀，不再凭模型 ID 查内置受控表——
+	// 那会把同名的普通服务也拼成 gpt-6.3-astra(high)。缓存失效也不会吞掉已保存的档位，
+	// 因为保存过的路由一定带着落库的 delivery。
+	delivery := config.ReasoningDelivery
+	if delivery == "" {
+		_, _, legacySuffix := SplitLegacyReasoningSuffix(config.Model)
+		delivery = ResolveReasoningDelivery(TransportChatCompletions, legacySuffix, nil)
+	}
+	requestModel := chatRequestModel(delivery, baseModel, reasoningLevel)
+	// 只有明确要求按字段下发时才带 reasoning_effort；后缀方式不带，避免重复传参。
+	var chatReasoningEffort string
+	if delivery == ReasoningDeliveryChatField {
+		chatReasoningEffort = reasoningLevel
+	}
 	activeMessages := messages
 	sentReasoning := messagesHaveChatReasoning(activeMessages)
-	if sentReasoning && c.reasoningInputUnsupported(config.BaseURL, config.Model) {
+	if sentReasoning && c.reasoningInputUnsupported(config.BaseURL, baseModel) {
 		activeMessages = stripMessagesReasoning(activeMessages)
 		sentReasoning = false
 	}
 
 	for {
 		body := struct {
-			Model          string              `json:"model"`
-			Messages       []Message           `json:"messages"`
-			Tools          []ToolDefinition    `json:"tools,omitempty"`
-			Temperature    float64             `json:"temperature,omitempty"`
-			Stream         bool                `json:"stream"`
-			StreamOptions  *chatStreamOptions  `json:"stream_options,omitempty"`
-			ResponseFormat *chatResponseFormat `json:"response_format,omitempty"`
+			Model           string              `json:"model"`
+			Messages        []Message           `json:"messages"`
+			Tools           []ToolDefinition    `json:"tools,omitempty"`
+			Temperature     float64             `json:"temperature,omitempty"`
+			Stream          bool                `json:"stream"`
+			StreamOptions   *chatStreamOptions  `json:"stream_options,omitempty"`
+			ResponseFormat  *chatResponseFormat `json:"response_format,omitempty"`
+			ReasoningEffort string              `json:"reasoning_effort,omitempty"`
 		}{
-			Model: strings.TrimSpace(config.Model), Messages: activeMessages,
+			Model: requestModel, Messages: activeMessages,
 			Tools: tools, Temperature: config.Temperature, Stream: stream,
+			ReasoningEffort: chatReasoningEffort,
 		}
 		if includeStreamUsage {
 			body.StreamOptions = &chatStreamOptions{IncludeUsage: true}
@@ -935,7 +959,7 @@ func (c *Client) Complete(
 			}
 			// 部分上游虽然返回思考文本或签名，但拒绝在入参回传这些扩展字段；遇到明确字段报错时剥离后降级重发并记住该模型。
 			if sentReasoning && isUnsupportedReasoningInputError(response.StatusCode, responseBody) {
-				c.markReasoningInputUnsupported(config.BaseURL, config.Model)
+				c.markReasoningInputUnsupported(config.BaseURL, baseModel)
 				activeMessages = stripMessagesReasoning(activeMessages)
 				sentReasoning = false
 				continue

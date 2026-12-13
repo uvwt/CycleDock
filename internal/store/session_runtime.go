@@ -72,6 +72,9 @@ type AgentCardContext struct {
 	IsBuiltInProactive bool
 
 	PreferredModelRouteID uuid.NullUUID
+	// TurnReasoningEffort 是这条 Turn 入队时定格下来的思考强度。
+	// 非空时覆盖路由默认值；空字符串表示这条 Turn 没有覆盖，仍按路由默认发请求。
+	TurnReasoningEffort string
 
 	AttemptID        uuid.UUID
 	AttemptNumber    int
@@ -119,6 +122,7 @@ func (s *Store) LoadAgentCardContext(
 				  AND earlier.sequence < t.sequence
 			),
 			t.source, t.content, t.dispatch_mode, t.created_at, t.device_node_id, t.device_name, COALESCE(t.idempotency_key, ''), COALESCE(t.preferred_model_route_id, c.preferred_model_route_id),
+			COALESCE(t.reasoning_effort, ''),
 			se.message,
 			a.id, a.attempt_number, a.reason, a.runner_source_id,
 			(
@@ -160,7 +164,7 @@ func (s *Store) LoadAgentCardContext(
 		&out.CardID, &out.CardKind, &out.CardTitle, &out.CardDescription, &out.IsMainDiscussion, &out.CardBuiltInAgentEnabled,
 		&discussionState, &todoState, &ongoingState, &out.RequiredConfirmations,
 		&out.CardCheckinCriteria,
-		&out.TurnID, &out.TurnSequence, &out.CardTurnNumber, &turnSource, &out.TurnContent, &dispatchMode, &createdAt, &out.DeviceNodeID, &out.DeviceName, &turnIdempotencyKey, &out.PreferredModelRouteID,
+		&out.TurnID, &out.TurnSequence, &out.CardTurnNumber, &turnSource, &out.TurnContent, &dispatchMode, &createdAt, &out.DeviceNodeID, &out.DeviceName, &turnIdempotencyKey, &out.PreferredModelRouteID, &out.TurnReasoningEffort,
 		&sourceEventMessage,
 		&out.AttemptID, &out.AttemptNumber, &attemptReason, &out.RunnerSourceID,
 		&out.PendingTurnCount,
