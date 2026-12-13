@@ -10,7 +10,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../../shared/ui/dropdown-menu";
@@ -139,10 +138,6 @@ export function ReasoningMenu({
         align="start"
         className="min-w-[200px] max-w-[calc(100vw-2rem)]"
       >
-        <DropdownMenuLabel className="text-xs text-muted-foreground">
-          {t("这张卡一直沿用，直到你改回默认")}
-        </DropdownMenuLabel>
-        <DropdownMenuSeparator />
         <DropdownMenuItem
           onSelect={() => mutation.mutate("")}
           className="gap-2"
