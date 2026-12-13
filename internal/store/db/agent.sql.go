@@ -960,6 +960,9 @@ SELECT
     r.limits_source,
     r.limits_verified_at,
     r.reasoning_effort,
+    r.reasoning_levels,
+    r.reasoning_levels_source,
+    r.reasoning_delivery,
     r.created_at,
     r.updated_at
 FROM workspace_model_routes r
@@ -971,27 +974,30 @@ ORDER BY r.position, r.id
 `
 
 type ListWorkspaceModelRoutesRow struct {
-	ID                  uuid.UUID         `json:"id"`
-	WorkspaceID         uuid.UUID         `json:"workspace_id"`
-	Position            int32             `json:"position"`
-	Enabled             bool              `json:"enabled"`
-	ProviderType        string            `json:"provider_type"`
-	CredentialID        uuid.NullUUID     `json:"credential_id"`
-	ApiCredentialID     uuid.NullUUID     `json:"api_credential_id"`
-	ApiCredentialName   string            `json:"api_credential_name"`
-	ProviderBaseUrl     string            `json:"provider_base_url"`
-	Model               string            `json:"model"`
-	BaseModel           string            `json:"base_model"`
-	ApiKeyEnv           string            `json:"api_key_env"`
-	ApiKeyCiphertext    []byte            `json:"api_key_ciphertext"`
-	ContextWindowTokens sqldb.Int4        `json:"context_window_tokens"`
-	MaxInputTokens      sqldb.Int4        `json:"max_input_tokens"`
-	MaxOutputTokens     sqldb.Int4        `json:"max_output_tokens"`
-	LimitsSource        string            `json:"limits_source"`
-	LimitsVerifiedAt    sqldb.Timestamptz `json:"limits_verified_at"`
-	ReasoningEffort     string            `json:"reasoning_effort"`
-	CreatedAt           sqldb.Timestamptz `json:"created_at"`
-	UpdatedAt           sqldb.Timestamptz `json:"updated_at"`
+	ID                    uuid.UUID         `json:"id"`
+	WorkspaceID           uuid.UUID         `json:"workspace_id"`
+	Position              int32             `json:"position"`
+	Enabled               bool              `json:"enabled"`
+	ProviderType          string            `json:"provider_type"`
+	CredentialID          uuid.NullUUID     `json:"credential_id"`
+	ApiCredentialID       uuid.NullUUID     `json:"api_credential_id"`
+	ApiCredentialName     string            `json:"api_credential_name"`
+	ProviderBaseUrl       string            `json:"provider_base_url"`
+	Model                 string            `json:"model"`
+	BaseModel             string            `json:"base_model"`
+	ApiKeyEnv             string            `json:"api_key_env"`
+	ApiKeyCiphertext      []byte            `json:"api_key_ciphertext"`
+	ContextWindowTokens   sqldb.Int4        `json:"context_window_tokens"`
+	MaxInputTokens        sqldb.Int4        `json:"max_input_tokens"`
+	MaxOutputTokens       sqldb.Int4        `json:"max_output_tokens"`
+	LimitsSource          string            `json:"limits_source"`
+	LimitsVerifiedAt      sqldb.Timestamptz `json:"limits_verified_at"`
+	ReasoningEffort       string            `json:"reasoning_effort"`
+	ReasoningLevels       string            `json:"reasoning_levels"`
+	ReasoningLevelsSource string            `json:"reasoning_levels_source"`
+	ReasoningDelivery     string            `json:"reasoning_delivery"`
+	CreatedAt             sqldb.Timestamptz `json:"created_at"`
+	UpdatedAt             sqldb.Timestamptz `json:"updated_at"`
 }
 
 func (q *Queries) ListWorkspaceModelRoutes(ctx context.Context, workspaceID uuid.UUID) ([]ListWorkspaceModelRoutesRow, error) {
@@ -1023,6 +1029,9 @@ func (q *Queries) ListWorkspaceModelRoutes(ctx context.Context, workspaceID uuid
 			&i.LimitsSource,
 			&i.LimitsVerifiedAt,
 			&i.ReasoningEffort,
+			&i.ReasoningLevels,
+			&i.ReasoningLevelsSource,
+			&i.ReasoningDelivery,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -1536,7 +1545,8 @@ INSERT INTO workspace_model_routes (
     id, workspace_id, position, enabled, provider_type, credential_id, api_credential_id,
     model, base_model,
     context_window_tokens, max_input_tokens, max_output_tokens,
-    limits_source, limits_verified_at, reasoning_effort
+    limits_source, limits_verified_at, reasoning_effort,
+    reasoning_levels, reasoning_levels_source, reasoning_delivery
 )
 VALUES (
     $1, $2, $3, $4,
@@ -1544,7 +1554,10 @@ VALUES (
     $8, $9,
     $10, $11, $12,
     COALESCE(NULLIF(btrim($13::text), ''), 'unknown'), $14,
-    COALESCE($15::text, '')
+    COALESCE($15::text, ''),
+    COALESCE($16::text, ''),
+    COALESCE($17::text, ''),
+    COALESCE($18::text, '')
 )
 ON CONFLICT (id) DO UPDATE
 SET position = EXCLUDED.position,
@@ -1560,27 +1573,33 @@ SET position = EXCLUDED.position,
     limits_source = EXCLUDED.limits_source,
     limits_verified_at = EXCLUDED.limits_verified_at,
     reasoning_effort = EXCLUDED.reasoning_effort,
+    reasoning_levels = EXCLUDED.reasoning_levels,
+    reasoning_levels_source = EXCLUDED.reasoning_levels_source,
+    reasoning_delivery = EXCLUDED.reasoning_delivery,
     updated_at = now()
 WHERE workspace_model_routes.workspace_id = EXCLUDED.workspace_id
-RETURNING id, workspace_id, position, enabled, provider_type, credential_id, model, created_at, updated_at, base_model, context_window_tokens, max_input_tokens, max_output_tokens, limits_source, limits_verified_at, api_credential_id, reasoning_effort
+RETURNING id, workspace_id, position, enabled, provider_type, credential_id, model, created_at, updated_at, base_model, context_window_tokens, max_input_tokens, max_output_tokens, limits_source, limits_verified_at, api_credential_id, reasoning_effort, reasoning_levels, reasoning_levels_source, reasoning_delivery
 `
 
 type UpsertWorkspaceModelRouteParams struct {
-	ID                  uuid.UUID         `json:"id"`
-	WorkspaceID         uuid.UUID         `json:"workspace_id"`
-	Position            int32             `json:"position"`
-	Enabled             bool              `json:"enabled"`
-	ProviderType        string            `json:"provider_type"`
-	CredentialID        uuid.NullUUID     `json:"credential_id"`
-	ApiCredentialID     uuid.NullUUID     `json:"api_credential_id"`
-	Model               string            `json:"model"`
-	BaseModel           string            `json:"base_model"`
-	ContextWindowTokens sqldb.Int4        `json:"context_window_tokens"`
-	MaxInputTokens      sqldb.Int4        `json:"max_input_tokens"`
-	MaxOutputTokens     sqldb.Int4        `json:"max_output_tokens"`
-	LimitsSource        string            `json:"limits_source"`
-	LimitsVerifiedAt    sqldb.Timestamptz `json:"limits_verified_at"`
-	ReasoningEffort     string            `json:"reasoning_effort"`
+	ID                    uuid.UUID         `json:"id"`
+	WorkspaceID           uuid.UUID         `json:"workspace_id"`
+	Position              int32             `json:"position"`
+	Enabled               bool              `json:"enabled"`
+	ProviderType          string            `json:"provider_type"`
+	CredentialID          uuid.NullUUID     `json:"credential_id"`
+	ApiCredentialID       uuid.NullUUID     `json:"api_credential_id"`
+	Model                 string            `json:"model"`
+	BaseModel             string            `json:"base_model"`
+	ContextWindowTokens   sqldb.Int4        `json:"context_window_tokens"`
+	MaxInputTokens        sqldb.Int4        `json:"max_input_tokens"`
+	MaxOutputTokens       sqldb.Int4        `json:"max_output_tokens"`
+	LimitsSource          string            `json:"limits_source"`
+	LimitsVerifiedAt      sqldb.Timestamptz `json:"limits_verified_at"`
+	ReasoningEffort       string            `json:"reasoning_effort"`
+	ReasoningLevels       string            `json:"reasoning_levels"`
+	ReasoningLevelsSource string            `json:"reasoning_levels_source"`
+	ReasoningDelivery     string            `json:"reasoning_delivery"`
 }
 
 func (q *Queries) UpsertWorkspaceModelRoute(ctx context.Context, arg UpsertWorkspaceModelRouteParams) (WorkspaceModelRoute, error) {
@@ -1600,6 +1619,9 @@ func (q *Queries) UpsertWorkspaceModelRoute(ctx context.Context, arg UpsertWorks
 		arg.LimitsSource,
 		arg.LimitsVerifiedAt,
 		arg.ReasoningEffort,
+		arg.ReasoningLevels,
+		arg.ReasoningLevelsSource,
+		arg.ReasoningDelivery,
 	)
 	var i WorkspaceModelRoute
 	err := row.Scan(
@@ -1620,6 +1642,9 @@ func (q *Queries) UpsertWorkspaceModelRoute(ctx context.Context, arg UpsertWorks
 		&i.LimitsVerifiedAt,
 		&i.ApiCredentialID,
 		&i.ReasoningEffort,
+		&i.ReasoningLevels,
+		&i.ReasoningLevelsSource,
+		&i.ReasoningDelivery,
 	)
 	return i, err
 }

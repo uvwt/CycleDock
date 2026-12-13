@@ -23,6 +23,17 @@ const (
 	ReasoningSourceBuiltin = "builtin"
 )
 
+// 档位的下发方式与「模型支持哪些档位」是两件事，必须分开判断：
+// 一个服务声明了档位，并不代表它接受 CPA 那种括号后缀写法。
+const (
+	// ReasoningDeliveryModelSuffix 用模型名后缀下发，仅用于用户实测过的 CPA 模型。
+	ReasoningDeliveryModelSuffix = "model_suffix"
+	// ReasoningDeliveryChatField 用 Chat Completions 的标准 reasoning_effort 字段下发。
+	ReasoningDeliveryChatField = "chat_field"
+	// ReasoningDeliveryResponsesField 用 Responses 协议的 reasoning.effort 字段下发。
+	ReasoningDeliveryResponsesField = "responses_field"
+)
+
 // builtinReasoningLevels 是受控兼容表：只收录已经确认过的模型，键为不含后缀的模型 ID。
 // 它存在的唯一理由是一些 CPA 部署的 /models 只返回模型 ID、不返回档位声明。
 // 不能把它推广成“所有 OpenAI 兼容服务都支持档位”，新增条目必须来自实测或明确目录证据。
@@ -153,18 +164,60 @@ func ComposeModelWithReasoning(modelID, level string) string {
 	return base + "(" + canonical + ")"
 }
 
+// ResolveReasoningDelivery 决定某个提供方/模型应该怎样下发档位。
+//
+// 这里刻意把「支持哪些档位」与「怎么把档位传下去」分开：
+//   - 配置里已经手写了括号后缀（用户实测过的写法），保留后缀下发，不再改成别的形式。
+//   - Responses 协议有正式的 reasoning.effort 字段，按字段下发。
+//   - Chat Completions 只有内置受控表里用户实测过的模型才用模型名后缀，
+//     避免把同名但并非 CPA 的服务误当成支持括号后缀。
+//   - 其余声明了档位的服务走标准 reasoning_effort 字段，不猜后缀。
+//
+// 返回空字符串表示没有可用且可信的下发方式，调用方应保持原请求不变。
+func ResolveReasoningDelivery(transport Transport, modelID string, providerDeclared []string) string {
+	if transport == TransportResponses {
+		return ReasoningDeliveryResponsesField
+	}
+	// 手写后缀本身就是“这个上游接受括号写法”的证据，优先保留，避免老配置换个形式后失效。
+	if _, _, ok := SplitLegacyReasoningSuffix(modelID); ok {
+		return ReasoningDeliveryModelSuffix
+	}
+	base := BaseModelID(modelID)
+	if _, ok := builtinReasoningLevels[strings.ToLower(base)]; ok {
+		return ReasoningDeliveryModelSuffix
+	}
+	if len(NormalizeReasoningLevels(providerDeclared)) > 0 {
+		return ReasoningDeliveryChatField
+	}
+	return ""
+}
+
 // chatRequestModel 决定实际发往 Chat Completions 的模型名。
-// 档位没有能力证据时保持原模型名：宁可不改写，也不要把不支持的等级静默当成已生效。
-func (c *Client) chatRequestModel(baseURL, baseModel, level string) string {
-	if level == "" {
-		return baseModel
-	}
-	var declared []string
-	if c != nil {
-		declared, _ = c.CachedProviderReasoningLevels(baseURL, baseModel)
-	}
-	if !SupportsReasoningLevel(declared, baseModel, level) {
+//
+// delivery 由保存配置时解析并落库，这里不再回查 /models 缓存：
+// 缓存过期或进程冷启动都不应该让已保存的档位被静默丢弃。
+func chatRequestModel(delivery, baseModel, level string) string {
+	if level == "" || delivery != ReasoningDeliveryModelSuffix {
 		return baseModel
 	}
 	return ComposeModelWithReasoning(baseModel, level)
+}
+
+// JoinReasoningLevels 把档位列表存成逗号分隔的单个文本列。
+// 数据库里没有数组列，配置读取处再用 SplitReasoningLevels 还原。
+func JoinReasoningLevels(levels []string) string {
+	normalized := NormalizeReasoningLevels(levels)
+	if len(normalized) == 0 {
+		return ""
+	}
+	return strings.Join(normalized, ",")
+}
+
+// SplitReasoningLevels 还原 JoinReasoningLevels 存下的档位列表；
+// 传入无法识别的文本时返回 nil，调用方按“没有档位证据”处理。
+func SplitReasoningLevels(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	return NormalizeReasoningLevels(strings.Split(raw, ","))
 }

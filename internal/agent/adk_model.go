@@ -154,6 +154,17 @@ type adkRouteModel struct {
 	lastObservation       RouteCallObservation
 	hasObservation        bool
 	turnReasoningByCallID map[string]*turnReasoningStep
+	// reasoningOverride 是当前 Turn 入队时定格下来的思考强度，空字符串表示按路由默认。
+	reasoningOverride string
+}
+
+// setReasoningOverride 应用该 Turn 入队时定格下来的思考强度。
+// 传空字符串表示这条 Turn 没有覆盖，仍按路由默认值发请求。
+func (m *adkRouteModel) setReasoningOverride(effort string) {
+	if m == nil {
+		return
+	}
+	m.reasoningOverride = modelclient.CanonicalReasoningLevel(effort)
 }
 
 func prioritizeRoutes(
@@ -761,7 +772,26 @@ func (m *adkRouteModel) routeConfig(
 	if err != nil {
 		return config, err
 	}
-	config.ReasoningEffort = modelclient.CanonicalReasoningLevel(route.ReasoningEffort)
+	level := modelclient.CanonicalReasoningLevel(route.ReasoningEffort)
+	if m != nil {
+		// 会话级覆盖只影响这一条 Turn；入队时已定格，之后改档不会回溯已排队的消息。
+		if override := modelclient.CanonicalReasoningLevel(m.reasoningOverride); override != "" {
+			level = override
+		}
+	}
+	config.ReasoningEffort = level
+	// 下发方式同样优先用保存时落库的结论。存量路由还没有落库时按传输协议重新推导：
+	// Responses 走 reasoning.effort 字段；Chat Completions 只有内置受控表里实测过的模型
+	// 才用 CPA 括号后缀，避免仅凭同名模型就拼出后缀。
+	delivery := route.ReasoningDelivery
+	if delivery == "" {
+		transport := config.Transport
+		if transport == "" {
+			transport = modelclient.TransportChatCompletions
+		}
+		delivery = modelclient.ResolveReasoningDelivery(transport, route.Model, nil)
+	}
+	config.ReasoningDelivery = delivery
 	return config, nil
 }
 

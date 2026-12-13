@@ -301,17 +301,55 @@ func TestChatCompletionsUsesProviderDeclaredReasoningLevels(t *testing.T) {
 	if _, err := client.ListModels(context.Background(), Config{BaseURL: server.URL}); err != nil {
 		t.Fatalf("ListModels: %v", err)
 	}
-	_, err := client.Complete(context.Background(), Config{
-		BaseURL:         server.URL,
-		Model:           "proxy-thinking-model",
-		Timeout:         time.Second,
-		ReasoningEffort: "high",
-	}, []Message{{Role: "user", Content: "hi"}}, nil)
-	if err != nil {
+
+	// 声明了档位的普通 OpenAI 兼容服务，落库的下发方式是标准字段：
+	// 模型名保持原样，档位通过 reasoning_effort 传递，不猜 CPA 的括号后缀。
+	if _, err := client.Complete(context.Background(), Config{
+		BaseURL:           server.URL,
+		Model:             "proxy-thinking-model",
+		Timeout:           time.Second,
+		ReasoningEffort:   "high",
+		ReasoningDelivery: ReasoningDeliveryChatField,
+	}, []Message{{Role: "user", Content: "hi"}}, nil); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if got := (*captured)["model"]; got != "proxy-thinking-model" {
+		t.Fatalf("request model = %v, want proxy-thinking-model（不得靠同名/能力声明猜后缀）", got)
+	}
+	if got := (*captured)["reasoning_effort"]; got != "high" {
+		t.Fatalf("reasoning_effort = %v, want high", got)
+	}
+}
+
+// TestChatCompletionsReasoningSurvivesCatalogCacheLoss 覆盖审查提出的缓存失效场景：
+// /models 目录拿不到（冷启动、缓存过期）时，已保存的下发方式必须继续生效，
+// 不能因为查不到档位证据就静默丢弃用户已选的强度。
+func TestChatCompletionsReasoningSurvivesCatalogCacheLoss(t *testing.T) {
+	// 上游只提供 /chat/completions，/models 直接 404，模拟目录缓存失效。
+	baseURL, captured := startCaptureUpstream(t, TransportChatCompletions)
+	client := NewWithHTTPClient(http.DefaultClient)
+
+	if _, err := client.Complete(context.Background(), Config{
+		BaseURL:           baseURL,
+		Model:             "proxy-thinking-model",
+		Timeout:           time.Second,
+		ReasoningEffort:   "high",
+		ReasoningDelivery: ReasoningDeliveryModelSuffix,
+	}, []Message{{Role: "user", Content: "hi"}}, nil); err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
 	if got := (*captured)["model"]; got != "proxy-thinking-model(high)" {
 		t.Fatalf("request model = %v, want proxy-thinking-model(high)", got)
+	}
+
+	// 手写过后缀的老配置即使提供方在 /models 里声明了档位，也继续按后缀下发，
+	// 不被改成标准字段形式：用户实测过的写法优先。
+	if got := ResolveReasoningDelivery(TransportChatCompletions, "gpt-6.3-astra(high)", []string{"low", "high"}); got != ReasoningDeliveryModelSuffix {
+		t.Fatalf("legacy suffix delivery = %q, want %q", got, ReasoningDeliveryModelSuffix)
+	}
+	// 未知模型的自定义括号名不当成档位后缀，保持原请求不变。
+	if base, level, ok := SplitLegacyReasoningSuffix("proxy-thinking-model(high)"); ok {
+		t.Fatalf("普通含括号模型名被误判成档位：base=%q level=%q", base, level)
 	}
 }
 

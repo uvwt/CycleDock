@@ -82,29 +82,30 @@ type AgentUserState struct {
 }
 
 type Card struct {
-	ID                    uuid.UUID         `json:"id"`
-	WorkspaceID           uuid.UUID         `json:"workspace_id"`
-	ProjectID             uuid.UUID         `json:"project_id"`
-	Kind                  string            `json:"kind"`
-	Title                 string            `json:"title"`
-	Description           string            `json:"description"`
-	DiscussionState       sqldb.Text        `json:"discussion_state"`
-	TodoState             sqldb.Text        `json:"todo_state"`
-	OngoingState          sqldb.Text        `json:"ongoing_state"`
-	SourceDiscussionID    uuid.NullUUID     `json:"source_discussion_id"`
-	RequiredConfirmations int32             `json:"required_confirmations"`
-	CreatedBySourceID     uuid.UUID         `json:"created_by_source_id"`
-	CreatedAt             sqldb.Timestamptz `json:"created_at"`
-	UpdatedAt             sqldb.Timestamptz `json:"updated_at"`
-	CreateIdempotencyKey  sqldb.Text        `json:"create_idempotency_key"`
-	CreateRequestHash     sqldb.Text        `json:"create_request_hash"`
-	PinnedAt              sqldb.Timestamptz `json:"pinned_at"`
-	ConfirmationRound     int64             `json:"confirmation_round"`
-	PreferredModelRouteID uuid.NullUUID     `json:"preferred_model_route_id"`
-	NotificationsMuted    bool              `json:"notifications_muted"`
-	BuiltinAgentEnabled   bool              `json:"builtin_agent_enabled"`
-	CheckinCriteria       sqldb.Text        `json:"checkin_criteria"`
-	CheckinDisabled       bool              `json:"checkin_disabled"`
+	ID                       uuid.UUID         `json:"id"`
+	WorkspaceID              uuid.UUID         `json:"workspace_id"`
+	ProjectID                uuid.UUID         `json:"project_id"`
+	Kind                     string            `json:"kind"`
+	Title                    string            `json:"title"`
+	Description              string            `json:"description"`
+	DiscussionState          sqldb.Text        `json:"discussion_state"`
+	TodoState                sqldb.Text        `json:"todo_state"`
+	OngoingState             sqldb.Text        `json:"ongoing_state"`
+	SourceDiscussionID       uuid.NullUUID     `json:"source_discussion_id"`
+	RequiredConfirmations    int32             `json:"required_confirmations"`
+	CreatedBySourceID        uuid.UUID         `json:"created_by_source_id"`
+	CreatedAt                sqldb.Timestamptz `json:"created_at"`
+	UpdatedAt                sqldb.Timestamptz `json:"updated_at"`
+	CreateIdempotencyKey     sqldb.Text        `json:"create_idempotency_key"`
+	CreateRequestHash        sqldb.Text        `json:"create_request_hash"`
+	PinnedAt                 sqldb.Timestamptz `json:"pinned_at"`
+	ConfirmationRound        int64             `json:"confirmation_round"`
+	PreferredModelRouteID    uuid.NullUUID     `json:"preferred_model_route_id"`
+	NotificationsMuted       bool              `json:"notifications_muted"`
+	BuiltinAgentEnabled      bool              `json:"builtin_agent_enabled"`
+	CheckinCriteria          sqldb.Text        `json:"checkin_criteria"`
+	CheckinDisabled          bool              `json:"checkin_disabled"`
+	PreferredReasoningEffort string            `json:"preferred_reasoning_effort"`
 }
 
 type CardAttachment struct {
@@ -212,6 +213,7 @@ type CardTurn struct {
 	DeviceNodeID          string            `json:"device_node_id"`
 	DeviceName            string            `json:"device_name"`
 	PreferredModelRouteID uuid.NullUUID     `json:"preferred_model_route_id"`
+	ReasoningEffort       string            `json:"reasoning_effort"`
 }
 
 type CardWatcher struct {
@@ -616,23 +618,26 @@ type WorkspaceMembership struct {
 }
 
 type WorkspaceModelRoute struct {
-	ID                  uuid.UUID         `json:"id"`
-	WorkspaceID         uuid.UUID         `json:"workspace_id"`
-	Position            int32             `json:"position"`
-	Enabled             bool              `json:"enabled"`
-	ProviderType        string            `json:"provider_type"`
-	CredentialID        uuid.NullUUID     `json:"credential_id"`
-	Model               string            `json:"model"`
-	CreatedAt           sqldb.Timestamptz `json:"created_at"`
-	UpdatedAt           sqldb.Timestamptz `json:"updated_at"`
-	BaseModel           string            `json:"base_model"`
-	ContextWindowTokens sqldb.Int4        `json:"context_window_tokens"`
-	MaxInputTokens      sqldb.Int4        `json:"max_input_tokens"`
-	MaxOutputTokens     sqldb.Int4        `json:"max_output_tokens"`
-	LimitsSource        string            `json:"limits_source"`
-	LimitsVerifiedAt    sqldb.Timestamptz `json:"limits_verified_at"`
-	ApiCredentialID     uuid.NullUUID     `json:"api_credential_id"`
-	ReasoningEffort     string            `json:"reasoning_effort"`
+	ID                    uuid.UUID         `json:"id"`
+	WorkspaceID           uuid.UUID         `json:"workspace_id"`
+	Position              int32             `json:"position"`
+	Enabled               bool              `json:"enabled"`
+	ProviderType          string            `json:"provider_type"`
+	CredentialID          uuid.NullUUID     `json:"credential_id"`
+	Model                 string            `json:"model"`
+	CreatedAt             sqldb.Timestamptz `json:"created_at"`
+	UpdatedAt             sqldb.Timestamptz `json:"updated_at"`
+	BaseModel             string            `json:"base_model"`
+	ContextWindowTokens   sqldb.Int4        `json:"context_window_tokens"`
+	MaxInputTokens        sqldb.Int4        `json:"max_input_tokens"`
+	MaxOutputTokens       sqldb.Int4        `json:"max_output_tokens"`
+	LimitsSource          string            `json:"limits_source"`
+	LimitsVerifiedAt      sqldb.Timestamptz `json:"limits_verified_at"`
+	ApiCredentialID       uuid.NullUUID     `json:"api_credential_id"`
+	ReasoningEffort       string            `json:"reasoning_effort"`
+	ReasoningLevels       string            `json:"reasoning_levels"`
+	ReasoningLevelsSource string            `json:"reasoning_levels_source"`
+	ReasoningDelivery     string            `json:"reasoning_delivery"`
 }
 
 type WorkspaceNexusdockConnection struct {

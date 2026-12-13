@@ -86,6 +86,10 @@ export type Card = {
   checkin_disabled?: boolean;
   checkin_criteria?: string | null;
   preferred_model_route_id?: string | null;
+  /** 卡片会话级思考强度覆盖；空字符串表示跟随当前路由默认。 */
+  preferred_reasoning_effort?: string;
+  /** 当前生效模型可选的思考档位；空/缺省表示该模型没有档位证据，输入框隐藏选择器。 */
+  reasoning_levels?: string[];
   /** 若该讨论卡由某个远程通道自动创建并托管，返回关联通道信息；标题与描述只读。 */
   managed_by_remote_channel_id?: string;
   managed_by_remote_channel_name?: string;

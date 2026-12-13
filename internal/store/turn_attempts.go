@@ -18,6 +18,9 @@ type CardTurn struct {
 	DeviceNodeID          string
 	DeviceName            string
 	PreferredModelRouteID uuid.NullUUID
+	// ReasoningEffort 是入队那一刻定格下来的思考强度。
+	// 排队、重试与同轮多次调用都只认这个值，不受之后改档影响。
+	ReasoningEffort string
 	ID                    uuid.UUID
 	WorkspaceID           uuid.UUID
 	CardID                uuid.UUID
@@ -1447,6 +1450,7 @@ type insertTurnParams struct {
 	DeviceNodeID          string
 	DeviceName            string
 	PreferredModelRouteID uuid.NullUUID
+	ReasoningEffort       string
 	WorkspaceID           uuid.UUID
 	CardID                uuid.UUID
 	Source                domain.TurnSource
@@ -1473,14 +1477,17 @@ func insertTurn(ctx context.Context, tx *sqldb.Tx, p insertTurnParams) (CardTurn
 	_, err := tx.Exec(ctx, `
 		INSERT INTO card_turns (
 			id, workspace_id, card_id, source, content, created_by_source_id,
-			source_event_id, dispatch_mode, schedule_id, scheduled_for, idempotency_key, request_hash, device_node_id, device_name, preferred_model_route_id
+			source_event_id, dispatch_mode, schedule_id, scheduled_for, idempotency_key, request_hash, device_node_id, device_name, preferred_model_route_id,
+			reasoning_effort
 		)
 		VALUES (
-			$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULLIF($11,''),NULLIF($12,''),$13,$14,$15
+			$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULLIF($11,''),NULLIF($12,''),$13,$14,$15,
+			COALESCE(NULLIF($16,''),'')
 		)
 	`, turnID, p.WorkspaceID, p.CardID, string(p.Source), p.Content,
 		nullUUIDValue(p.CreatedBySourceID), nullUUIDValue(p.SourceEventID), string(p.DispatchMode),
-		nullUUIDValue(p.ScheduleID), scheduledFor, p.IdempotencyKey, p.RequestHash, p.DeviceNodeID, p.DeviceName, nullUUIDValue(p.PreferredModelRouteID))
+		nullUUIDValue(p.ScheduleID), scheduledFor, p.IdempotencyKey, p.RequestHash, p.DeviceNodeID, p.DeviceName, nullUUIDValue(p.PreferredModelRouteID),
+		p.ReasoningEffort)
 	if err != nil {
 		return CardTurn{}, mapConstraintError(err)
 	}
@@ -1527,13 +1534,15 @@ func loadTurn(ctx context.Context, q interface {
 	err := q.QueryRow(ctx, `
 		SELECT
 			id, workspace_id, card_id, source, content, device_node_id, device_name, created_by_source_id,
-			source_event_id, dispatch_mode, schedule_id, scheduled_for, created_at, preferred_model_route_id
+			source_event_id, dispatch_mode, schedule_id, scheduled_for, created_at, preferred_model_route_id,
+			reasoning_effort
 		FROM card_turns
 		WHERE workspace_id=$1 AND id=$2
 	`, workspaceID, turnID).Scan(
 		&turn.ID, &turn.WorkspaceID, &turn.CardID, &turn.Source, &turn.Content, &turn.DeviceNodeID, &turn.DeviceName,
 		&turn.CreatedBySourceID, &turn.SourceEventID, &turn.DispatchMode, &turn.ScheduleID,
 		&turn.ScheduledFor, &turn.CreatedAt, &turn.PreferredModelRouteID,
+		&turn.ReasoningEffort,
 	)
 	return turn, err
 }

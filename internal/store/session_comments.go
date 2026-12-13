@@ -148,6 +148,9 @@ type DeviceTarget struct {
 type SubmitSessionCommentParams struct {
 	DeviceTarget          *DeviceTarget
 	PreferredModelRouteID *uuid.UUID
+	// ReasoningEffort 是这次发言使用的思考强度覆盖（来自输入框选择器）。
+	// nil 表示跟随该卡会话级覆盖，再回退到路由默认；空字符串表示显式清除覆盖。
+	ReasoningEffort *string
 	WorkspaceID           uuid.UUID
 	CardID                uuid.UUID
 	AuthorSourceID        uuid.UUID
@@ -966,9 +969,19 @@ func (s *Store) submitSessionComment(
 		turnContent = formatAttachmentOnlyTurnContent(attachmentRefs)
 	}
 
+	// 思考强度在入队这一刻定格：之后改档只影响新消息，不会回溯这条 Turn。
+	// 未显式传值时跟随卡片会话级覆盖，再回退到路由默认（空字符串）。
+	turnReasoningEffort, err := resolveTurnReasoningEffortTx(
+		ctx, tx, p.WorkspaceID, p.CardID, p.ReasoningEffort,
+	)
+	if err != nil {
+		return SubmitSessionCommentResult{}, err
+	}
+
 	turn, err := insertTurn(ctx, tx, insertTurnParams{
 		DeviceNodeID: deviceNodeID, DeviceName: deviceName,
 		PreferredModelRouteID: preferredRouteID,
+		ReasoningEffort:       turnReasoningEffort,
 		WorkspaceID:           p.WorkspaceID,
 		CardID:                p.CardID,
 		Source:                domain.TurnSourceHuman,

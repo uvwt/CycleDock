@@ -342,15 +342,23 @@ func (api *API) saveAgentSettings(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "unsupported_reasoning_effort", fmt.Sprintf("Unknown reasoning effort %q.", raw))
 			return
 		}
+		// 档位能力（支持哪些等级）与下发方式（怎么传下去）分开解析，一起落库。
+		// 落库的理由：/models 缓存会过期，进程冷启动时也可能还没拉过目录，
+		// 发请求时若回查缓存，会把用户已经保存的档位静默丢掉。
+		declaredLevels := api.routeDeclaredReasoningLevels(route.ProviderBaseURL, credBaseURL, modelID)
+		reasoningLevels, reasoningLevelsSource := modelclient.ReasoningLevels(declaredLevels, modelID)
 		if reasoningEffort != "" &&
-			!modelclient.SupportsReasoningLevel(
-				api.routeDeclaredReasoningLevels(route.ProviderBaseURL, credBaseURL, modelID),
-				modelID,
-				reasoningEffort,
-			) {
+			!modelclient.SupportsReasoningLevel(declaredLevels, modelID, reasoningEffort) {
 			writeError(w, http.StatusBadRequest, "unsupported_reasoning_effort", fmt.Sprintf("Model %q does not support reasoning effort %q.", modelID, reasoningEffort))
 			return
 		}
+		reasoningTransport := modelclient.TransportResponses
+		if providerType == "" || providerType == "openai_compatible" {
+			reasoningTransport = modelclient.TransportChatCompletions
+		}
+		// 只有受控表里实测过的 CPA 模型才允许括号后缀；其余声明了档位的服务走标准字段，
+		// 既不会把同名但并非 CPA 的服务当成支持后缀，也不会凭空拼出模型名。
+		reasoningDelivery := modelclient.ResolveReasoningDelivery(reasoningTransport, modelID, declaredLevels)
 		baseModel := strings.TrimSpace(route.BaseModel)
 		if prev, ok := existingRoutesByID[routeID]; ok && !strings.EqualFold(modelclient.BaseModelID(prev.Model), modelID) {
 			// 模型 ID 变更且未显式传入新底层模型时，清空旧底层模型关联，重新触发自动识别。
@@ -481,6 +489,9 @@ func (api *API) saveAgentSettings(w http.ResponseWriter, r *http.Request) {
 			LimitsSource:        limitsSource,
 			LimitsVerifiedAt:    limitsVerifiedAt,
 			ReasoningEffort:     reasoningEffort,
+			ReasoningLevels:       modelclient.JoinReasoningLevels(reasoningLevels),
+			ReasoningLevelsSource: reasoningLevelsSource,
+			ReasoningDelivery:     reasoningDelivery,
 		})
 	}
 	parseRouteID := func(raw, field string) (*uuid.UUID, error) {
@@ -1005,10 +1016,16 @@ func (api *API) agentSettingsToResponse(settings store.AgentSettings) agentSetti
 				credBaseURL = cred.BaseUrl
 			}
 		}
-		reasoningLevels, reasoningLevelsSource := modelclient.ReasoningLevels(
-			api.routeDeclaredReasoningLevels(route.ProviderBaseUrl, credBaseURL, modelID),
-			modelID,
-		)
+		// 优先回显保存时解析好的档位：缓存过期或冷启动都不会让下拉变成空的。
+		// 存量路由还没有落库档位时才回查缓存，再退回内置受控表。
+		reasoningLevels := modelclient.SplitReasoningLevels(route.ReasoningLevels)
+		reasoningLevelsSource := route.ReasoningLevelsSource
+		if len(reasoningLevels) == 0 {
+			reasoningLevels, reasoningLevelsSource = modelclient.ReasoningLevels(
+				api.routeDeclaredReasoningLevels(route.ProviderBaseUrl, credBaseURL, modelID),
+				modelID,
+			)
+		}
 		routes = append(routes, modelRouteResponse{
 			ID:                    route.ID.String(),
 			Enabled:               route.Enabled,

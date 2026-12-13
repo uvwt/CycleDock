@@ -286,6 +286,16 @@ export const api = {
     request<Card>(`/cards/${cardID}/model-route`, "POST", {
       preferred_model_route_id,
     }),
+  /**
+   * 设置卡片会话级思考强度覆盖。
+   * 传空字符串表示清除覆盖、重新跟随路由默认；该覆盖只对这张卡生效。
+   */
+  setCardReasoningEffort: (cardID: string, reasoning_effort: string) =>
+    request<{
+      preferred_reasoning_effort: string;
+      reasoning_levels?: string[];
+      route_default_reasoning_effort?: string;
+    }>(`/cards/${cardID}/reasoning-effort`, "PUT", { reasoning_effort }),
   deleteCard: (id: string) => request<void>(`/cards/${id}`, "DELETE"),
   deleteDiscussion: (id: string) => request<void>(`/cards/${id}`, "DELETE"),
   ongoingState: (id: string, state: string) =>

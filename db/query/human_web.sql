@@ -718,6 +718,14 @@ WHERE workspace_id = sqlc.arg(workspace_id)
   AND id = sqlc.arg(id)
 RETURNING *;
 
+-- name: SetCardPreferredReasoningEffort :one
+UPDATE cards
+SET preferred_reasoning_effort = sqlc.arg(preferred_reasoning_effort),
+    updated_at = now()
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND id = sqlc.arg(id)
+RETURNING *;
+
 -- name: SetCardNotificationsMuted :one
 UPDATE cards
 SET notifications_muted = sqlc.arg(notifications_muted),

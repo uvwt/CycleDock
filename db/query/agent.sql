@@ -112,6 +112,9 @@ SELECT
     r.limits_source,
     r.limits_verified_at,
     r.reasoning_effort,
+    r.reasoning_levels,
+    r.reasoning_levels_source,
+    r.reasoning_delivery,
     r.created_at,
     r.updated_at
 FROM workspace_model_routes r
@@ -136,7 +139,8 @@ INSERT INTO workspace_model_routes (
     id, workspace_id, position, enabled, provider_type, credential_id, api_credential_id,
     model, base_model,
     context_window_tokens, max_input_tokens, max_output_tokens,
-    limits_source, limits_verified_at, reasoning_effort
+    limits_source, limits_verified_at, reasoning_effort,
+    reasoning_levels, reasoning_levels_source, reasoning_delivery
 )
 VALUES (
     sqlc.arg(id), sqlc.arg(workspace_id), sqlc.arg(position), sqlc.arg(enabled),
@@ -144,7 +148,10 @@ VALUES (
     sqlc.arg(model), sqlc.arg(base_model),
     sqlc.narg(context_window_tokens), sqlc.narg(max_input_tokens), sqlc.narg(max_output_tokens),
     COALESCE(NULLIF(btrim(sqlc.arg(limits_source)::text), ''), 'unknown'), sqlc.narg(limits_verified_at),
-    COALESCE(sqlc.arg(reasoning_effort)::text, '')
+    COALESCE(sqlc.arg(reasoning_effort)::text, ''),
+    COALESCE(sqlc.arg(reasoning_levels)::text, ''),
+    COALESCE(sqlc.arg(reasoning_levels_source)::text, ''),
+    COALESCE(sqlc.arg(reasoning_delivery)::text, '')
 )
 ON CONFLICT (id) DO UPDATE
 SET position = EXCLUDED.position,
@@ -160,6 +167,9 @@ SET position = EXCLUDED.position,
     limits_source = EXCLUDED.limits_source,
     limits_verified_at = EXCLUDED.limits_verified_at,
     reasoning_effort = EXCLUDED.reasoning_effort,
+    reasoning_levels = EXCLUDED.reasoning_levels,
+    reasoning_levels_source = EXCLUDED.reasoning_levels_source,
+    reasoning_delivery = EXCLUDED.reasoning_delivery,
     updated_at = now()
 WHERE workspace_model_routes.workspace_id = EXCLUDED.workspace_id
 RETURNING *;

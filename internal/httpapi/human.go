@@ -13,6 +13,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/uvwt/CycleDock/internal/domain"
+	"github.com/uvwt/CycleDock/internal/modelclient"
 	"github.com/uvwt/CycleDock/internal/realtime"
 	"github.com/uvwt/CycleDock/internal/sqldb"
 	"github.com/uvwt/CycleDock/internal/store"
@@ -63,6 +64,7 @@ func (api *API) mountHumanRoutes(r chi.Router) {
 	r.Post("/cards/{cardID}/ongoing-state", api.setOngoingState)
 	r.Post("/cards/{cardID}/acknowledge-checkin", api.acknowledgeCheckin)
 	r.Post("/cards/{cardID}/model-route", api.setCardModelRoute)
+	r.Put("/cards/{cardID}/reasoning-effort", api.setCardReasoningEffort)
 	r.Post("/cards/{cardID}/comments", api.submitComment)
 	r.Patch("/cards/{cardID}/comments/{eventID}", api.editComment)
 	r.Post("/cards/{cardID}/messages/{eventID}/regenerate", api.regenerateMessage)
@@ -182,6 +184,10 @@ type cardResponse struct {
 	MarkedUnread             *bool      `json:"marked_unread,omitempty"`
 	Unread                   *bool      `json:"unread,omitempty"`
 	PreferredModelRouteID    *string    `json:"preferred_model_route_id,omitempty"`
+	// PreferredReasoningEffort 是该卡会话级思考强度覆盖，空串表示跟随路由默认。
+	PreferredReasoningEffort string `json:"preferred_reasoning_effort"`
+	// ReasoningLevels 是当前生效模型可选的档位，输入框选择器只列这些值；为空表示该模型没有档位证据。
+	ReasoningLevels []string `json:"reasoning_levels,omitempty"`
 	PinnedAt                 *time.Time `json:"pinned_at,omitempty"`
 	NotificationsMuted       bool       `json:"notifications_muted"`
 	BuiltinAgentEnabled      bool       `json:"builtin_agent_enabled"`
@@ -1078,6 +1084,10 @@ func (api *API) getCard(w http.ResponseWriter, r *http.Request) {
 	if binding, ok, bindErr := api.store.GetRemoteChannelForConversationCard(ctx, identity.WorkspaceID, card.ID); bindErr == nil && ok {
 		applyRemoteChannelBinding(&response.Card, binding)
 	}
+	// 输入框的思考强度选择器只列当前模型可用档位；没有档位证据时返回空列表，前端隐藏控件。
+	if levels, _ := api.cardReasoningState(ctx, identity.WorkspaceID, card); len(levels) > 0 {
+		response.Card.ReasoningLevels = levels
+	}
 	if readState != nil {
 		applyCardReadState(&response.Card, *readState)
 	}
@@ -1511,6 +1521,7 @@ func (api *API) submitComment(w http.ResponseWriter, r *http.Request) {
 		Quote                 *commentQuoteRequest `json:"quote,omitempty"`
 		DeviceTarget          *store.DeviceTarget  `json:"device_target,omitempty"`
 		PreferredModelRouteID *string              `json:"preferred_model_route_id,omitempty"`
+		ReasoningEffort       *string              `json:"reasoning_effort,omitempty"`
 		DispatchMode          string               `json:"dispatch_mode"`
 	}
 	if !decodeJSON(w, r, &request) {
@@ -1552,6 +1563,10 @@ func (api *API) submitComment(w http.ResponseWriter, r *http.Request) {
 		}
 		preferredRouteID = &id
 	}
+	reasoningEffort, ok := parseOptionalReasoningEffort(w, request.ReasoningEffort)
+	if !ok {
+		return
+	}
 
 	identity := identityFromRequest(r)
 	result, err := api.store.SubmitSessionComment(r.Context(), store.SubmitSessionCommentParams{
@@ -1563,6 +1578,7 @@ func (api *API) submitComment(w http.ResponseWriter, r *http.Request) {
 		IdempotencyKey:        idempotencyKey,
 		DeviceTarget:          request.DeviceTarget,
 		PreferredModelRouteID: preferredRouteID,
+		ReasoningEffort:       reasoningEffort,
 		DispatchMode:          domain.DispatchMode(request.DispatchMode),
 	})
 	if err != nil {
@@ -1628,6 +1644,27 @@ func parseOptionalPreferredModelRouteID(w http.ResponseWriter, raw *string) (*uu
 	return &id, true
 }
 
+// parseOptionalReasoningEffort 解析可选的 reasoning_effort 字段。
+// nil 表示没传（沿用该卡会话级覆盖）；空字符串表示显式清除覆盖、重新跟随路由默认；
+// 其它值必须是标准档位，非法值直接拒绝，避免把手写的无效等级静默发出去。
+func parseOptionalReasoningEffort(w http.ResponseWriter, raw *string) (*string, bool) {
+	if raw == nil {
+		return nil, true
+	}
+	trimmed := strings.TrimSpace(*raw)
+	if trimmed == "" {
+		empty := ""
+		return &empty, true
+	}
+	level := modelclient.CanonicalReasoningLevel(trimmed)
+	if level == "" {
+		writeError(w, http.StatusBadRequest, "invalid_reasoning_effort",
+			"reasoning_effort must be one of low, medium, high, xhigh, max")
+		return nil, false
+	}
+	return &level, true
+}
+
 func (api *API) regenerateMessage(w http.ResponseWriter, r *http.Request) {
 	cardID, ok := parseUUIDParam(w, r, "cardID")
 	if !ok {
@@ -1677,6 +1714,7 @@ func (api *API) replyAndContinue(w http.ResponseWriter, r *http.Request) {
 		Quote                 *commentQuoteRequest `json:"quote,omitempty"`
 		DeviceTarget          *store.DeviceTarget  `json:"device_target,omitempty"`
 		PreferredModelRouteID *string              `json:"preferred_model_route_id,omitempty"`
+		ReasoningEffort       *string              `json:"reasoning_effort,omitempty"`
 		AttemptID             string               `json:"attempt_id"`
 		MessageID             string               `json:"message_id,omitempty"`
 	}
@@ -1725,6 +1763,10 @@ func (api *API) replyAndContinue(w http.ResponseWriter, r *http.Request) {
 		}
 		preferredRouteID = &id
 	}
+	reasoningEffort, ok := parseOptionalReasoningEffort(w, request.ReasoningEffort)
+	if !ok {
+		return
+	}
 
 	identity := identityFromRequest(r)
 	result, err := api.store.ReplySessionAndContinue(r.Context(), store.SubmitSessionCommentParams{
@@ -1736,6 +1778,7 @@ func (api *API) replyAndContinue(w http.ResponseWriter, r *http.Request) {
 		IdempotencyKey:        idempotencyKey,
 		DeviceTarget:          request.DeviceTarget,
 		PreferredModelRouteID: preferredRouteID,
+		ReasoningEffort:       reasoningEffort,
 		ReplyToAttemptID:      attemptID,
 		ChoiceMessageID:       messageID,
 	})
@@ -2064,6 +2107,7 @@ func cardToResponse(card db.Card) cardResponse {
 		NotificationsMuted:  card.NotificationsMuted,
 		BuiltinAgentEnabled: card.BuiltinAgentEnabled,
 		CheckinDisabled:     card.CheckinDisabled,
+		PreferredReasoningEffort: card.PreferredReasoningEffort,
 		CreatedAt:           card.CreatedAt.Time, UpdatedAt: card.UpdatedAt.Time,
 	}
 	if card.CheckinCriteria.Valid && card.CheckinCriteria.String != "" {

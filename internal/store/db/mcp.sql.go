@@ -50,7 +50,7 @@ VALUES (
     $13, $14,
     $15
 )
-RETURNING id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled, checkin_criteria, checkin_disabled
+RETURNING id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled, checkin_criteria, checkin_disabled, preferred_reasoning_effort
 `
 
 type CreateAgentCardParams struct {
@@ -114,6 +114,7 @@ func (q *Queries) CreateAgentCard(ctx context.Context, arg CreateAgentCardParams
 		&i.BuiltinAgentEnabled,
 		&i.CheckinCriteria,
 		&i.CheckinDisabled,
+		&i.PreferredReasoningEffort,
 	)
 	return i, err
 }
@@ -226,7 +227,7 @@ func (q *Queries) GetAgentEventRequest(ctx context.Context, arg GetAgentEventReq
 }
 
 const getCreatedCardRequest = `-- name: GetCreatedCardRequest :one
-SELECT id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled, checkin_criteria, checkin_disabled
+SELECT id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled, checkin_criteria, checkin_disabled, preferred_reasoning_effort
 FROM cards
 WHERE workspace_id = $1
   AND created_by_source_id = $2
@@ -266,6 +267,7 @@ func (q *Queries) GetCreatedCardRequest(ctx context.Context, arg GetCreatedCardR
 		&i.BuiltinAgentEnabled,
 		&i.CheckinCriteria,
 		&i.CheckinDisabled,
+		&i.PreferredReasoningEffort,
 	)
 	return i, err
 }
@@ -361,7 +363,7 @@ func (q *Queries) ListRecentCardTimeline(ctx context.Context, arg ListRecentCard
 
 const listWorkspaceCardSummaries = `-- name: ListWorkspaceCardSummaries :many
 SELECT
-    c.id, c.workspace_id, c.project_id, c.kind, c.title, c.description, c.discussion_state, c.todo_state, c.ongoing_state, c.source_discussion_id, c.required_confirmations, c.created_by_source_id, c.created_at, c.updated_at, c.create_idempotency_key, c.create_request_hash, c.pinned_at, c.confirmation_round, c.preferred_model_route_id, c.notifications_muted, c.builtin_agent_enabled, c.checkin_criteria, c.checkin_disabled,
+    c.id, c.workspace_id, c.project_id, c.kind, c.title, c.description, c.discussion_state, c.todo_state, c.ongoing_state, c.source_discussion_id, c.required_confirmations, c.created_by_source_id, c.created_at, c.updated_at, c.create_idempotency_key, c.create_request_hash, c.pinned_at, c.confirmation_round, c.preferred_model_route_id, c.notifications_muted, c.builtin_agent_enabled, c.checkin_criteria, c.checkin_disabled, c.preferred_reasoning_effort,
     p.name AS project_name,
     COALESCE((
         SELECT
@@ -417,34 +419,35 @@ ORDER BY p.created_at, c.created_at, c.id
 `
 
 type ListWorkspaceCardSummariesRow struct {
-	ID                    uuid.UUID         `json:"id"`
-	WorkspaceID           uuid.UUID         `json:"workspace_id"`
-	ProjectID             uuid.UUID         `json:"project_id"`
-	Kind                  string            `json:"kind"`
-	Title                 string            `json:"title"`
-	Description           string            `json:"description"`
-	DiscussionState       sqldb.Text        `json:"discussion_state"`
-	TodoState             sqldb.Text        `json:"todo_state"`
-	OngoingState          sqldb.Text        `json:"ongoing_state"`
-	SourceDiscussionID    uuid.NullUUID     `json:"source_discussion_id"`
-	RequiredConfirmations int32             `json:"required_confirmations"`
-	CreatedBySourceID     uuid.UUID         `json:"created_by_source_id"`
-	CreatedAt             sqldb.Timestamptz `json:"created_at"`
-	UpdatedAt             sqldb.Timestamptz `json:"updated_at"`
-	CreateIdempotencyKey  sqldb.Text        `json:"create_idempotency_key"`
-	CreateRequestHash     sqldb.Text        `json:"create_request_hash"`
-	PinnedAt              sqldb.Timestamptz `json:"pinned_at"`
-	ConfirmationRound     int64             `json:"confirmation_round"`
-	PreferredModelRouteID uuid.NullUUID     `json:"preferred_model_route_id"`
-	NotificationsMuted    bool              `json:"notifications_muted"`
-	BuiltinAgentEnabled   bool              `json:"builtin_agent_enabled"`
-	CheckinCriteria       sqldb.Text        `json:"checkin_criteria"`
-	CheckinDisabled       bool              `json:"checkin_disabled"`
-	ProjectName           string            `json:"project_name"`
-	Health                string            `json:"health"`
-	CurrentAttemptStatus  sqldb.Text        `json:"current_attempt_status"`
-	LatestAttemptStatus   string            `json:"latest_attempt_status"`
-	PendingTurnCount      int64             `json:"pending_turn_count"`
+	ID                       uuid.UUID         `json:"id"`
+	WorkspaceID              uuid.UUID         `json:"workspace_id"`
+	ProjectID                uuid.UUID         `json:"project_id"`
+	Kind                     string            `json:"kind"`
+	Title                    string            `json:"title"`
+	Description              string            `json:"description"`
+	DiscussionState          sqldb.Text        `json:"discussion_state"`
+	TodoState                sqldb.Text        `json:"todo_state"`
+	OngoingState             sqldb.Text        `json:"ongoing_state"`
+	SourceDiscussionID       uuid.NullUUID     `json:"source_discussion_id"`
+	RequiredConfirmations    int32             `json:"required_confirmations"`
+	CreatedBySourceID        uuid.UUID         `json:"created_by_source_id"`
+	CreatedAt                sqldb.Timestamptz `json:"created_at"`
+	UpdatedAt                sqldb.Timestamptz `json:"updated_at"`
+	CreateIdempotencyKey     sqldb.Text        `json:"create_idempotency_key"`
+	CreateRequestHash        sqldb.Text        `json:"create_request_hash"`
+	PinnedAt                 sqldb.Timestamptz `json:"pinned_at"`
+	ConfirmationRound        int64             `json:"confirmation_round"`
+	PreferredModelRouteID    uuid.NullUUID     `json:"preferred_model_route_id"`
+	NotificationsMuted       bool              `json:"notifications_muted"`
+	BuiltinAgentEnabled      bool              `json:"builtin_agent_enabled"`
+	CheckinCriteria          sqldb.Text        `json:"checkin_criteria"`
+	CheckinDisabled          bool              `json:"checkin_disabled"`
+	PreferredReasoningEffort string            `json:"preferred_reasoning_effort"`
+	ProjectName              string            `json:"project_name"`
+	Health                   string            `json:"health"`
+	CurrentAttemptStatus     sqldb.Text        `json:"current_attempt_status"`
+	LatestAttemptStatus      string            `json:"latest_attempt_status"`
+	PendingTurnCount         int64             `json:"pending_turn_count"`
 }
 
 func (q *Queries) ListWorkspaceCardSummaries(ctx context.Context, workspaceID uuid.UUID) ([]ListWorkspaceCardSummariesRow, error) {
@@ -480,6 +483,7 @@ func (q *Queries) ListWorkspaceCardSummaries(ctx context.Context, workspaceID uu
 			&i.BuiltinAgentEnabled,
 			&i.CheckinCriteria,
 			&i.CheckinDisabled,
+			&i.PreferredReasoningEffort,
 			&i.ProjectName,
 			&i.Health,
 			&i.CurrentAttemptStatus,

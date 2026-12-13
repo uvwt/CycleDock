@@ -1349,6 +1349,8 @@ function CardPageContent({
                     cardID={cardID}
                     projectID={actualProjectID}
                     selectedRouteId={card?.preferred_model_route_id ?? null}
+                    reasoningEffort={card?.preferred_reasoning_effort ?? ""}
+                    reasoningLevels={card?.reasoning_levels}
                     cardBuiltInAgentEnabled={card?.builtin_agent_enabled}
                     comment={comment}
                     setComment={setComment}

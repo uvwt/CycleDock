@@ -1121,6 +1121,8 @@ export function MainChatDock() {
                 cardID={cardID}
                 projectID={projectID}
                 selectedRouteId={main.data?.preferred_model_route_id ?? null}
+                reasoningEffort={main.data?.preferred_reasoning_effort ?? ""}
+                reasoningLevels={main.data?.reasoning_levels}
                 cardBuiltInAgentEnabled={
                   card?.builtin_agent_enabled ??
                   main.data?.builtin_agent_enabled

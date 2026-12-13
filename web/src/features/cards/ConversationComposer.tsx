@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next";
 import type { QuotedMessage } from "../timeline/ConversationView";
 import { formatQuotePreview } from "../timeline/selectionQuote";
 import { ModelMenu } from "../models/ModelMenu";
+import { ReasoningMenu } from "../models/ReasoningMenu";
 import { ComposerImageTray } from "../timeline/AttachmentGallery";
 import {
   COMPOSER_FILE_ACCEPT,
@@ -18,6 +19,8 @@ export function ConversationComposer({
   cardID,
   projectID,
   selectedRouteId,
+  reasoningEffort,
+  reasoningLevels,
   cardBuiltInAgentEnabled,
   comment,
   setComment,
@@ -43,6 +46,10 @@ export function ConversationComposer({
   projectID?: string;
   /** 当前卡自己的模型覆盖；null 表示跟随默认路由。 */
   selectedRouteId: string | null;
+  /** 该卡已保存的会话级思考强度覆盖；空字符串或 undefined 表示跟随路由默认。 */
+  reasoningEffort?: string;
+  /** 当前生效模型可用档位；为空时不渲染思考强度选择器。 */
+  reasoningLevels?: string[];
   cardBuiltInAgentEnabled?: boolean;
   comment: string;
   setComment: (value: string) => void;
@@ -203,6 +210,12 @@ export function ConversationComposer({
             cardID={cardID}
             projectID={projectID}
             selectedRouteId={selectedRouteId}
+          />
+          <ReasoningMenu
+            cardID={cardID}
+            projectID={projectID}
+            selectedEffort={reasoningEffort}
+            levels={reasoningLevels}
           />
           {onAddImages && (
             <>
