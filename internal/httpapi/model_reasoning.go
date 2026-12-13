@@ -1,12 +1,15 @@
 package httpapi
 
 // 该文件集中处理模型路由的思考强度：能力查询、保存校验与回显都走同一套 modelclient 规则。
-// 只读上游 /models 的短时缓存，不额外联网、不依赖管理密钥，也不硬编码任何用户域名。
+// 读路径只用上游 /models 的短时缓存；只有保存路由时才在缓存未命中时补一次短超时探测。
+// 不硬编码任何用户域名，也不把“同名模型”当成某种服务商的证据。
 
 import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -55,6 +58,7 @@ func (api *API) effectiveCardRoute(
 
 // cardReasoningState 返回该卡当前生效模型路由支持的档位与路由默认强度。
 // 档位优先读保存时落库的快照，缓存为空时才回查目录，避免冷启动把下拉清空。
+// 内置 CPA 受控表只在路由已确认接受括号后缀时才补位，普通的同名服务不会因此多出档位。
 func (api *API) cardReasoningState(
 	ctx context.Context,
 	workspaceID uuid.UUID,
@@ -64,11 +68,13 @@ func (api *API) cardReasoningState(
 	if !ok {
 		return nil, ""
 	}
+	cpaSuffixCompatible := modelclient.RouteReasoningSuffixCompatible(route.Model, route.ReasoningDelivery)
 	levels := modelclient.SplitReasoningLevels(route.ReasoningLevels)
 	if len(levels) == 0 {
 		levels, _ = modelclient.ReasoningLevels(
 			api.routeDeclaredReasoningLevels(route.ProviderBaseUrl, "", route.Model),
 			route.Model,
+			cpaSuffixCompatible,
 		)
 	}
 	return levels, modelclient.CanonicalReasoningLevel(route.ReasoningEffort)
@@ -131,12 +137,11 @@ func (api *API) setCardReasoningEffort(w http.ResponseWriter, r *http.Request) {
 		api.live.Publish(cardID, realtime.Event{Type: "card.updated"})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"preferred_reasoning_effort":      updated.PreferredReasoningEffort,
-		"reasoning_levels":                levels,
+		"preferred_reasoning_effort":     updated.PreferredReasoningEffort,
+		"reasoning_levels":               levels,
 		"route_default_reasoning_effort": routeDefault,
 	})
 }
-
 
 // routeDeclaredReasoningLevels 读取上游在 /models 里声明的思考档位。
 // baseURL 为空时退回到 API 凭据上的地址（OpenAI 兼容路由允许只配凭据）。
@@ -158,4 +163,62 @@ func (api *API) routeDeclaredReasoningLevels(baseURL, credentialBaseURL, modelID
 		return nil
 	}
 	return levels
+}
+
+// probeDeclaredReasoningLevels 是保存路由时使用的版本：缓存未命中时主动探测一次 /models，
+// 让「普通服务声明了档位」这条路径不依赖用户是否先打开过模型列表。
+// 探测失败（无凭据、404、网络问题）一律按“没有声明”处理：目录不可用不能挡住保存配置，
+// 调用方会退回已确认的能力快照或隐藏档位控件。
+func (api *API) probeDeclaredReasoningLevels(ctx context.Context, baseURL, apiKey, modelID string) []string {
+	if levels := api.routeDeclaredReasoningLevels(baseURL, "", modelID); len(levels) > 0 {
+		return levels
+	}
+	if api == nil || api.model == nil {
+		return nil
+	}
+	normalized := store.NormalizeAPIBaseURL(baseURL)
+	if normalized == "" || strings.TrimSpace(modelID) == "" {
+		return nil
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, declaredLevelsProbeTimeout)
+	defer cancel()
+	levels, err := api.model.ProbeProviderReasoningLevels(probeCtx, modelclient.Config{
+		BaseURL: normalized,
+		APIKey:  strings.TrimSpace(apiKey),
+		Timeout: declaredLevelsProbeTimeout,
+	}, modelID)
+	if err != nil {
+		return nil
+	}
+	return levels
+}
+
+// declaredLevelsProbeTimeout 限制保存配置时为探测档位声明额外付出的等待时间。
+const declaredLevelsProbeTimeout = 5 * time.Second
+
+// routeReasoningPrior 读取已保存路由的档位结论，供测试连接等“尚未保存”的路径判断能否沿用。
+// 读不到路由（新路由或已删除）时返回零值，调用方按“没有历史证据”处理。
+func (api *API) routeReasoningPrior(
+	ctx context.Context,
+	workspaceID uuid.UUID,
+	routeID string,
+) modelclient.RouteReasoningPrior {
+	parsed, err := uuid.Parse(strings.TrimSpace(routeID))
+	if err != nil {
+		return modelclient.RouteReasoningPrior{}
+	}
+	settings, err := api.store.GetAgentSettings(ctx, workspaceID)
+	if err != nil {
+		return modelclient.RouteReasoningPrior{}
+	}
+	for _, route := range settings.Routes {
+		if route.ID == parsed {
+			return modelclient.RouteReasoningPrior{
+				Model:    route.Model,
+				BaseURL:  route.ProviderBaseUrl,
+				Delivery: route.ReasoningDelivery,
+			}
+		}
+	}
+	return modelclient.RouteReasoningPrior{}
 }

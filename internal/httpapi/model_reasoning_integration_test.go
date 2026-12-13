@@ -50,7 +50,7 @@ func TestAgentSettingsReasoningEffortRoundTrip(t *testing.T) {
 	saved := saveSingleRoute(t, handler, cookie, map[string]any{
 		"id": routeID, "enabled": true, "provider_type": "openai_compatible",
 		"provider_base_url": "http://127.0.0.1:18090/v1", "model": "gpt-6.3-astra",
-		"reasoning_effort": "high",
+		"reasoning_effort": "high", "reasoning_suffix_compatible": true,
 	})
 	if saved.Code != http.StatusOK {
 		t.Fatalf("save route: %d %s", saved.Code, saved.Body.String())
@@ -86,7 +86,7 @@ func TestAgentSettingsReasoningEffortRoundTrip(t *testing.T) {
 	cleared := saveSingleRoute(t, handler, cookie, map[string]any{
 		"id": routeID, "enabled": true, "provider_type": "openai_compatible",
 		"provider_base_url": "http://127.0.0.1:18090/v1", "model": "gpt-6.3-astra",
-		"reasoning_effort": "",
+		"reasoning_effort": "", "reasoning_suffix_compatible": true,
 	})
 	if cleared.Code != http.StatusOK {
 		t.Fatalf("clear effort: %d %s", cleared.Code, cleared.Body.String())
@@ -162,7 +162,7 @@ func TestAgentSettingsReasoningEffortRejectsUnsupported(t *testing.T) {
 	unknownLevel := saveSingleRoute(t, handler, cookie, map[string]any{
 		"id": uuid.NewString(), "enabled": true, "provider_type": "openai_compatible",
 		"provider_base_url": "http://127.0.0.1:18090/v1", "model": "gpt-6.3-astra",
-		"reasoning_effort": "turbo",
+		"reasoning_effort": "turbo", "reasoning_suffix_compatible": true,
 	})
 	if unknownLevel.Code != http.StatusBadRequest {
 		t.Fatalf("unknown level accepted: %d %s", unknownLevel.Code, unknownLevel.Body.String())

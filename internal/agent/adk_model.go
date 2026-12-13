@@ -780,16 +780,16 @@ func (m *adkRouteModel) routeConfig(
 		}
 	}
 	config.ReasoningEffort = level
-	// 下发方式同样优先用保存时落库的结论。存量路由还没有落库时按传输协议重新推导：
-	// Responses 走 reasoning.effort 字段；Chat Completions 只有内置受控表里实测过的模型
-	// 才用 CPA 括号后缀，避免仅凭同名模型就拼出后缀。
+	// 下发方式优先用保存时落库的结论。存量路由还没落库时只认模型名里剩的手写后缀，
+	// 不再凭模型 ID 猜 CPA 后缀：同名模型可能来自完全不同的服务商。
 	delivery := route.ReasoningDelivery
 	if delivery == "" {
+		cpaSuffixCompatible := modelclient.RouteReasoningSuffixCompatible(route.Model, "")
 		transport := config.Transport
 		if transport == "" {
 			transport = modelclient.TransportChatCompletions
 		}
-		delivery = modelclient.ResolveReasoningDelivery(transport, route.Model, nil)
+		delivery = modelclient.ResolveReasoningDelivery(transport, cpaSuffixCompatible, nil)
 	}
 	config.ReasoningDelivery = delivery
 	return config, nil

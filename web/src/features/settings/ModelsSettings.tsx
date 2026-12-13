@@ -603,14 +603,37 @@ function SortableRouteEditor({
           </span>
         </div>
 
-        <Button
+        <div className="flex shrink-0 items-center gap-2">
+          {!subscription && (
+            // 只有用户确认过的路由才允许拼 CPA 后缀：同名模型本身不算证据。
+            <label
+              className="flex cursor-pointer items-center gap-1.5 text-muted-foreground"
+              title="勾选后按 CPA 的 gpt-6.3-astra(high) 写法下发档位；不勾选时只用上游声明的标准字段"
+            >
+              <input
+                type="checkbox"
+                className="h-3.5 w-3.5 accent-primary"
+                checked={Boolean(route.reasoning_suffix_compatible)}
+                onChange={(event) =>
+                  onChange({
+                    ...route,
+                    reasoning_suffix_compatible: event.target.checked,
+                  })
+                }
+                data-testid="reasoning-suffix-compatible"
+              />
+              <span>模型名后缀档位</span>
+            </label>
+          )}
+          <Button
           type="button"
           variant="ghost"
           className="h-6 shrink-0 px-2 text-xs text-muted-foreground hover:text-foreground"
           onClick={() => setEditingLimits((prev) => !prev)}
-        >
-          {editingLimits ? "收起容量设置" : "编辑容量"}
-        </Button>
+          >
+            {editingLimits ? "收起容量设置" : "编辑容量"}
+          </Button>
+        </div>
       </div>
 
       {editingLimits && (
@@ -1212,6 +1235,8 @@ export function ModelsSettings() {
         max_output_tokens: r.max_output_tokens,
         limits_source: r.limits_source,
         reasoning_effort: r.reasoning_effort || "",
+        // 路由级兼容选择必须随保存一起提交，否则后端只能靠历史证据推断。
+        reasoning_suffix_compatible: r.reasoning_suffix_compatible,
       }));
       return api.saveAgent({
         builtin_agent_enabled: draft.builtin_agent_enabled,

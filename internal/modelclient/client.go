@@ -870,11 +870,14 @@ func (c *Client) Complete(
 	// CPA 这类实测过的模型走模型名后缀，声明了档位的普通服务走标准 reasoning_effort 字段，
 	// 其余情况请求体与模型名都保持原样，避免不兼容的上游直接报错。
 	baseModel, reasoningLevel := ResolveRouteReasoning(config.Model, config.ReasoningEffort)
-	// 配置里没有落库下发方式时（旧数据、测试直接构造 Config）按同一规则推导一次，
-	// 推导只用模型本身与历史手写后缀，不回查 /models 缓存，缓存失效不会吞掉已保存的档位。
+	// 配置里没有落库下发方式时（旧数据、测试直接构造 Config）按同一规则推导一次：
+	// 只认模型名里还留着的手写后缀，不再凭模型 ID 查内置受控表——
+	// 那会把同名的普通服务也拼成 gpt-6.3-astra(high)。缓存失效也不会吞掉已保存的档位，
+	// 因为保存过的路由一定带着落库的 delivery。
 	delivery := config.ReasoningDelivery
 	if delivery == "" {
-		delivery = ResolveReasoningDelivery(TransportChatCompletions, config.Model, nil)
+		_, _, legacySuffix := SplitLegacyReasoningSuffix(config.Model)
+		delivery = ResolveReasoningDelivery(TransportChatCompletions, legacySuffix, nil)
 	}
 	requestModel := chatRequestModel(delivery, baseModel, reasoningLevel)
 	// 只有明确要求按字段下发时才带 reasoning_effort；后缀方式不带，避免重复传参。

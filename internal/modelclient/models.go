@@ -268,6 +268,23 @@ func (c *Client) CachedProviderReasoningLevels(baseURL, modelID string) ([]strin
 	return levels, ok
 }
 
+// ProbeProviderReasoningLevels 探测服务商在 /models 里声明的思考档位：
+// 命中短时缓存直接返回，未命中时联网拉一次目录。返回 nil 表示上游没有声明，
+// 调用方不应据此猜档位，只应退回已确认的能力快照或隐藏控件。
+func (c *Client) ProbeProviderReasoningLevels(ctx context.Context, config Config, modelID string) ([]string, error) {
+	if levels, ok := c.CachedProviderReasoningLevels(config.BaseURL, modelID); ok {
+		return levels, nil
+	}
+	if _, _, err := c.fetchCatalog(ctx, config); err != nil {
+		return nil, err
+	}
+	levels, ok := c.CachedProviderReasoningLevels(config.BaseURL, modelID)
+	if !ok {
+		return nil, nil
+	}
+	return levels, nil
+}
+
 // ProbeModelLimits 查询指定服务商返回的模型容量信息（优先命中短时缓存，未命中时探测 /models）。
 func (c *Client) ProbeModelLimits(ctx context.Context, config Config, modelID string) (*ModelLimits, error) {
 	if cached, ok := c.CachedProviderModelLimits(config.BaseURL, modelID); ok {
@@ -383,7 +400,9 @@ func (c *Client) fetchCatalog(ctx context.Context, config Config) ([]ModelInfo, 
 		if resolved.HasKnownCapacity() {
 			itemLimits = &resolved
 		}
-		levels, levelsSource := ReasoningLevels(declaredReasoningLevels(item), id)
+		// 目录只回显上游声明的档位：同一个模型 ID 在不同服务商上能力可能完全不同，
+		// 这里不能凭模型名回填内置受控表，否则普通服务也会显示 CPA 的五档。
+		levels, levelsSource := ReasoningLevels(declaredReasoningLevels(item), id, false)
 		if levelsSource == ReasoningSourceProvider {
 			providerReasoningLevels[id] = levels
 			providerReasoningLevels[strings.ToLower(id)] = levels

@@ -63,6 +63,8 @@ type modelRouteResponse struct {
 	// ReasoningLevels 只在该模型确实有可选档位时出现，前端据此显示或隐藏档位控件。
 	ReasoningLevels       []string `json:"reasoning_levels,omitempty"`
 	ReasoningLevelsSource string   `json:"reasoning_levels_source,omitempty"`
+	// ReasoningSuffixCompatible 表示该路由已确认接受 CPA 括号后缀（用户手写后缀或显式勾选）。
+	ReasoningSuffixCompatible bool `json:"reasoning_suffix_compatible"`
 }
 
 type mcpConnectionResponse struct {
@@ -264,6 +266,9 @@ func (api *API) saveAgentSettings(w http.ResponseWriter, r *http.Request) {
 			MaxOutputTokens     int    `json:"max_output_tokens"`
 			LimitsSource        string `json:"limits_source"`
 			ReasoningEffort     string `json:"reasoning_effort"`
+			// ReasoningSuffixCompatible 是用户对该路由「接受 CPA 模型名括号后缀」的显式选择。
+			// 不传（nil）时按手写后缀与已落库结论推导，避免老客户端把已确认的能力清掉。
+			ReasoningSuffixCompatible *bool `json:"reasoning_suffix_compatible,omitempty"`
 		} `json:"routes"`
 		BuiltInAgentEnabled    *bool  `json:"builtin_agent_enabled,omitempty"`
 		SystemInstructions     string `json:"system_instructions"`
@@ -330,7 +335,6 @@ func (api *API) saveAgentSettings(w http.ResponseWriter, r *http.Request) {
 		// 配置只保存「基础模型名 + 档位」：历史手写的 gpt-6.3-astra(high) 在这里被识别成
 		// 基础模型加 high，改档或清空后不会残留旧后缀；其它含括号的自定义模型名原样保留。
 		modelID, reasoningEffort := modelclient.ResolveRouteReasoning(route.Model, route.ReasoningEffort)
-		// 档位必须来自该模型已声明的能力，避免把不支持的等级静默保存成“已生效”。
 		credBaseURL := ""
 		if apiCredentialID != nil {
 			if cred, ok := existingCredsByID[*apiCredentialID]; ok {
@@ -342,25 +346,64 @@ func (api *API) saveAgentSettings(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "unsupported_reasoning_effort", fmt.Sprintf("Unknown reasoning effort %q.", raw))
 			return
 		}
-		// 档位能力（支持哪些等级）与下发方式（怎么传下去）分开解析，一起落库。
-		// 落库的理由：/models 缓存会过期，进程冷启动时也可能还没拉过目录，
-		// 发请求时若回查缓存，会把用户已经保存的档位静默丢掉。
-		declaredLevels := api.routeDeclaredReasoningLevels(route.ProviderBaseURL, credBaseURL, modelID)
-		reasoningLevels, reasoningLevelsSource := modelclient.ReasoningLevels(declaredLevels, modelID)
-		if reasoningEffort != "" &&
-			!modelclient.SupportsReasoningLevel(declaredLevels, modelID, reasoningEffort) {
-			writeError(w, http.StatusBadRequest, "unsupported_reasoning_effort", fmt.Sprintf("Model %q does not support reasoning effort %q.", modelID, reasoningEffort))
-			return
-		}
 		reasoningTransport := modelclient.TransportResponses
 		if providerType == "" || providerType == "openai_compatible" {
 			reasoningTransport = modelclient.TransportChatCompletions
 		}
-		// 只有受控表里实测过的 CPA 模型才允许括号后缀；其余声明了档位的服务走标准字段，
-		// 既不会把同名但并非 CPA 的服务当成支持后缀，也不会凭空拼出模型名。
-		reasoningDelivery := modelclient.ResolveReasoningDelivery(reasoningTransport, modelID, declaredLevels)
+		// 「是否同一个服务商的同一个模型」要用真正生效的地址：自定义服务允许只配凭据地址，
+		// 这时路由上的 provider_base_url 可能是空的。
+		reasoningBaseURL := store.NormalizeAPIBaseURL(route.ProviderBaseURL)
+		if reasoningBaseURL == "" {
+			reasoningBaseURL = store.NormalizeAPIBaseURL(credBaseURL)
+		}
+		prev, hasPrev := existingRoutesByID[routeID]
+		prior := modelclient.RouteReasoningPrior{
+			Model:    prev.Model,
+			BaseURL:  prev.ProviderBaseUrl,
+			Delivery: prev.ReasoningDelivery,
+		}
+		// 档位能力（支持哪些等级）与下发方式（怎么传下去）是两件事，分别解析后一起落库。
+		// 落库的理由：/models 缓存会过期，进程冷启动时也可能还没拉过目录，
+		// 发请求时若回查缓存，会把用户已经保存的档位静默丢掉。
+		// 能力只看证据：上游 /models 的声明。缓存未命中时在这里补一次短超时探测，
+		// 否则「普通服务声明了档位」会被误判成不支持；探测失败仍按没有声明处理。
+		// 探测用的密钥只从本次请求或该路由/凭据已存的密文里取，取不到就匿名探测。
+		probeAPIKey := strings.TrimSpace(route.APIKey)
+		if probeAPIKey == "" && apiCredentialID != nil {
+			if cred, ok := existingCredsByID[*apiCredentialID]; ok && len(cred.ApiKeyCiphertext) > 0 {
+				if decrypted, err := api.store.APICredentialKey(cred); err == nil {
+					probeAPIKey = decrypted
+				}
+			}
+		} else if probeAPIKey == "" && hasPrev && len(prev.ApiKeyCiphertext) > 0 {
+			if decrypted, err := api.store.ModelRouteAPIKey(prev); err == nil {
+				probeAPIKey = decrypted
+			}
+		}
+		declaredLevels := api.probeDeclaredReasoningLevels(r.Context(), reasoningBaseURL, probeAPIKey, modelID)
+		// 括号后缀只对 Chat Completions 有意义；Responses 有正式字段，不需要这条路由级兼容性。
+		// 是否兼容后缀只看证据：手写过的旧后缀、用户显式勾选、或上一版已确认且服务商与模型未变。
+		cpaSuffixCompatible := false
+		if reasoningTransport == modelclient.TransportChatCompletions {
+			cpaSuffixCompatible = modelclient.ResolveReasoningSuffixCompatible(
+				route.Model, modelID, reasoningBaseURL, route.ReasoningSuffixCompatible, prior,
+			)
+		}
+		reasoningLevels, reasoningLevelsSource := modelclient.ReasoningLevels(declaredLevels, modelID, cpaSuffixCompatible)
+		if len(reasoningLevels) == 0 && hasPrev && prior.SameRoute(modelID, reasoningBaseURL) {
+			// 冷启动时 /models 缓存可能还没拉过：沿用上一版落库的能力快照，
+			// 避免重新保存时把已经确认过的档位判成“不支持”而拒绝保存。
+			reasoningLevels = modelclient.SplitReasoningLevels(prev.ReasoningLevels)
+			reasoningLevelsSource = prev.ReasoningLevelsSource
+		}
+		// 档位必须在已确认的能力范围内，避免把不支持的等级静默保存成“已生效”。
+		if reasoningEffort != "" && !modelclient.SupportsReasoningLevel(reasoningLevels, reasoningEffort) {
+			writeError(w, http.StatusBadRequest, "unsupported_reasoning_effort", fmt.Sprintf("Model %q does not support reasoning effort %q.", modelID, reasoningEffort))
+			return
+		}
+		reasoningDelivery := modelclient.ResolveReasoningDelivery(reasoningTransport, cpaSuffixCompatible, declaredLevels)
 		baseModel := strings.TrimSpace(route.BaseModel)
-		if prev, ok := existingRoutesByID[routeID]; ok && !strings.EqualFold(modelclient.BaseModelID(prev.Model), modelID) {
+		if hasPrev && !strings.EqualFold(modelclient.BaseModelID(prev.Model), modelID) {
 			// 模型 ID 变更且未显式传入新底层模型时，清空旧底层模型关联，重新触发自动识别。
 			if strings.EqualFold(baseModel, strings.TrimSpace(prev.BaseModel)) {
 				baseModel = ""
@@ -472,23 +515,23 @@ func (api *API) saveAgentSettings(w http.ResponseWriter, r *http.Request) {
 		}
 
 		routes = append(routes, store.ModelRouteInput{
-			ID:                  routeID,
-			Enabled:             route.Enabled,
-			ProviderType:        providerType,
-			CredentialID:        credentialID,
-			APICredentialID:     apiCredentialID,
-			ProviderBaseURL:     route.ProviderBaseURL,
-			Model:               modelID,
-			BaseModel:           baseModel,
-			APIKey:              route.APIKey,
-			APIKeyEnv:           route.APIKeyEnv,
-			ClearAPIKey:         route.ClearAPIKey,
-			ContextWindowTokens: contextWindow,
-			MaxInputTokens:      maxInput,
-			MaxOutputTokens:     maxOutput,
-			LimitsSource:        limitsSource,
-			LimitsVerifiedAt:    limitsVerifiedAt,
-			ReasoningEffort:     reasoningEffort,
+			ID:                    routeID,
+			Enabled:               route.Enabled,
+			ProviderType:          providerType,
+			CredentialID:          credentialID,
+			APICredentialID:       apiCredentialID,
+			ProviderBaseURL:       route.ProviderBaseURL,
+			Model:                 modelID,
+			BaseModel:             baseModel,
+			APIKey:                route.APIKey,
+			APIKeyEnv:             route.APIKeyEnv,
+			ClearAPIKey:           route.ClearAPIKey,
+			ContextWindowTokens:   contextWindow,
+			MaxInputTokens:        maxInput,
+			MaxOutputTokens:       maxOutput,
+			LimitsSource:          limitsSource,
+			LimitsVerifiedAt:      limitsVerifiedAt,
+			ReasoningEffort:       reasoningEffort,
 			ReasoningLevels:       modelclient.JoinReasoningLevels(reasoningLevels),
 			ReasoningLevelsSource: reasoningLevelsSource,
 			ReasoningDelivery:     reasoningDelivery,
@@ -670,6 +713,8 @@ func (api *API) testAgentProvider(w http.ResponseWriter, r *http.Request) {
 		APIKeyEnv       string `json:"api_key_env"`
 		RouteID         string `json:"route_id"`
 		ReasoningEffort string `json:"reasoning_effort"`
+		// ReasoningSuffixCompatible 与保存请求同一语义：显式选择该路由是否接受 CPA 括号后缀。
+		ReasoningSuffixCompatible *bool `json:"reasoning_suffix_compatible,omitempty"`
 	}
 	if !decodeJSON(w, r, &request) {
 		return
@@ -696,13 +741,26 @@ func (api *API) testAgentProvider(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
+		// 测试连接要和正式调用走同一条链路：先用同一套证据判断下发方式，
+		// 否则测的时候不带档位、真跑的时候却拼上后缀（或反过来），测试就失去意义。
+		probeModelID := modelclient.BaseModelID(request.Model)
+		probePrior := api.routeReasoningPrior(r.Context(), identity.WorkspaceID, request.RouteID)
+		probeSuffixCompatible := modelclient.ResolveReasoningSuffixCompatible(
+			request.Model, probeModelID, resolved.baseURL, request.ReasoningSuffixCompatible, probePrior,
+		)
+		probeDelivery := modelclient.ResolveReasoningDelivery(
+			modelclient.TransportChatCompletions,
+			probeSuffixCompatible,
+			api.probeDeclaredReasoningLevels(r.Context(), resolved.baseURL, resolved.apiKey, probeModelID),
+		)
 		result = checker.Provider(r.Context(), agentcheck.ProviderInput{
-			BaseURL:         resolved.baseURL,
-			Model:           request.Model,
-			APIKey:          resolved.apiKey,
-			APIKeyEnv:       resolved.apiKeyEnv,
-			Timeout:         timeout,
-			ReasoningEffort: request.ReasoningEffort,
+			BaseURL:           resolved.baseURL,
+			Model:             request.Model,
+			APIKey:            resolved.apiKey,
+			APIKeyEnv:         resolved.apiKeyEnv,
+			Timeout:           timeout,
+			ReasoningEffort:   request.ReasoningEffort,
+			ReasoningDelivery: probeDelivery,
 		})
 	case string(modelauth.ProviderChatGPT), string(modelauth.ProviderGrok):
 		if api.modelAuth == nil {
@@ -1017,35 +1075,38 @@ func (api *API) agentSettingsToResponse(settings store.AgentSettings) agentSetti
 			}
 		}
 		// 优先回显保存时解析好的档位：缓存过期或冷启动都不会让下拉变成空的。
-		// 存量路由还没有落库档位时才回查缓存，再退回内置受控表。
+		// 存量路由还没有落库档位时才回查缓存；内置 CPA 受控表只在路由已确认接受后缀时补位。
+		reasoningSuffixCompatible := modelclient.RouteReasoningSuffixCompatible(route.Model, route.ReasoningDelivery)
 		reasoningLevels := modelclient.SplitReasoningLevels(route.ReasoningLevels)
 		reasoningLevelsSource := route.ReasoningLevelsSource
 		if len(reasoningLevels) == 0 {
 			reasoningLevels, reasoningLevelsSource = modelclient.ReasoningLevels(
 				api.routeDeclaredReasoningLevels(route.ProviderBaseUrl, credBaseURL, modelID),
 				modelID,
+				reasoningSuffixCompatible,
 			)
 		}
 		routes = append(routes, modelRouteResponse{
-			ID:                    route.ID.String(),
-			Enabled:               route.Enabled,
-			ProviderType:          route.ProviderType,
-			CredentialID:          credentialID,
-			APICredentialID:       apiCredentialID,
-			APICredentialName:     route.ApiCredentialName,
-			ProviderBaseURL:       route.ProviderBaseUrl,
-			Model:                 modelID,
-			BaseModel:             baseModel,
-			APIKeyEnv:             route.ApiKeyEnv,
-			APIKeyConfigured:      len(route.ApiKeyCiphertext) > 0 || route.ApiKeyEnv != "",
-			ContextWindowTokens:   contextWindow,
-			MaxInputTokens:        maxInput,
-			MaxOutputTokens:       maxOutput,
-			LimitsSource:          limitsSource,
-			LimitsVerifiedAt:      verifiedAt,
-			ReasoningEffort:       reasoningEffort,
-			ReasoningLevels:       reasoningLevels,
-			ReasoningLevelsSource: reasoningLevelsSource,
+			ID:                        route.ID.String(),
+			Enabled:                   route.Enabled,
+			ProviderType:              route.ProviderType,
+			CredentialID:              credentialID,
+			APICredentialID:           apiCredentialID,
+			APICredentialName:         route.ApiCredentialName,
+			ProviderBaseURL:           route.ProviderBaseUrl,
+			Model:                     modelID,
+			BaseModel:                 baseModel,
+			APIKeyEnv:                 route.ApiKeyEnv,
+			APIKeyConfigured:          len(route.ApiKeyCiphertext) > 0 || route.ApiKeyEnv != "",
+			ContextWindowTokens:       contextWindow,
+			MaxInputTokens:            maxInput,
+			MaxOutputTokens:           maxOutput,
+			LimitsSource:              limitsSource,
+			LimitsVerifiedAt:          verifiedAt,
+			ReasoningEffort:           reasoningEffort,
+			ReasoningLevels:           reasoningLevels,
+			ReasoningLevelsSource:     reasoningLevelsSource,
+			ReasoningSuffixCompatible: reasoningSuffixCompatible,
 		})
 	}
 	defaultRouteID := ""

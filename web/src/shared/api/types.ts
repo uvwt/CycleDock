@@ -352,6 +352,11 @@ export type ModelRoute = {
   /** 该模型支持的档位；缺失表示不支持或能力未知，界面隐藏档位下拉。 */
   reasoning_levels?: string[];
   reasoning_levels_source?: "provider" | "builtin";
+  /**
+   * 该路由是否接受 CPA 的模型名括号后缀（gpt-6.3-astra(high)）。
+   * 只对 Chat Completions 有意义；未确认时后端不会凭空拼后缀。
+   */
+  reasoning_suffix_compatible?: boolean;
 };
 export type AgentStatus = {
   model_configured: boolean;

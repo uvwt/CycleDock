@@ -34,10 +34,11 @@ const (
 	ReasoningDeliveryResponsesField = "responses_field"
 )
 
-// builtinReasoningLevels 是受控兼容表：只收录已经确认过的模型，键为不含后缀的模型 ID。
+// cpaSuffixReasoningLevels 记录「路由已确认接受 CPA 括号后缀」后可用的档位。
 // 它存在的唯一理由是一些 CPA 部署的 /models 只返回模型 ID、不返回档位声明。
-// 不能把它推广成“所有 OpenAI 兼容服务都支持档位”，新增条目必须来自实测或明确目录证据。
-var builtinReasoningLevels = map[string][]string{
+// 键为不含后缀的模型 ID；同名的其它 OpenAI 兼容服务不会命中这里的数据，
+// 因为只有路由被确认为 CPA 兼容后才会查这张表。新增条目必须来自实测或明确目录证据。
+var cpaSuffixReasoningLevels = map[string][]string{
 	"gpt-6.3-astra": {"low", "medium", "high", "xhigh", "max"},
 }
 
@@ -77,27 +78,30 @@ func NormalizeReasoningLevels(raw []string) []string {
 }
 
 // ReasoningLevels 解析某个模型可选的思考档位。
-// 优先采用上游声明的能力元数据，其次回退到内置受控表；两者都没有时返回 nil，
+// 上游声明的能力元数据是唯一通用证据；受控表只在路由确认为 CPA 兼容时补位，
+// 否则同名的普通 OpenAI 兼容服务会被误判成支持档位。两者都没有时返回 nil，
 // 调用方应保持原有手填能力并隐藏档位控件。
-func ReasoningLevels(providerDeclared []string, modelID string) ([]string, string) {
+func ReasoningLevels(providerDeclared []string, modelID string, cpaSuffixCompatible bool) ([]string, string) {
 	if levels := NormalizeReasoningLevels(providerDeclared); len(levels) > 0 {
 		return levels, ReasoningSourceProvider
 	}
+	if !cpaSuffixCompatible {
+		return nil, ""
+	}
 	base := BaseModelID(modelID)
-	if levels, ok := builtinReasoningLevels[strings.ToLower(base)]; ok {
+	if levels, ok := cpaSuffixReasoningLevels[strings.ToLower(base)]; ok {
 		return levels, ReasoningSourceBuiltin
 	}
 	return nil, ""
 }
 
-// SupportsReasoningLevel 判断模型是否支持某个档位，用于保存前的校验，
+// SupportsReasoningLevel 判断某个档位是否在可用档位里，用于保存前的校验，
 // 避免把用户选了但并不会生效的档位静默写入配置。
-func SupportsReasoningLevel(providerDeclared []string, modelID, level string) bool {
+func SupportsReasoningLevel(levels []string, level string) bool {
 	canonical := CanonicalReasoningLevel(level)
 	if canonical == "" {
 		return false
 	}
-	levels, _ := ReasoningLevels(providerDeclared, modelID)
 	for _, candidate := range levels {
 		if candidate == canonical {
 			return true
@@ -108,7 +112,7 @@ func SupportsReasoningLevel(providerDeclared []string, modelID, level string) bo
 
 // SplitLegacyReasoningSuffix 识别历史配置里手写的档位后缀，例如 gpt-6.3-astra(high)。
 //
-// 只在括号内容本身是标准档位、且去掉后缀的模型命中受控表时才拆分，
+// 只在括号内容本身是标准档位、且去掉后缀的模型命中 CPA 受控表时才拆分，
 // 避免把 gpt-5(2024-06) 这类正常含括号的自定义模型名误判成档位。
 func SplitLegacyReasoningSuffix(modelID string) (string, string, bool) {
 	trimmed := strings.TrimSpace(modelID)
@@ -125,7 +129,7 @@ func SplitLegacyReasoningSuffix(modelID string) (string, string, bool) {
 	if base == "" || level == "" {
 		return trimmed, "", false
 	}
-	if _, ok := builtinReasoningLevels[strings.ToLower(base)]; !ok {
+	if _, ok := cpaSuffixReasoningLevels[strings.ToLower(base)]; !ok {
 		return trimmed, "", false
 	}
 	return base, level, true
@@ -164,29 +168,85 @@ func ComposeModelWithReasoning(modelID, level string) string {
 	return base + "(" + canonical + ")"
 }
 
-// ResolveReasoningDelivery 决定某个提供方/模型应该怎样下发档位。
+// RouteReasoningSuffixCompatible 判断已保存的路由是否接受「模型名括号后缀」这种 CPA 写法。
+//
+// 只读落库字段：一是保存时确认过的后缀下发方式，二是模型名里还留着的手写后缀。
+// 因为不依赖 /models 缓存，进程冷启动或目录过期都不会让这个结论时有时无。
+func RouteReasoningSuffixCompatible(modelID, delivery string) bool {
+	if delivery == ReasoningDeliveryModelSuffix {
+		return true
+	}
+	_, _, legacy := SplitLegacyReasoningSuffix(modelID)
+	return legacy
+}
+
+// RouteReasoningPrior 是上一次保存时落库的档位结论，用来判断这次保存能不能沿用。
+type RouteReasoningPrior struct {
+	// Model 是已保存的模型名，历史配置可能还带手写后缀。
+	Model string
+	// BaseURL 是已保存的服务地址：地址变了就说明换了服务商，旧结论不再可信。
+	BaseURL string
+	// Delivery 是已保存的下发方式，model_suffix 表示这条路由确认过 CPA 括号后缀。
+	Delivery string
+}
+
+// SameRoute 表示这次保存仍然指向同一个服务商的同一个模型。
+func (p RouteReasoningPrior) SameRoute(modelID, baseURL string) bool {
+	return strings.EqualFold(BaseModelID(p.Model), BaseModelID(modelID)) &&
+		strings.EqualFold(normalizeBaseURL(p.BaseURL), normalizeBaseURL(baseURL))
+}
+
+// ResolveReasoningSuffixCompatible 判断本次保存的路由是否接受 CPA 括号后缀。
+//
+// 同名模型、或“看起来像 OpenAI 兼容服务”都不构成证据，只有下面三种情况算：
+//  1. 模型名里还留着用户手写的后缀 —— 这是实测过的写法；
+//  2. 用户在设置里显式勾选或取消（explicit 非空时直接采用）；
+//  3. 上一版已落库 model_suffix，且服务地址与模型都没变 —— 重新保存（含冷启动）不会丢掉已确认能力。
+//
+// explicit 为空表示调用方没有表态（老客户端、脚本），此时按证据推导。
+func ResolveReasoningSuffixCompatible(
+	rawModelID, modelID, baseURL string,
+	explicit *bool,
+	prior RouteReasoningPrior,
+) bool {
+	if explicit != nil {
+		return *explicit
+	}
+	// 手写后缀要用收到的原始模型名判断：调用方可能已经把 gpt-6.3-astra(high) 拆成了基础名 + 档位。
+	for _, candidate := range []string{strings.TrimSpace(rawModelID), strings.TrimSpace(modelID)} {
+		if _, _, legacy := SplitLegacyReasoningSuffix(candidate); legacy {
+			return true
+		}
+	}
+	return prior.Delivery == ReasoningDeliveryModelSuffix && prior.SameRoute(modelID, baseURL)
+}
+
+// normalizeBaseURL 只做比较用的归一化：去掉空白与结尾斜杠，忽略大小写由调用方处理。
+func normalizeBaseURL(raw string) string {
+	return strings.ToLower(strings.TrimRight(strings.TrimSpace(raw), "/"))
+}
+
+// ResolveReasoningDelivery 决定某个路由应该怎样下发档位。
 //
 // 这里刻意把「支持哪些档位」与「怎么把档位传下去」分开：
-//   - 配置里已经手写了括号后缀（用户实测过的写法），保留后缀下发，不再改成别的形式。
 //   - Responses 协议有正式的 reasoning.effort 字段，按字段下发。
-//   - Chat Completions 只有内置受控表里用户实测过的模型才用模型名后缀，
-//     避免把同名但并非 CPA 的服务误当成支持括号后缀。
+//   - Chat Completions 只有确认过 CPA 括号后缀的路由才用模型名后缀；
+//     同名模型本身不构成证据，避免把普通服务拼成 gpt-6.3-astra(high)。
 //   - 其余声明了档位的服务走标准 reasoning_effort 字段，不猜后缀。
 //
 // 返回空字符串表示没有可用且可信的下发方式，调用方应保持原请求不变。
-func ResolveReasoningDelivery(transport Transport, modelID string, providerDeclared []string) string {
+func ResolveReasoningDelivery(
+	transport Transport,
+	cpaSuffixCompatible bool,
+	providerLevels []string,
+) string {
 	if transport == TransportResponses {
 		return ReasoningDeliveryResponsesField
 	}
-	// 手写后缀本身就是“这个上游接受括号写法”的证据，优先保留，避免老配置换个形式后失效。
-	if _, _, ok := SplitLegacyReasoningSuffix(modelID); ok {
+	if cpaSuffixCompatible {
 		return ReasoningDeliveryModelSuffix
 	}
-	base := BaseModelID(modelID)
-	if _, ok := builtinReasoningLevels[strings.ToLower(base)]; ok {
-		return ReasoningDeliveryModelSuffix
-	}
-	if len(NormalizeReasoningLevels(providerDeclared)) > 0 {
+	if len(NormalizeReasoningLevels(providerLevels)) > 0 {
 		return ReasoningDeliveryChatField
 	}
 	return ""
