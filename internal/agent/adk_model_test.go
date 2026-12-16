@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -68,6 +69,139 @@ func TestADKRouteModelFallsBackAfterHTTP402(t *testing.T) {
 	}
 	if answer != "backup route answered" {
 		t.Fatalf("answer=%q, want backup route answer", answer)
+	}
+}
+
+// 生产 Trace a38e9edf：主路由把账号额度问题包在 HTTP 400 里返回。
+// 这类错误必须切到备用路由继续，而不是像请求参数错误那样直接结束本轮；
+// 同时校验切换后会话档位与用户上下文仍然完整传递，不因 failover 丢参数。
+func TestADKRouteModelFailsOverAfterHTTP400QuotaError(t *testing.T) {
+	const quotaBody = `{"error":{"message":"The ChatGPT user has reached their Subscription Sharing usage limit. Ask the user to try again after their usage limit resets or use an API key instead.","type":"invalid_request_error","param":null,"code":"subscription_sharing_usage_limit_exceeded"},"sequence_number":3}`
+
+	var primaryCalls atomic.Int32
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		primaryCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, quotaBody)
+	}))
+	defer primary.Close()
+
+	// 备用路由收到的请求体：用来确认会话档位和用户上下文跟着 failover 一起过去。
+	var backupMu sync.Mutex
+	var backupMessages []modelclient.Message
+	var backupEffort, backupModel string
+	var backupCalls atomic.Int32
+	backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		backupCalls.Add(1)
+		var input struct {
+			Model           string                `json:"model"`
+			Messages        []modelclient.Message `json:"messages"`
+			ReasoningEffort string                `json:"reasoning_effort"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			t.Errorf("decode backup request: %v", err)
+		}
+		backupMu.Lock()
+		backupMessages, backupEffort, backupModel = input.Messages, input.ReasoningEffort, input.Model
+		backupMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		writeModelResponse(t, w, "backup route answered", nil)
+	}))
+	defer backup.Close()
+
+	// 两条路由都按标准 reasoning_effort 字段下发档位，用来检查切换前后档位一致。
+	routes := []store.ModelRoute{
+		{Enabled: true, ProviderType: "openai_compatible", ProviderBaseUrl: primary.URL, Model: "primary", ReasoningDelivery: modelclient.ReasoningDeliveryChatField},
+		{Enabled: true, ProviderType: "openai_compatible", ProviderBaseUrl: backup.URL, Model: "backup", ReasoningDelivery: modelclient.ReasoningDeliveryChatField},
+	}
+	llm, err := newADKRouteModel(modelclient.New(), nil, nil, uuid.New(), routes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 会话级档位在入队时定格，切换路由后仍然按这一档发请求。
+	llm.setReasoningOverride("high")
+
+	const question = "帮我查下今天的部署状态"
+	var answer string
+	for response, err := range llm.GenerateContent(context.Background(), &model.LLMRequest{
+		Contents: []*genai.Content{genai.NewContentFromText(question, genai.RoleUser)},
+	}, true) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response.Partial {
+			continue
+		}
+		if response.Content != nil {
+			for _, part := range response.Content.Parts {
+				answer += part.Text
+			}
+		}
+	}
+
+	if primaryCalls.Load() != 1 || backupCalls.Load() != 1 {
+		t.Fatalf("route calls: primary=%d backup=%d, want 1/1（额度 400 不在原路由重试）", primaryCalls.Load(), backupCalls.Load())
+	}
+	if answer != "backup route answered" {
+		t.Fatalf("answer=%q, want backup route answer", answer)
+	}
+
+	backupMu.Lock()
+	defer backupMu.Unlock()
+	if backupEffort != "high" {
+		t.Fatalf("备份路由收到 reasoning_effort=%q, want high（会话档位不能因切换丢失）", backupEffort)
+	}
+	if backupModel != "backup" {
+		t.Fatalf("备份路由请求 model=%q, want backup", backupModel)
+	}
+	if !containsModelMessage(backupMessages, question) {
+		t.Fatalf("备份路由请求丢了用户上下文: %+v", backupMessages)
+	}
+}
+
+// 全部路由都因额度 400 失败时，最终错误必须保留真实状态码与上游错误体，便于定位。
+func TestADKRouteModelMultiRouteErrorKeepsUpstream400Body(t *testing.T) {
+	const quotaBody = `{"error":{"message":"The ChatGPT user has reached their Subscription Sharing usage limit.","type":"invalid_request_error","param":null,"code":"subscription_sharing_usage_limit_exceeded"},"sequence_number":3}`
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, quotaBody)
+	}))
+	defer upstream.Close()
+
+	llm, err := newADKRouteModel(modelclient.New(), nil, nil, uuid.New(), []store.ModelRoute{
+		{Enabled: true, ProviderType: "openai_compatible", ProviderBaseUrl: upstream.URL, Model: "primary"},
+		{Enabled: true, ProviderType: "openai_compatible", ProviderBaseUrl: upstream.URL, Model: "backup"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var runErr error
+	for _, err := range llm.GenerateContent(context.Background(), &model.LLMRequest{
+		Contents: []*genai.Content{genai.NewContentFromText("你好", genai.RoleUser)},
+	}, false) {
+		if err != nil {
+			runErr = err
+		}
+	}
+	if runErr == nil {
+		t.Fatal("全部路由返回额度 400 时必须报错，不能当成成功")
+	}
+	var multiErr *MultiRouteError
+	if !errors.As(runErr, &multiErr) {
+		t.Fatalf("error=%v, want *MultiRouteError", runErr)
+	}
+	if len(multiErr.Entries) != 2 || calls.Load() != 2 {
+		t.Fatalf("routes tried=%d calls=%d, want 2/2（每条路由各试一次）", len(multiErr.Entries), calls.Load())
+	}
+	for _, want := range []string{"HTTP 400", "subscription_sharing_usage_limit_exceeded", `"sequence_number":3`} {
+		if !strings.Contains(runErr.Error(), want) {
+			t.Fatalf("多路由错误丢了上游信息 %q: %v", want, runErr)
+		}
 	}
 }
 

@@ -47,6 +47,23 @@ func TestRetryableModelRouteErrorClassification(t *testing.T) {
 		{name: "provider payment or quota", err: &modelclient.APIError{StatusCode: 402}, want: true},
 		{name: "provider unavailable", err: &modelclient.APIError{StatusCode: 503}, want: true},
 		{name: "bad request", err: &modelclient.APIError{StatusCode: 400}, want: false},
+		// 生产 Trace a38e9edf：额度包在 400 里，属于当前路由自身不可用，必须继续切换备用路由。
+		{name: "400 subscription sharing usage limit", err: &modelclient.APIError{
+			StatusCode: 400,
+			Body:       `{"error":{"message":"The ChatGPT user has reached their Subscription Sharing usage limit. Ask the user to try again after their usage limit resets or use an API key instead.","type":"invalid_request_error","param":null,"code":"subscription_sharing_usage_limit_exceeded"},"sequence_number":3}`,
+		}, want: true},
+		{name: "400 insufficient quota", err: &modelclient.APIError{
+			StatusCode: 400,
+			Body:       `{"error":{"message":"You exceeded your current quota","type":"insufficient_quota","code":"insufficient_quota"}}`,
+		}, want: true},
+		{name: "400 context length exceeded", err: &modelclient.APIError{
+			StatusCode: 400,
+			Body:       `{"error":{"message":"This model's maximum context length is 128000 tokens","type":"invalid_request_error","code":"context_length_exceeded"}}`,
+		}, want: false},
+		{name: "400 invalid parameter", err: &modelclient.APIError{
+			StatusCode: 400,
+			Body:       `{"error":{"message":"Missing required parameter: 'messages'","type":"invalid_request_error","param":"messages","code":null}}`,
+		}, want: false},
 		{name: "task error", err: domain.ErrInvalidTransition, want: false},
 		{name: "model auth unavailable", err: modelauth.ErrUnavailable, want: true},
 		{name: "reauth", err: modelauth.ErrReauthRequired, want: true},
@@ -58,6 +75,27 @@ func TestRetryableModelRouteErrorClassification(t *testing.T) {
 				t.Fatalf("retryable=%v, want %v for %v", got, test.want, test.err)
 			}
 		})
+	}
+}
+
+// 额度类 400 只能换路由：在原路由重试既不会恢复额度，也会继续打同一个不可用账号。
+func TestRetryableModelRequestErrorKeepsQuota400OutOfSameRouteRetry(t *testing.T) {
+	ctx := context.Background()
+	quota := &modelclient.APIError{
+		StatusCode: 400,
+		Body:       `{"error":{"message":"The ChatGPT user has reached their Subscription Sharing usage limit.","type":"invalid_request_error","code":"subscription_sharing_usage_limit_exceeded"}}`,
+	}
+	if !isRetryableModelRouteError(ctx, quota) {
+		t.Fatal("quota 400 must be retryable on another route")
+	}
+	if isRetryableModelRequestError(ctx, quota) {
+		t.Fatal("quota 400 must not be retried on the same route")
+	}
+	// 真正的短暂故障仍然在原路由重试。
+	for _, status := range []int{408, 429, 503} {
+		if !isRetryableModelRequestError(ctx, &modelclient.APIError{StatusCode: status}) {
+			t.Fatalf("status %d should still retry on the same route", status)
+		}
 	}
 }
 
