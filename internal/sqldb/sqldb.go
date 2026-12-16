@@ -3,6 +3,7 @@ package sqldb
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -12,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -679,30 +681,132 @@ func (tx *Tx) Rollback(ctx context.Context) error {
 	return err
 }
 
+// sessionLockCleanupTimeout 限制会话锁清理的时长：解锁与销毁连接都必须在这个窗口内收尾，
+// 避免清理本身又把请求拖住。
+const sessionLockCleanupTimeout = 5 * time.Second
+
+// SessionLock 是 WithSessionLock 交给回调的持锁查询入口。
+//
+// PostgreSQL 的 pg_advisory_lock 是会话级锁：锁归属于持锁的那条物理连接，只能由它自己解开。
+// 所以锁内的读写必须复用这条连接（l.conn），不能再经连接池借连接——
+// 小池（pgxpool 默认 4 条）叠加并发刷新时，持锁者等连接、连接池等锁持有者会形成闭环死锁
+// （2026-12-16 生产事故）。
+type SessionLock struct {
+	db   *DB
+	conn *sql.Conn // PostgreSQL 持锁物理连接；SQLite 走进程内互斥，没有独占连接。
+}
+
+// Dialect 返回底层数据库方言，供 sqlc 生成的 Queries 选择占位符风格。
+func (l *SessionLock) Dialect() Dialect {
+	return l.db.dialect
+}
+
+func (l *SessionLock) Exec(ctx context.Context, query string, args ...any) (Result, error) {
+	if l.conn == nil {
+		return l.db.Exec(ctx, query, args...)
+	}
+	res, err := l.conn.ExecContext(ctx, Rebind(l.db.dialect, query), normalizeArgs(l.db.dialect, args)...)
+	if err != nil {
+		return Result{}, err
+	}
+	n, _ := res.RowsAffected()
+	return Result{rowsAffected: n}, nil
+}
+
+func (l *SessionLock) Query(ctx context.Context, query string, args ...any) (*Rows, error) {
+	if l.conn == nil {
+		return l.db.Query(ctx, query, args...)
+	}
+	rows, err := l.conn.QueryContext(ctx, Rebind(l.db.dialect, query), normalizeArgs(l.db.dialect, args)...)
+	if err != nil {
+		return nil, err
+	}
+	return &Rows{dialect: l.db.dialect, rows: rows}, nil
+}
+
+func (l *SessionLock) QueryRow(ctx context.Context, query string, args ...any) *Row {
+	if l.conn == nil {
+		return l.db.QueryRow(ctx, query, args...)
+	}
+	return &Row{
+		dialect: l.db.dialect,
+		row:     l.conn.QueryRowContext(ctx, Rebind(l.db.dialect, query), normalizeArgs(l.db.dialect, args)...),
+	}
+}
+
 // WithSessionLock 获取跨请求/跨实例的会话级互斥锁并执行 fn。
-// PostgreSQL 持有独立连接上的 pg_advisory_lock；SQLite 使用进程内 keyed mutex。
-func (db *DB) WithSessionLock(ctx context.Context, key string, fn func(context.Context) error) error {
+// PostgreSQL 用独立连接上的 pg_advisory_lock（跨实例互斥）；SQLite 用进程内 keyed mutex。
+// fn 中的全部数据库读写必须走传入的 *SessionLock，不要再次经由 *DB 借连接。
+func (db *DB) WithSessionLock(ctx context.Context, key string, fn func(context.Context, *SessionLock) error) error {
 	if db.dialect == DialectPostgres {
-		conn, err := db.pgDB.Conn(ctx)
-		if err != nil {
-			return err
-		}
-		defer conn.Close()
-		lockID := hashLockKey(key)
-		if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", lockID); err != nil {
-			return err
-		}
-		defer func() {
-			_, _ = conn.ExecContext(context.Background(), "SELECT pg_advisory_unlock($1)", lockID)
-		}()
-		return fn(ctx)
+		return db.withPostgresSessionLock(ctx, key, fn)
 	}
 	unlock, err := db.sessionLock.lock(ctx, key)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	return fn(ctx)
+	return fn(ctx, &SessionLock{db: db})
+}
+
+// withPostgresSessionLock 把 pg_advisory_lock 与它的物理连接一起交给回调，并在结束时确认解锁结果。
+func (db *DB) withPostgresSessionLock(ctx context.Context, key string, fn func(context.Context, *SessionLock) error) (err error) {
+	conn, err := db.pgDB.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire session lock connection: %w", err)
+	}
+	lockID := hashLockKey(key)
+
+	if _, lockErr := conn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", lockID); lockErr != nil {
+		// 等锁期间 ctx 取消时，锁可能已经授予，只是客户端先收到取消错误。
+		// 会话级锁只能由这条连接自己释放，所以这里必须做一次有限时的清理并核对结果，
+		// 绝不能把可能还带着锁的连接还给连接池（线上残留锁就发生在这一步）。
+		if cleanupErr := db.releasePostgresSessionLock(conn, lockID); cleanupErr != nil {
+			return fmt.Errorf("acquire session lock %q: %w", key, errors.Join(lockErr, cleanupErr))
+		}
+		return fmt.Errorf("acquire session lock %q: %w", key, lockErr)
+	}
+
+	// 持锁后回调出错或 panic 同样要释放锁；无法确认释放结果时销毁连接，而不是归还到池里。
+	defer func() {
+		if releaseErr := db.releasePostgresSessionLock(conn, lockID); releaseErr != nil && err == nil {
+			err = releaseErr
+		}
+	}()
+	return fn(ctx, &SessionLock{db: db, conn: conn})
+}
+
+// releasePostgresSessionLock 在有限时间内释放会话锁，并且只把确认干净的连接还给 pgxpool。
+// 解锁报错、清理超时等无法确认锁归属的情况一律销毁底层物理连接：
+// 带着 pg_advisory_lock 的脏连接留在池里，下一位借到它的请求会直接撞上跨实例死锁。
+func (db *DB) releasePostgresSessionLock(conn *sql.Conn, lockID int64) error {
+	// 解锁必须使用未被取消的后台上下文：调用方 ctx 已取消时仍然要能把这条语句发出去。
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), sessionLockCleanupTimeout)
+	defer cancel()
+
+	var released bool
+	if err := conn.QueryRowContext(cleanupCtx, "SELECT pg_advisory_unlock($1)", lockID).Scan(&released); err != nil {
+		destroyPostgresSessionConn(conn)
+		return fmt.Errorf("release session lock %d: %w", lockID, err)
+	}
+	// released=false 表示这条会话本来就没持有该锁（例如等锁阶段就被取消），连接状态干净，可以还池。
+	if err := conn.Close(); err != nil {
+		return fmt.Errorf("close session lock connection: %w", err)
+	}
+	return nil
+}
+
+// destroyPostgresSessionConn 让 pgxpool 物理销毁这条连接。
+// pgxpool 只在底层 pgx 连接已关闭时才销毁它，单靠 *sql.Conn.Close() 只是把连接 Release 回池，
+// 会话级 advisory lock 会跟着回到池里。返回 driver.ErrBadConn 让 database/sql 也丢弃这条连接。
+func destroyPostgresSessionConn(conn *sql.Conn) {
+	_ = conn.Raw(func(driverConn any) error {
+		if stdConn, ok := driverConn.(*stdlib.Conn); ok {
+			_ = stdConn.Conn().Close(context.Background())
+		}
+		return driver.ErrBadConn
+	})
+	_ = conn.Close()
 }
 
 // TrySessionLock 尝试非阻塞获取会话级互斥锁（用于后台清理等单实例任务）。
@@ -715,7 +819,8 @@ func (db *DB) TrySessionLock(ctx context.Context, key string) (func(), bool, err
 		lockID := hashLockKey(key)
 		var locked bool
 		if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", lockID).Scan(&locked); err != nil {
-			_ = conn.Close()
+			// 取锁结果未知：销毁连接，不把可能已持有锁的连接放回池里。
+			destroyPostgresSessionConn(conn)
 			return nil, false, err
 		}
 		if !locked {
@@ -725,8 +830,8 @@ func (db *DB) TrySessionLock(ctx context.Context, key string) (func(), bool, err
 		var once sync.Once
 		unlock := func() {
 			once.Do(func() {
-				_, _ = conn.ExecContext(context.Background(), "SELECT pg_advisory_unlock($1)", lockID)
-				_ = conn.Close()
+				// 后台任务拿不到返回值：清理失败时 releasePostgresSessionLock 已销毁连接，不会留下残留锁。
+				_ = db.releasePostgresSessionLock(conn, lockID)
 			})
 		}
 		return unlock, true, nil

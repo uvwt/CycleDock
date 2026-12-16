@@ -3,16 +3,58 @@ package testdb
 import (
 	"context"
 	"fmt"
+	"hash/fnv"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/uvwt/CycleDock/internal/sqldb"
 )
+
+// AdvisoryLockCount 统计某个会话锁 key 对应的 pg_advisory_lock 当前是否还挂在任何连接上。
+// 它复用 sqldb 的键哈希（fnv64a），因此断言只看测试自己创建的锁，
+// 不会被同一个数据库里其他 package 同时在用的 advisory lock 干扰。
+// 遗留锁正是 2026-12-16 事故的次生症状，所以这类回归需要直接观察数据库侧状态。
+func AdvisoryLockCount(t *testing.T, db *sqldb.DB, key string) int {
+	t.Helper()
+	if !db.IsPostgres() {
+		t.Fatalf("AdvisoryLockCount only supports PostgreSQL")
+	}
+	hashed := fnv.New64a()
+	_, _ = hashed.Write([]byte(key))
+	lockID := int64(hashed.Sum64())
+	var count int
+	err := db.QueryRow(context.Background(), `
+		SELECT count(*)
+		FROM pg_locks
+		WHERE locktype = 'advisory' AND objsubid = 1
+		  AND classid = $1::oid AND objid = $2::oid
+	`, int64(uint32(lockID>>32)), int64(uint32(lockID))).Scan(&count)
+	if err != nil {
+		t.Fatalf("count advisory locks for %q: %v", key, err)
+	}
+	return count
+}
+
+// WaitNoAdvisoryLock 等待某个会话锁 key 的遗留锁彻底消失（最多 3 秒）。
+// 连接被销毁后 PostgreSQL 回收 backend 需要一点时间，所以这里给一个有限等待窗口；
+// 如果锁真的还挂在仍在使用的池连接上，就会等到超时并失败。
+func WaitNoAdvisoryLock(t *testing.T, db *sqldb.DB, key string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if AdvisoryLockCount(t, db, key) == 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("advisory lock for %q is still held (count=%d)", key, AdvisoryLockCount(t, db, key))
+}
 
 // ForEach 在 SQLite（始终运行）与 PostgreSQL（当设置 TEST_DATABASE_URL 时）上分别运行同一份集成测试。
 // 可通过 TEST_DB_DIALECT=sqlite 或 TEST_DB_DIALECT=postgres 在 CI 或本地定向只跑其中一种后端。
