@@ -593,7 +593,7 @@ func TestMainDiscussionProtectedAndAdvisoryLockSkipsOverlap(t *testing.T) {
 	releaseLock := make(chan struct{})
 	holderDone := make(chan error, 1)
 	go func() {
-		err := f.pool.WithSessionLock(ctx, advisoryLockKey, func(context.Context) error {
+		err := f.pool.WithSessionLock(ctx, advisoryLockKey, func(context.Context, *sqldb.SessionLock) error {
 			close(lockHeld)
 			<-releaseLock
 			return nil

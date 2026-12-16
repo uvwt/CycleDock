@@ -31,6 +31,9 @@ const (
 	authFlowTTL       = 10 * time.Minute
 	accessRefreshSkew = 2 * time.Minute
 	maxResponseBytes  = 256 << 10
+	// refreshCoalesceTimeout 限制单次共享刷新的总时长：一次刷新可能连续发起发现元数据与
+	// 令牌交换等多个 20 秒上游请求，所以要比单次 HTTP 超时留出余量。
+	refreshCoalesceTimeout = 60 * time.Second
 )
 
 var (
@@ -51,17 +54,18 @@ type Config struct {
 }
 
 type Service struct {
-	pool        *sqldb.DB
-	queries     *db.Queries
-	mcpURL      string
-	webURL      string
-	callbackURL string
-	aead        cipher.AEAD
-	client      *http.Client
-	fleetMu     sync.RWMutex
-	fleetCache  map[uuid.UUID]fleetCacheEntry
-	fleetEpoch  map[uuid.UUID]uint64
-	fleetGroup  singleflight.Group
+	pool         *sqldb.DB
+	queries      *db.Queries
+	mcpURL       string
+	webURL       string
+	callbackURL  string
+	aead         cipher.AEAD
+	client       *http.Client
+	fleetMu      sync.RWMutex
+	fleetCache   map[uuid.UUID]fleetCacheEntry
+	fleetEpoch   map[uuid.UUID]uint64
+	fleetGroup   singleflight.Group
+	refreshGroup singleflight.Group
 }
 
 type Status struct {
@@ -379,11 +383,41 @@ func (s *Service) Disconnect(ctx context.Context, workspaceID uuid.UUID) error {
 	return nil
 }
 
+// refresh 刷新连接令牌：普通刷新在同进程内按 workspace 合并，401 强制刷新不参与合并。
 func (s *Service) refresh(ctx context.Context, workspaceID uuid.UUID, force bool) (RuntimeConnection, error) {
+	// 401 强制刷新必须真的换一次令牌，不能复用任何在途的普通刷新结果（那可能正是上游拒绝的旧令牌）。
+	if force {
+		return s.refreshLocked(ctx, workspaceID, true)
+	}
+
+	ch := s.refreshGroup.DoChan(workspaceID.String(), func() (any, error) {
+		// 同一进程内并发普通刷新合并成一次：只让领跑者去拿会话锁和做 OAuth 交换，
+		// 其余等待者只等结果，省掉它们各自排队抢锁、占住连接池的代价（小池下就是死锁）。
+		// 共享执行使用与领跑者调用解耦的上下文，避免它被取消时把其他等待者一起拖垮。
+		sharedCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshCoalesceTimeout)
+		defer cancel()
+		return s.refreshLocked(sharedCtx, workspaceID, false)
+	})
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return RuntimeConnection{}, res.Err
+		}
+		return res.Val.(RuntimeConnection), nil
+	case <-ctx.Done():
+		// 等待者可以随时退出，不阻塞调用方；领跑者照常完成，给其他等待者留下结果。
+		return RuntimeConnection{}, ctx.Err()
+	}
+}
+
+// refreshLocked 在数据库会话锁内刷新令牌。
+func (s *Service) refreshLocked(ctx context.Context, workspaceID uuid.UUID, force bool) (RuntimeConnection, error) {
 	lockKey := "cycledock/nexusdock/refresh/" + workspaceID.String()
 	var result RuntimeConnection
-	err := s.pool.WithSessionLock(ctx, lockKey, func(ctx context.Context) error {
-		q := s.queries
+	err := s.pool.WithSessionLock(ctx, lockKey, func(ctx context.Context, lock *sqldb.SessionLock) error {
+		// 锁内所有读写都必须走 lock 绑定的持锁连接：持锁期间再回连接池借连接，
+		// 小池高并发时会形成“持锁者等连接、连接池等锁持有者”的闭环死锁。
+		q := db.New(lock)
 		row, err := q.GetWorkspaceNexusDockConnection(ctx, workspaceID)
 		if errors.Is(err, sqldb.ErrNoRows) {
 			return ErrNotConnected
@@ -488,8 +522,9 @@ func (s *Service) ensureOAuthClient(ctx context.Context, metadata oauthMetadata)
 
 	lockKey := "cycledock/nexusdock/oauth-client/" + metadata.Resource
 	var clientID string
-	err = s.pool.WithSessionLock(ctx, lockKey, func(ctx context.Context) error {
-		q := s.queries
+	err = s.pool.WithSessionLock(ctx, lockKey, func(ctx context.Context, lock *sqldb.SessionLock) error {
+		// 与刷新一致：注册锁内的查询全部走持锁连接，避免重复向池申请连接。
+		q := db.New(lock)
 		row, err := q.GetNexusDockOAuthClient(ctx, metadata.Resource)
 		if err == nil {
 			clientID = row.ClientID
