@@ -114,6 +114,7 @@ SELECT
     r.reasoning_effort,
     r.reasoning_levels,
     r.reasoning_levels_source,
+    r.reasoning_levels_manual,
     r.reasoning_delivery,
     r.created_at,
     r.updated_at
@@ -140,7 +141,7 @@ INSERT INTO workspace_model_routes (
     model, base_model,
     context_window_tokens, max_input_tokens, max_output_tokens,
     limits_source, limits_verified_at, reasoning_effort,
-    reasoning_levels, reasoning_levels_source, reasoning_delivery
+    reasoning_levels, reasoning_levels_source, reasoning_levels_manual, reasoning_delivery
 )
 VALUES (
     sqlc.arg(id), sqlc.arg(workspace_id), sqlc.arg(position), sqlc.arg(enabled),
@@ -151,6 +152,7 @@ VALUES (
     COALESCE(sqlc.arg(reasoning_effort)::text, ''),
     COALESCE(sqlc.arg(reasoning_levels)::text, ''),
     COALESCE(sqlc.arg(reasoning_levels_source)::text, ''),
+    COALESCE(sqlc.arg(reasoning_levels_manual)::text, ''),
     COALESCE(sqlc.arg(reasoning_delivery)::text, '')
 )
 ON CONFLICT (id) DO UPDATE
@@ -169,6 +171,7 @@ SET position = EXCLUDED.position,
     reasoning_effort = EXCLUDED.reasoning_effort,
     reasoning_levels = EXCLUDED.reasoning_levels,
     reasoning_levels_source = EXCLUDED.reasoning_levels_source,
+    reasoning_levels_manual = EXCLUDED.reasoning_levels_manual,
     reasoning_delivery = EXCLUDED.reasoning_delivery,
     updated_at = now()
 WHERE workspace_model_routes.workspace_id = EXCLUDED.workspace_id

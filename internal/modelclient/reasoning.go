@@ -1,16 +1,23 @@
 package modelclient
 
 import (
+	"fmt"
 	"strings"
 )
 
 // 思考强度（reasoning effort）的跨协议适配。
 //
 // 背景：不同上游暴露档位的协议不同。
-// - OpenAI 兼容的 Chat Completions（例如 CPA /v1/chat/completions）用模型名后缀表达档位，
-//   用户实测 gpt-6.3-astra(high) 生效；请求体里没有 reasoning_effort 这类扩展字段的位置。
+// - OpenAI 兼容的 Chat Completions 用标准 reasoning_effort 字段；部分 CPA 中转站只接受模型名后缀，
+//   例如把 deepseek-v4.1-flash 写成 deepseek-v4.1-flash(high)。
 // - Responses 协议有正式的 reasoning.effort 字段。
 // 所以档位只在请求构造处按传输协议生成一次，配置侧统一保存“基础模型 + 档位”，不保存拼接后的名字。
+//
+// 能力来源只有三种，且都不依赖按模型名硬编码的内置表：
+//   - provider：上游 /models 明确声明的档位；
+//   - probe：路由已确认兼容 CPA 括号后缀时，用非法后缀做一次最小探测，从上游错误体里明确列出的合法档位；
+//   - manual：用户在路由配置里手动指定的档位，优先于以上两种自动结果。
+// 自动证据拿不到时档位为空，界面显示“未知”并保留手动填写入口，不猜档位。
 
 // canonicalReasoningLevels 是用户可见的标准档位顺序；
 // 上游目录里的 ultra / persistent 属于模式而不是档位，不在其中。
@@ -19,14 +26,19 @@ var canonicalReasoningLevels = []string{"low", "medium", "high", "xhigh", "max"}
 const (
 	// ReasoningSourceProvider 表示档位来自上游 /models 声明的能力元数据。
 	ReasoningSourceProvider = "provider"
-	// ReasoningSourceBuiltin 表示档位来自 CycleDock 内置的受控兼容表。
-	ReasoningSourceBuiltin = "builtin"
+	// ReasoningSourceProbe 表示档位来自后缀校验探测：上游错误体明确列出了合法档位。
+	ReasoningSourceProbe = "probe"
+	// ReasoningSourceManual 表示档位由用户在路由配置里手动指定。
+	ReasoningSourceManual = "manual"
+	// legacyReasoningSourceBuiltin 是已退休的内置模型档位表的来源标记。
+	// 它只用于识别并丢弃存量快照：旧表不再构成任何能力证据。
+	legacyReasoningSourceBuiltin = "builtin"
 )
 
 // 档位的下发方式与「模型支持哪些档位」是两件事，必须分开判断：
 // 一个服务声明了档位，并不代表它接受 CPA 那种括号后缀写法。
 const (
-	// ReasoningDeliveryModelSuffix 用模型名后缀下发，仅用于用户实测过的 CPA 模型。
+	// ReasoningDeliveryModelSuffix 用模型名后缀下发，仅用于路由已确认接受 CPA 括号后缀时。
 	ReasoningDeliveryModelSuffix = "model_suffix"
 	// ReasoningDeliveryChatField 用 Chat Completions 的标准 reasoning_effort 字段下发。
 	ReasoningDeliveryChatField = "chat_field"
@@ -34,16 +46,8 @@ const (
 	ReasoningDeliveryResponsesField = "responses_field"
 )
 
-// cpaSuffixReasoningLevels 记录「路由已确认接受 CPA 括号后缀」后可用的档位。
-// 它存在的唯一理由是一些 CPA 部署的 /models 只返回模型 ID、不返回档位声明。
-// 键为不含后缀的模型 ID；同名的其它 OpenAI 兼容服务不会命中这里的数据，
-// 因为只有路由被确认为 CPA 兼容后才会查这张表。新增条目必须来自实测或明确目录证据。
-var cpaSuffixReasoningLevels = map[string][]string{
-	"gpt-6.3-astra": {"low", "medium", "high", "xhigh", "max"},
-}
-
 // CanonicalReasoningLevel 归一化单个档位字符串；无法识别时返回空字符串。
-// 上游目录可能用大写或带空白的写法，这里统一成小写标准档位。
+// 上游目录和用户手填都可能用大写或带空白的写法，这里统一成小写标准档位。
 func CanonicalReasoningLevel(raw string) string {
 	level := strings.ToLower(strings.TrimSpace(raw))
 	for _, candidate := range canonicalReasoningLevels {
@@ -54,7 +58,7 @@ func CanonicalReasoningLevel(raw string) string {
 	return ""
 }
 
-// NormalizeReasoningLevels 把上游声明的档位列表整理成标准顺序，未知项直接丢弃。
+// NormalizeReasoningLevels 把档位列表整理成标准顺序，未知项直接丢弃。
 func NormalizeReasoningLevels(raw []string) []string {
 	if len(raw) == 0 {
 		return nil
@@ -77,22 +81,31 @@ func NormalizeReasoningLevels(raw []string) []string {
 	return levels
 }
 
-// ReasoningLevels 解析某个模型可选的思考档位。
-// 上游声明的能力元数据是唯一通用证据；受控表只在路由确认为 CPA 兼容时补位，
-// 否则同名的普通 OpenAI 兼容服务会被误判成支持档位。两者都没有时返回 nil，
-// 调用方应保持原有手填能力并隐藏档位控件。
-func ReasoningLevels(providerDeclared []string, modelID string, cpaSuffixCompatible bool) ([]string, string) {
-	if levels := NormalizeReasoningLevels(providerDeclared); len(levels) > 0 {
-		return levels, ReasoningSourceProvider
+// ParseManualReasoningLevels 校验并归一用户手填的档位列表。
+// 允许一次输入多个档位（逗号、顿号或空白分隔）；未知取值直接报错，重复项去重后按标准顺序输出。
+// 返回空列表表示用户清空了手填，交回自动识别。
+func ParseManualReasoningLevels(raw []string) ([]string, error) {
+	var tokens []string
+	for _, item := range raw {
+		parts := strings.FieldsFunc(item, func(r rune) bool {
+			switch r {
+			case ',', '，', '、', ';', '；', ' ', '\t', '\n', '\r':
+				return true
+			}
+			return false
+		})
+		for _, part := range parts {
+			trimmed := strings.TrimSpace(part)
+			if trimmed == "" {
+				continue
+			}
+			if CanonicalReasoningLevel(trimmed) == "" {
+				return nil, fmt.Errorf("unknown reasoning level %q", trimmed)
+			}
+			tokens = append(tokens, trimmed)
+		}
 	}
-	if !cpaSuffixCompatible {
-		return nil, ""
-	}
-	base := BaseModelID(modelID)
-	if levels, ok := cpaSuffixReasoningLevels[strings.ToLower(base)]; ok {
-		return levels, ReasoningSourceBuiltin
-	}
-	return nil, ""
+	return NormalizeReasoningLevels(tokens), nil
 }
 
 // SupportsReasoningLevel 判断某个档位是否在可用档位里，用于保存前的校验，
@@ -112,8 +125,8 @@ func SupportsReasoningLevel(levels []string, level string) bool {
 
 // SplitLegacyReasoningSuffix 识别历史配置里手写的档位后缀，例如 gpt-6.3-astra(high)。
 //
-// 只在括号内容本身是标准档位、且去掉后缀的模型命中 CPA 受控表时才拆分，
-// 避免把 gpt-5(2024-06) 这类正常含括号的自定义模型名误判成档位。
+// 只有结尾括号里是标准档位时才拆分，内容不是档位的一律按普通模型名保留（例如 gpt-5(2024-06)）。
+// 这里只做格式识别、不判断模型能力：内置档位表已退休，手写后缀只用于兼容旧配置和避免重复拼接后缀。
 func SplitLegacyReasoningSuffix(modelID string) (string, string, bool) {
 	trimmed := strings.TrimSpace(modelID)
 	closing := strings.LastIndex(trimmed, ")")
@@ -128,9 +141,6 @@ func SplitLegacyReasoningSuffix(modelID string) (string, string, bool) {
 	base := strings.TrimSpace(trimmed[:opening])
 	level := CanonicalReasoningLevel(trimmed[opening+1 : closing])
 	if base == "" || level == "" {
-		return trimmed, "", false
-	}
-	if _, ok := cpaSuffixReasoningLevels[strings.ToLower(base)]; !ok {
 		return trimmed, "", false
 	}
 	return base, level, true
@@ -181,7 +191,7 @@ func RouteReasoningSuffixCompatible(modelID, delivery string) bool {
 	return legacy
 }
 
-// RouteReasoningPrior 是上一次保存时落库的档位结论，用来判断这次保存能不能沿用。
+// RouteReasoningPrior 是上一次保存时落库的自动档位结论，用来判断这次保存能不能沿用。
 type RouteReasoningPrior struct {
 	// Model 是已保存的模型名，历史配置可能还带手写后缀。
 	Model string
@@ -191,9 +201,11 @@ type RouteReasoningPrior struct {
 	Transport Transport
 	// Delivery 是已保存的下发方式，model_suffix 表示这条路由确认过 CPA 括号后缀。
 	Delivery string
-	// Levels 与 Source 是上一版落库的能力快照，只在没拿到新证据时成对沿用。
+	// Levels 与 Source 是上一版落库的自动档位快照（provider / probe），只在没拿到新证据时成对沿用。
 	Levels []string
 	Source string
+	// Manual 是上一版用户手填的档位：请求没带这个字段时沿用，避免老客户端把已填的档位清掉。
+	Manual []string
 }
 
 // SameUpstream 表示这次保存仍指向同一个服务商的同一个模型、同一种协议。
@@ -209,7 +221,7 @@ func (p RouteReasoningPrior) SameUpstream(modelID, baseURL string, transport Tra
 // ResolveReasoningSuffixCompatible 判断本次保存的路由是否接受 CPA 括号后缀。
 //
 // 同名模型、或“看起来像 OpenAI 兼容服务”都不构成证据，只有下面三种情况算：
-//  1. 模型名里还留着用户手写的后缀 —— 这是实测过的写法；
+//  1. 模型名里还留着用户手写的后缀 —— 这是历史配置里的实测写法；
 //  2. 用户在设置里显式勾选或取消（explicit 非空时直接采用）；
 //  3. 上一版已落库 model_suffix，且服务地址与模型都没变 —— 重新保存（含冷启动）不会丢掉已确认能力。
 //
@@ -244,13 +256,13 @@ func normalizeBaseURL(raw string) string {
 //   - Responses 协议有正式的 reasoning.effort 字段，按字段下发。
 //   - Chat Completions 只有确认过 CPA 括号后缀的路由才用模型名后缀；
 //     同名模型本身不构成证据，避免把普通服务拼成 gpt-6.3-astra(high)。
-//   - 其余声明了档位的服务走标准 reasoning_effort 字段，不猜后缀。
+//   - 其余有可用档位的服务走标准 reasoning_effort 字段，不猜后缀。
 //
 // 返回空字符串表示没有可用且可信的下发方式，调用方应保持原请求不变。
 func ResolveReasoningDelivery(
 	transport Transport,
 	cpaSuffixCompatible bool,
-	providerLevels []string,
+	levels []string,
 ) string {
 	if transport == TransportResponses {
 		return ReasoningDeliveryResponsesField
@@ -258,7 +270,7 @@ func ResolveReasoningDelivery(
 	if cpaSuffixCompatible {
 		return ReasoningDeliveryModelSuffix
 	}
-	if len(NormalizeReasoningLevels(providerLevels)) > 0 {
+	if len(NormalizeReasoningLevels(levels)) > 0 {
 		return ReasoningDeliveryChatField
 	}
 	return ""
@@ -275,9 +287,9 @@ func chatRequestModel(delivery, baseModel, level string) string {
 	return ComposeModelWithReasoning(baseModel, level)
 }
 
-// ReasoningProfileInput 汇总一次路由保存能拿到的档位证据。
+// ReasoningProfileInput 汇总一次路由保存或重探能拿到的档位证据。
 //
-// 三种情况必须分开，混在一起就会把已确认的能力误判成不支持，或把已关闭的授权留下去：
+// 三种上游声明状态必须分开，混在一起就会把已确认的能力误判成不支持，或把已关闭的授权留下去：
 //   - ProviderLevels 非空：上游这次明确声明了档位；
 //   - ProviderKnown 且 ProviderLevels 为空：目录读到了，但上游确实没有声明；
 //   - ProviderKnown=false：这次没拿到目录证据（探测失败、目录不可用），能力未知。
@@ -287,68 +299,103 @@ type ReasoningProfileInput struct {
 	SuffixCompatible bool
 	ProviderLevels   []string
 	ProviderKnown    bool
-	// Prior 是上一版落库结论，只有 PriorApplicable 时才可作为证据。
+	// ProbeLevels 是后缀校验探测明确列出的合法档位；为空表示这次没有识别成功
+	// （没探测、上游返回成功响应、未知错误或超时），一律不算能力证据。
+	ProbeLevels []string
+	// ManualLevels 是用户在路由配置里手填的档位；非空时优先于自动识别结果。
+	ManualLevels []string
+	// Prior 是上一版落库的自动档位快照，只有 PriorApplicable 时才可作为证据。
 	Prior           RouteReasoningPrior
 	PriorApplicable bool
 }
 
-// ReasoningProfile 把「模型支持哪些档位」和「档位怎么下发」成对给出。
+// ReasoningProfile 把「自动识别出的档位」「用户手填档位」和「档位怎么下发」分开给出。
 //
-// 两者必须一起落库：只留能力不留下发方式，发请求时就会把用户已选的档位悄悄丢掉。
+// 自动快照与手填分开落库：手填清空后还能回到自动结果，自动失败时也不会把手填配置盖掉。
 type ReasoningProfile struct {
-	Levels   []string
-	Source   string
+	// Levels/Source 是自动识别出的档位快照（provider / probe / 空）。
+	Levels []string
+	Source string
+	// Manual 是用户手填的档位；为空表示跟随自动。
+	Manual []string
+	// Delivery 是实际生效档位的下发方式。
 	Delivery string
 }
 
-// ResolveReasoningProfile 按证据解析一次保存的档位能力与下发方式。
+// EffectiveLevels 返回实际生效的档位：手填优先，其次自动；两者都没有时为空（界面显示未知）。
+func (p ReasoningProfile) EffectiveLevels() []string {
+	if len(p.Manual) > 0 {
+		return p.Manual
+	}
+	return p.Levels
+}
+
+// EffectiveSource 返回实际生效档位的来源；没有档位时为空字符串。
+func (p ReasoningProfile) EffectiveSource() string {
+	if len(p.Manual) > 0 {
+		return ReasoningSourceManual
+	}
+	return p.Source
+}
+
+// ResolveReasoningProfile 按证据解析一次保存或重探的档位能力与下发方式。
 //
-// 证据优先级：
-//  1. 本次上游声明 —— 最可信，直接采用；
-//  2. 目录读到了但没有声明 —— 只剩路由级后缀兼容这条证据，既不能凭空补档位，
-//     也不能沿用上一版结论，这是“确认不支持”，旧的授权到此作废；
-//  3. 目录探测失败 —— 同服务、同模型、同协议时成对沿用上一版能力快照与下发方式，
-//     换服务商或换模型则一律作废，避免把旧服务商的授权带到同名模型上。
+// 自动证据优先级：
+//  1. 本次上游 /models 声明 —— 最可信，直接采用；
+//  2. 路由已确认兼容 CPA 后缀、且目录没有声明时，后缀校验探测明确列出的合法档位；
+//  3. 都没拿到新证据时，只沿用同一服务、同一模型、同一协议的上一版自动快照；
+//     旧内置表的 builtin 快照不再作为证据；目录明确不再声明时，旧的 provider 快照作废。
 //
-// 内置 CPA 受控档位只在当前路由仍确认后缀兼容时才成立：用户取消勾选后，
-// 上一版按受控表落库的档位也不能继续沿用。
+// 手填档位不影响自动快照的解析，但会优先决定实际生效档位与下发方式。
 func ResolveReasoningProfile(in ReasoningProfileInput) ReasoningProfile {
-	if levels := NormalizeReasoningLevels(in.ProviderLevels); len(levels) > 0 {
-		return ReasoningProfile{
-			Levels:   levels,
-			Source:   ReasoningSourceProvider,
-			Delivery: ResolveReasoningDelivery(in.Transport, in.SuffixCompatible, levels),
-		}
+	detectedLevels, detectedSource := resolveDetectedReasoningLevels(in)
+	manual := NormalizeReasoningLevels(in.ManualLevels)
+	effective := detectedLevels
+	if len(manual) > 0 {
+		effective = manual
 	}
-	if in.ProviderKnown {
-		levels, source := ReasoningLevels(nil, in.ModelID, in.SuffixCompatible)
-		return ReasoningProfile{
-			Levels:   levels,
-			Source:   source,
-			Delivery: ResolveReasoningDelivery(in.Transport, in.SuffixCompatible, levels),
-		}
-	}
-	// 探测失败时才谈“沿用”：受控表来源的档位依赖后缀授权，授权没了就不再可信。
-	priorUsable := in.PriorApplicable &&
-		!(in.Prior.Source == ReasoningSourceBuiltin && !in.SuffixCompatible)
-	if priorUsable {
-		if levels := NormalizeReasoningLevels(in.Prior.Levels); len(levels) > 0 {
-			delivery := in.Prior.Delivery
-			// 后缀授权被收回后，旧的 model_suffix 结论作废，按当前证据重算。
-			if delivery == "" ||
-				(delivery == ReasoningDeliveryModelSuffix && !in.SuffixCompatible) {
-				delivery = ResolveReasoningDelivery(in.Transport, in.SuffixCompatible, levels)
-			}
-			return ReasoningProfile{Levels: levels, Source: in.Prior.Source, Delivery: delivery}
-		}
-	}
-	// 没有新证据也没有可沿用的旧结论：能力仍按受控表兜底（仅在后缀授权确认时生效），
-	// 否则返回空档位，让调用方隐藏档位控件。
-	levels, source := ReasoningLevels(nil, in.ModelID, in.SuffixCompatible)
 	return ReasoningProfile{
-		Levels:   levels,
-		Source:   source,
-		Delivery: ResolveReasoningDelivery(in.Transport, in.SuffixCompatible, levels),
+		Levels:   detectedLevels,
+		Source:   detectedSource,
+		Manual:   manual,
+		Delivery: ResolveReasoningDelivery(in.Transport, in.SuffixCompatible, effective),
+	}
+}
+
+// resolveDetectedReasoningLevels 只解析自动来源（上游声明 / 后缀探测 / 可沿用的旧快照）。
+func resolveDetectedReasoningLevels(in ReasoningProfileInput) ([]string, string) {
+	if levels := NormalizeReasoningLevels(in.ProviderLevels); len(levels) > 0 {
+		return levels, ReasoningSourceProvider
+	}
+	// 后缀探测只在已确认兼容 CPA 后缀的 Chat Completions 路由上成立。
+	if in.SuffixCompatible && in.Transport == TransportChatCompletions {
+		if levels := NormalizeReasoningLevels(in.ProbeLevels); len(levels) > 0 {
+			return levels, ReasoningSourceProbe
+		}
+	}
+	if !in.PriorApplicable {
+		return nil, ""
+	}
+	priorLevels := NormalizeReasoningLevels(in.Prior.Levels)
+	if len(priorLevels) == 0 {
+		return nil, ""
+	}
+	switch in.Prior.Source {
+	case ReasoningSourceProvider:
+		// 这次目录读到了却不再声明档位：旧的声明快照已经过时，不能继续沿用。
+		if in.ProviderKnown {
+			return nil, ""
+		}
+		return priorLevels, ReasoningSourceProvider
+	case ReasoningSourceProbe:
+		// 后缀授权被收回后，探测结果不再适用。
+		if !in.SuffixCompatible || in.Transport != TransportChatCompletions {
+			return nil, ""
+		}
+		return priorLevels, ReasoningSourceProbe
+	default:
+		// 包括已退休的 builtin 快照：一律不再作为能力证据。
+		return nil, ""
 	}
 }
 

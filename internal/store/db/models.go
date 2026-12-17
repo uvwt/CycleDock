@@ -638,6 +638,7 @@ type WorkspaceModelRoute struct {
 	ReasoningLevels       string            `json:"reasoning_levels"`
 	ReasoningLevelsSource string            `json:"reasoning_levels_source"`
 	ReasoningDelivery     string            `json:"reasoning_delivery"`
+	ReasoningLevelsManual string            `json:"reasoning_levels_manual"`
 }
 
 type WorkspaceNexusdockConnection struct {

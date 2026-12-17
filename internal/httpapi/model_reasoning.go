@@ -57,8 +57,8 @@ func (api *API) effectiveCardRoute(
 }
 
 // cardReasoningState 返回该卡当前生效模型路由支持的档位与路由默认强度。
-// 档位优先读保存时落库的快照，缓存为空时才回查目录，避免冷启动把下拉清空。
-// 内置 CPA 受控表只在路由已确认接受括号后缀时才补位，普通的同名服务不会因此多出档位。
+// 档位顺序：路由上手填的档位优先，其次保存时落库的自动快照，最后才回查目录缓存；
+// 三者都没有时返回空，调用方按“未知”处理，不猜也不套任何模型名白名单。
 func (api *API) cardReasoningState(
 	ctx context.Context,
 	workspaceID uuid.UUID,
@@ -68,14 +68,12 @@ func (api *API) cardReasoningState(
 	if !ok {
 		return nil, ""
 	}
-	cpaSuffixCompatible := modelclient.RouteReasoningSuffixCompatible(route.Model, route.ReasoningDelivery)
-	levels := modelclient.SplitReasoningLevels(route.ReasoningLevels)
+	levels := modelclient.SplitReasoningLevels(route.ReasoningLevelsManual)
 	if len(levels) == 0 {
-		levels, _ = modelclient.ReasoningLevels(
-			api.routeDeclaredReasoningLevels(route.ProviderBaseUrl, "", route.Model),
-			route.Model,
-			cpaSuffixCompatible,
-		)
+		levels = modelclient.SplitReasoningLevels(route.ReasoningLevels)
+	}
+	if len(levels) == 0 {
+		levels = api.routeDeclaredReasoningLevels(route.ProviderBaseUrl, "", route.Model)
 	}
 	return levels, modelclient.CanonicalReasoningLevel(route.ReasoningEffort)
 }
@@ -154,8 +152,8 @@ func (api *API) setCardReasoningEffort(w http.ResponseWriter, r *http.Request) {
 
 // routeDeclaredReasoningLevels 读取上游在 /models 里声明的思考档位。
 // baseURL 为空时退回到 API 凭据上的地址（OpenAI 兼容路由允许只配凭据）。
-// 缓存未命中返回 nil，调用方应退回 modelclient 的内置受控表；两者都没有时
-// 表示该模型没有可得证据，界面隐藏档位控件、保留手填模型名。
+// 缓存未命中返回 nil：没有声明就是没有证据，界面按“未知”显示并保留手填入口，
+// 不再按模型名回填任何内置表。
 func (api *API) routeDeclaredReasoningLevels(baseURL, credentialBaseURL, modelID string) []string {
 	if api == nil || api.model == nil || modelID == "" {
 		return nil
@@ -221,6 +219,40 @@ func reasoningTransportForProvider(providerType string) modelclient.Transport {
 // declaredLevelsProbeTimeout 限制保存配置时为探测档位声明额外付出的等待时间。
 const declaredLevelsProbeTimeout = 5 * time.Second
 
+// reasoningSuffixProbeTimeout 限制一次后缀校验探测的等待时间：探测失败只会让档位显示“未知”，
+// 不能拖住保存配置这条主流程。
+const reasoningSuffixProbeTimeout = 6 * time.Second
+
+// probeReasoningLevelsBySuffix 在路由已确认兼容 CPA 括号后缀、且上游目录没有声明档位时，
+// 用非法后缀发一次最小请求，只有上游 4xx 明确列出合法档位时才算识别成功。
+//
+// 边界：只发往该路由已配置的服务地址，用既有的安全目录客户端（禁重定向、不走代理），
+// 请求体固定、不含任何会话内容，也不写凭据日志；失败、超时、成功响应或未知错误都返回 nil，
+// 调用方按“能力未知”处理，绝不因此判定为不支持或阻断保存。
+func (api *API) probeReasoningLevelsBySuffix(
+	ctx context.Context,
+	baseURL, apiKey, modelID string,
+) []string {
+	if api == nil || api.model == nil || strings.TrimSpace(modelID) == "" {
+		return nil
+	}
+	normalized := store.NormalizeAPIBaseURL(baseURL)
+	if normalized == "" {
+		return nil
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, reasoningSuffixProbeTimeout)
+	defer cancel()
+	levels, err := api.model.ProbeReasoningLevelsBySuffix(probeCtx, modelclient.Config{
+		BaseURL: normalized,
+		APIKey:  apiKey,
+		Timeout: reasoningSuffixProbeTimeout,
+	}, modelID)
+	if err != nil {
+		return nil
+	}
+	return levels
+}
+
 // routeReasoningPrior 读取已保存路由的档位结论，供测试连接等“尚未保存”的路径判断能否沿用。
 // 能力快照与下发方式一起带出来，保证沿用时两者成对，不会只剩一半。
 // 读不到路由（新路由或已删除）时返回零值，调用方按“没有历史证据”处理。
@@ -246,6 +278,7 @@ func (api *API) routeReasoningPrior(
 				Delivery:  route.ReasoningDelivery,
 				Levels:    modelclient.SplitReasoningLevels(route.ReasoningLevels),
 				Source:    route.ReasoningLevelsSource,
+				Manual:    modelclient.SplitReasoningLevels(route.ReasoningLevelsManual),
 			}
 		}
 	}

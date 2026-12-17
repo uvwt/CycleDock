@@ -241,7 +241,9 @@ const (
 )
 
 var (
-	ErrNotFound             = errors.New("not found")
+	ErrNotFound = errors.New("not found")
+	// ErrValidation 表示请求内容本身不合法（例如非法的思考档位名），HTTP 层映射为 400。
+	ErrValidation           = errors.New("validation failed")
 	ErrConflict             = errors.New("conflict")
 	ErrIdempotencyMismatch  = errors.New("idempotency key reused with different request")
 	ErrRunNotCurrent        = errors.New("run is no longer current")

@@ -310,9 +310,10 @@ export type ModelCatalogItem = {
   id: string;
   name: string;
   limits?: ModelLimits;
-  /** 该模型可选思考档位；缺失表示不支持或能力未知，界面不显示档位控件。 */
+  /** 该模型可选思考档位；缺失表示没有档位证据（未知），界面按未知处理。 */
   reasoning_levels?: string[];
-  reasoning_levels_source?: "provider" | "builtin";
+  /** 档位证据来源：上游 /models 声明、后缀校验探测或用户手填。 */
+  reasoning_levels_source?: "provider" | "probe" | "manual";
 };
 export type APICredential = {
   id: string;
@@ -349,14 +350,36 @@ export type ModelRoute = {
   limits_verified_at?: string;
   /** 思考强度档位；空字符串表示跟随模型默认，不下发任何档位。 */
   reasoning_effort?: string;
-  /** 该模型支持的档位；缺失表示不支持或能力未知，界面隐藏档位下拉。 */
+  /** 实际生效的档位（手填优先，其次自动识别）；缺失表示未知。 */
   reasoning_levels?: string[];
-  reasoning_levels_source?: "provider" | "builtin";
+  reasoning_levels_source?: "provider" | "probe" | "manual";
+  /**
+   * 用户手填的支持档位；为空表示跟随自动识别（上游声明 → 后缀探测）。
+   * 手填优先于自动结果，清空后回到自动。
+   */
+  reasoning_levels_manual?: string[];
   /**
    * 该路由是否接受 CPA 的模型名括号后缀（gpt-6.3-astra(high)）。
    * 只对 Chat Completions 有意义；未确认时后端不会凭空拼后缀。
    */
   reasoning_suffix_compatible?: boolean;
+};
+/**
+ * 保存路由时的提交形态：手填档位用逗号分隔文本提交（空字符串表示清空、回到自动识别），
+ * 与接口读取回来的数组形态区分开，避免把两种形状混用。
+ */
+export type ModelRouteInput = Omit<ModelRoute, "reasoning_levels_manual"> & {
+  reasoning_levels_manual?: string;
+};
+export type AgentSettingsInput = Omit<
+  AgentSettings,
+  | "configured"
+  | "source_id"
+  | "api_credentials"
+  | "builtin_agent_runtime_enabled"
+  | "routes"
+> & {
+  routes?: ModelRouteInput[];
 };
 export type AgentStatus = {
   model_configured: boolean;

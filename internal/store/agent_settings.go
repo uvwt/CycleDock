@@ -54,8 +54,10 @@ type ModelRouteInput struct {
 	// ReasoningLevels 保存时解析出的可用档位快照（逗号分隔）。
 	// 落库的目的是让发请求不再依赖会过期或冷启动后为空的 /models 缓存。
 	ReasoningLevels string
-	// ReasoningLevelsSource 记录档位来自上游声明还是内置受控表。
+	// ReasoningLevelsSource 记录档位来自上游声明还是后缀校验探测。
 	ReasoningLevelsSource string
+	// ReasoningLevelsManual 用户手填的可用档位（规范序、逗号分隔），空表示跟随自动识别。
+	ReasoningLevelsManual string
 	// ReasoningDelivery 记录档位的下发方式（模型名后缀 / 标准字段）。
 	ReasoningDelivery string
 }
@@ -662,24 +664,32 @@ func (s *Store) SaveAgentSettings(
 		if resolvedLimits.VerifiedAt != nil && !resolvedLimits.VerifiedAt.IsZero() {
 			verifiedAt = sqldb.Timestamptz{Time: resolvedLimits.VerifiedAt.UTC(), Valid: true}
 		}
+		// 手填档位在落库前再校验一次并转成规范序，避免非法值进库。
+		manualLevels, manualErr := modelclient.ParseManualReasoningLevels(
+			modelclient.SplitReasoningLevels(route.ReasoningLevelsManual),
+		)
+		if manualErr != nil {
+			return AgentSettings{}, fmt.Errorf("%w: %v", domain.ErrValidation, manualErr)
+		}
 		stored, err := q.UpsertWorkspaceModelRoute(ctx, db.UpsertWorkspaceModelRouteParams{
-			ID:                  route.ID,
-			WorkspaceID:         workspaceID,
-			Position:            int32(position),
-			Enabled:             route.Enabled,
-			ProviderType:        route.ProviderType,
-			CredentialID:        credentialID,
-			ApiCredentialID:     apiCredentialID,
-			Model:               route.Model,
-			BaseModel:           route.BaseModel,
-			ContextWindowTokens: sqldb.Int4{Int32: int32(resolvedLimits.ContextWindowTokens), Valid: resolvedLimits.ContextWindowTokens > 0},
-			MaxInputTokens:      sqldb.Int4{Int32: int32(resolvedLimits.MaxInputTokens), Valid: resolvedLimits.MaxInputTokens > 0},
-			MaxOutputTokens:     sqldb.Int4{Int32: int32(resolvedLimits.MaxOutputTokens), Valid: resolvedLimits.MaxOutputTokens > 0},
-			LimitsSource:        resolvedLimits.Source,
-			LimitsVerifiedAt:    verifiedAt,
-			ReasoningEffort:     route.ReasoningEffort,
+			ID:                    route.ID,
+			WorkspaceID:           workspaceID,
+			Position:              int32(position),
+			Enabled:               route.Enabled,
+			ProviderType:          route.ProviderType,
+			CredentialID:          credentialID,
+			ApiCredentialID:       apiCredentialID,
+			Model:                 route.Model,
+			BaseModel:             route.BaseModel,
+			ContextWindowTokens:   sqldb.Int4{Int32: int32(resolvedLimits.ContextWindowTokens), Valid: resolvedLimits.ContextWindowTokens > 0},
+			MaxInputTokens:        sqldb.Int4{Int32: int32(resolvedLimits.MaxInputTokens), Valid: resolvedLimits.MaxInputTokens > 0},
+			MaxOutputTokens:       sqldb.Int4{Int32: int32(resolvedLimits.MaxOutputTokens), Valid: resolvedLimits.MaxOutputTokens > 0},
+			LimitsSource:          resolvedLimits.Source,
+			LimitsVerifiedAt:      verifiedAt,
+			ReasoningEffort:       route.ReasoningEffort,
 			ReasoningLevels:       route.ReasoningLevels,
 			ReasoningLevelsSource: route.ReasoningLevelsSource,
+			ReasoningLevelsManual: modelclient.JoinReasoningLevels(manualLevels),
 			ReasoningDelivery:     route.ReasoningDelivery,
 		})
 		if errors.Is(err, sqldb.ErrNoRows) {

@@ -962,6 +962,7 @@ SELECT
     r.reasoning_effort,
     r.reasoning_levels,
     r.reasoning_levels_source,
+    r.reasoning_levels_manual,
     r.reasoning_delivery,
     r.created_at,
     r.updated_at
@@ -995,6 +996,7 @@ type ListWorkspaceModelRoutesRow struct {
 	ReasoningEffort       string            `json:"reasoning_effort"`
 	ReasoningLevels       string            `json:"reasoning_levels"`
 	ReasoningLevelsSource string            `json:"reasoning_levels_source"`
+	ReasoningLevelsManual string            `json:"reasoning_levels_manual"`
 	ReasoningDelivery     string            `json:"reasoning_delivery"`
 	CreatedAt             sqldb.Timestamptz `json:"created_at"`
 	UpdatedAt             sqldb.Timestamptz `json:"updated_at"`
@@ -1031,6 +1033,7 @@ func (q *Queries) ListWorkspaceModelRoutes(ctx context.Context, workspaceID uuid
 			&i.ReasoningEffort,
 			&i.ReasoningLevels,
 			&i.ReasoningLevelsSource,
+			&i.ReasoningLevelsManual,
 			&i.ReasoningDelivery,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -1546,7 +1549,7 @@ INSERT INTO workspace_model_routes (
     model, base_model,
     context_window_tokens, max_input_tokens, max_output_tokens,
     limits_source, limits_verified_at, reasoning_effort,
-    reasoning_levels, reasoning_levels_source, reasoning_delivery
+    reasoning_levels, reasoning_levels_source, reasoning_levels_manual, reasoning_delivery
 )
 VALUES (
     $1, $2, $3, $4,
@@ -1557,7 +1560,8 @@ VALUES (
     COALESCE($15::text, ''),
     COALESCE($16::text, ''),
     COALESCE($17::text, ''),
-    COALESCE($18::text, '')
+    COALESCE($18::text, ''),
+    COALESCE($19::text, '')
 )
 ON CONFLICT (id) DO UPDATE
 SET position = EXCLUDED.position,
@@ -1575,10 +1579,11 @@ SET position = EXCLUDED.position,
     reasoning_effort = EXCLUDED.reasoning_effort,
     reasoning_levels = EXCLUDED.reasoning_levels,
     reasoning_levels_source = EXCLUDED.reasoning_levels_source,
+    reasoning_levels_manual = EXCLUDED.reasoning_levels_manual,
     reasoning_delivery = EXCLUDED.reasoning_delivery,
     updated_at = now()
 WHERE workspace_model_routes.workspace_id = EXCLUDED.workspace_id
-RETURNING id, workspace_id, position, enabled, provider_type, credential_id, model, created_at, updated_at, base_model, context_window_tokens, max_input_tokens, max_output_tokens, limits_source, limits_verified_at, api_credential_id, reasoning_effort, reasoning_levels, reasoning_levels_source, reasoning_delivery
+RETURNING id, workspace_id, position, enabled, provider_type, credential_id, model, created_at, updated_at, base_model, context_window_tokens, max_input_tokens, max_output_tokens, limits_source, limits_verified_at, api_credential_id, reasoning_effort, reasoning_levels, reasoning_levels_source, reasoning_delivery, reasoning_levels_manual
 `
 
 type UpsertWorkspaceModelRouteParams struct {
@@ -1599,6 +1604,7 @@ type UpsertWorkspaceModelRouteParams struct {
 	ReasoningEffort       string            `json:"reasoning_effort"`
 	ReasoningLevels       string            `json:"reasoning_levels"`
 	ReasoningLevelsSource string            `json:"reasoning_levels_source"`
+	ReasoningLevelsManual string            `json:"reasoning_levels_manual"`
 	ReasoningDelivery     string            `json:"reasoning_delivery"`
 }
 
@@ -1621,6 +1627,7 @@ func (q *Queries) UpsertWorkspaceModelRoute(ctx context.Context, arg UpsertWorks
 		arg.ReasoningEffort,
 		arg.ReasoningLevels,
 		arg.ReasoningLevelsSource,
+		arg.ReasoningLevelsManual,
 		arg.ReasoningDelivery,
 	)
 	var i WorkspaceModelRoute
@@ -1645,6 +1652,7 @@ func (q *Queries) UpsertWorkspaceModelRoute(ctx context.Context, arg UpsertWorks
 		&i.ReasoningLevels,
 		&i.ReasoningLevelsSource,
 		&i.ReasoningDelivery,
+		&i.ReasoningLevelsManual,
 	)
 	return i, err
 }

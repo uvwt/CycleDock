@@ -1566,6 +1566,16 @@ http
               } else if (cred && String(r.api_key || "").trim()) {
                 cred.api_key_configured = true;
               }
+              // 夹具按新语义回填档位：手填优先（逗号分隔文本），其次上游声明，否则未知。
+              const manualLevels = String(r.reasoning_levels_manual || "")
+                .split(/[,，、;；\s]+/)
+                .map((level) => level.trim().toLowerCase())
+                .filter(Boolean);
+              const declaredLevels =
+                String(r.model || "") === "example-model-pro" ? ["low", "high"] : [];
+              const effectiveLevels = manualLevels.length
+                ? manualLevels
+                : declaredLevels;
               return {
                 ...r,
                 api_credential_id: cred ? cred.id : r.api_credential_id,
@@ -1575,6 +1585,13 @@ http
                 api_key_configured: cred
                   ? cred.api_key_configured
                   : Boolean(r.api_key_configured),
+                reasoning_levels: effectiveLevels,
+                reasoning_levels_source: manualLevels.length
+                  ? "manual"
+                  : declaredLevels.length
+                    ? "provider"
+                    : "",
+                reasoning_levels_manual: manualLevels,
               };
             });
             settings = {
@@ -1590,12 +1607,17 @@ http
         if (route === "/agent/provider-models" && req.method === "POST") {
           return data(res, [
             { id: "example-model", name: "Example Model" },
-            { id: "example-model-pro", name: "Example Model Pro" },
             {
-              id: "gpt-6.3-astra",
-              name: "GPT-6.3 Astra",
-              reasoning_levels: ["low", "medium", "high", "xhigh", "max"],
-              reasoning_levels_source: "builtin",
+              // 普通服务明确声明了两档：自动识别可直接采用。
+              id: "example-model-pro",
+              name: "Example Model Pro",
+              reasoning_levels: ["low", "high"],
+              reasoning_levels_source: "provider",
+            },
+            {
+              // CPA 中转站的 /models 只给模型 ID，不给档位声明。
+              id: "deepseek-v4.1-flash",
+              name: "DeepSeek V4.1 Flash",
             },
           ]);
         }

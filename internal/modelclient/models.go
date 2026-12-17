@@ -400,10 +400,12 @@ func (c *Client) fetchCatalog(ctx context.Context, config Config) ([]ModelInfo, 
 		if resolved.HasKnownCapacity() {
 			itemLimits = &resolved
 		}
-		// 目录只回显上游声明的档位：同一个模型 ID 在不同服务商上能力可能完全不同，
-		// 这里不能凭模型名回填内置受控表，否则普通服务也会显示 CPA 的五档。
-		levels, levelsSource := ReasoningLevels(declaredReasoningLevels(item), id, false)
-		if levelsSource == ReasoningSourceProvider {
+		// 目录只回显上游自己声明的档位：同一个模型 ID 在不同服务商上能力可能完全不同，
+		// 这里不按模型名兜底，没有声明就是没有档位证据。
+		levels := NormalizeReasoningLevels(declaredReasoningLevels(item))
+		levelsSource := ""
+		if len(levels) > 0 {
+			levelsSource = ReasoningSourceProvider
 			providerReasoningLevels[id] = levels
 			providerReasoningLevels[strings.ToLower(id)] = levels
 		}

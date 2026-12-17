@@ -67,11 +67,13 @@ func TestCardSessionReasoningEffortOverride(t *testing.T) {
 	handler, pool, _ := newHTTPIntegration(t)
 	cookie := loginOwnerCookie(t, handler)
 
-	// 先保存一条已实测的 CPA 路由，档位来自内置受控表（gpt-6.3-astra）。
+	// 先保存一条 CPA 路由：档位由路由上的手填配置给出（内置模型档位表已退休）。
+	upstream := newFakeReasoningUpstream(t, `{"data":[{"id":"deepseek-v4.1-flash"}]}`)
 	saved := saveSingleRoute(t, handler, cookie, map[string]any{
 		"id": uuid.NewString(), "enabled": true, "provider_type": "openai_compatible",
-		"provider_base_url": "http://127.0.0.1:18090/v1", "model": "gpt-6.3-astra",
+		"provider_base_url": upstream.baseURL(), "model": "deepseek-v4.1-flash",
 		"reasoning_effort": "", "reasoning_suffix_compatible": true,
+		"reasoning_levels_manual": "low, medium, high",
 	})
 	if saved.Code != http.StatusOK {
 		t.Fatalf("save route: %d %s", saved.Code, saved.Body.String())
@@ -169,10 +171,12 @@ func TestCardSessionReasoningEffortOverride(t *testing.T) {
 func TestCardSessionReasoningEffortRejectsUnsupported(t *testing.T) {
 	handler, _, _ := newHTTPIntegration(t)
 	cookie := loginOwnerCookie(t, handler)
+	upstream := newFakeReasoningUpstream(t, `{"data":[{"id":"deepseek-v4.1-flash"}]}`)
 	saved := saveSingleRoute(t, handler, cookie, map[string]any{
 		"id": uuid.NewString(), "enabled": true, "provider_type": "openai_compatible",
-		"provider_base_url": "http://127.0.0.1:18090/v1", "model": "gpt-6.3-astra",
+		"provider_base_url": upstream.baseURL(), "model": "deepseek-v4.1-flash",
 		"reasoning_suffix_compatible": true,
+		"reasoning_levels_manual":     "low, medium, high",
 	})
 	if saved.Code != http.StatusOK {
 		t.Fatalf("save route: %d %s", saved.Code, saved.Body.String())

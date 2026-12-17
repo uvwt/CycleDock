@@ -29,9 +29,14 @@ import (
 type fakeReasoningUpstream struct {
 	server     *httptest.Server
 	modelsBody string
+	// probeStatus/probeBody 模拟 CPA 那种“非法后缀被拒绝并枚举合法档位”的 4xx，
+	// 只有带括号后缀的探测请求会命中；正常请求仍返回成功。
+	probeStatus int
+	probeBody   string
 
-	mu       sync.Mutex
-	lastChat map[string]any
+	mu            sync.Mutex
+	lastChat      map[string]any
+	chatCallCount int
 }
 
 func newFakeReasoningUpstream(t *testing.T, modelsBody string) *fakeReasoningUpstream {
@@ -58,7 +63,17 @@ func newFakeReasoningUpstream(t *testing.T, modelsBody string) *fakeReasoningUps
 			}
 			upstream.mu.Lock()
 			upstream.lastChat = decoded
+			upstream.chatCallCount++
+			model, _ := decoded["model"].(string)
+			probeStatus, probeBody := upstream.probeStatus, upstream.probeBody
 			upstream.mu.Unlock()
+			// 带括号的模型名是后缀校验探测的特征：按配置返回 4xx 与档位清单。
+			if probeBody != "" && probeStatus > 0 && strings.Contains(model, "(") {
+				w.WriteHeader(probeStatus)
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, probeBody)
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"choices": []map[string]any{{"message": map[string]any{"role": "assistant", "content": "ok"}}},
@@ -79,6 +94,21 @@ func (u *fakeReasoningUpstream) setModelsBody(body string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.modelsBody = body
+}
+
+// setChatProbeError 让带括号后缀的探测请求返回一次明确的 4xx 档位清单错误。
+func (u *fakeReasoningUpstream) setChatProbeError(status int, body string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.probeStatus = status
+	u.probeBody = body
+}
+
+// chatCalls 返回上游收到的 chat/completions 次数，用来断言“没有发出多余探测”。
+func (u *fakeReasoningUpstream) chatCalls() int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.chatCallCount
 }
 
 func (u *fakeReasoningUpstream) lastChatRequest(t *testing.T) map[string]any {
@@ -139,7 +169,7 @@ func TestReasoningDeliverySameModelIDDifferentUpstreams(t *testing.T) {
 	t.Run("CPA 上游：确认兼容后缀后只拼一次后缀", func(t *testing.T) {
 		handler, pool, _ := newHTTPIntegration(t)
 		cookie := loginOwnerCookie(t, handler)
-		// CPA 的 /models 只给模型 ID，不给档位声明——这正是受控表存在的理由。
+		// CPA 的 /models 只给模型 ID，不给档位声明；档位由用户在路由上显式填写。
 		upstream := newFakeReasoningUpstream(t, `{"data":[{"id":"gpt-6.3-astra"}]}`)
 		routeID := uuid.NewString()
 
@@ -147,6 +177,7 @@ func TestReasoningDeliverySameModelIDDifferentUpstreams(t *testing.T) {
 			"id": routeID, "enabled": true, "provider_type": "openai_compatible",
 			"provider_base_url": upstream.baseURL(), "model": "gpt-6.3-astra",
 			"reasoning_effort": "high", "reasoning_suffix_compatible": true,
+			"reasoning_levels_manual": "low, medium, high, xhigh, max",
 		})
 		if saved.Code != http.StatusOK {
 			t.Fatalf("保存 CPA 路由: %d %s", saved.Code, saved.Body.String())
@@ -157,7 +188,7 @@ func TestReasoningDeliverySameModelIDDifferentUpstreams(t *testing.T) {
 		if !route.ReasoningSuffixCompatible {
 			t.Fatalf("CPA 路由未标记后缀兼容: %+v", route)
 		}
-		if len(route.ReasoningLevels) != 5 || route.ReasoningLevelsSource != modelclient.ReasoningSourceBuiltin {
+		if len(route.ReasoningLevels) != 5 || route.ReasoningLevelsSource != modelclient.ReasoningSourceManual {
 			t.Fatalf("CPA 档位 = %+v source=%q", route.ReasoningLevels, route.ReasoningLevelsSource)
 		}
 
@@ -298,8 +329,12 @@ func TestReasoningDeliverySameModelIDDifferentUpstreams(t *testing.T) {
 		if legacyRoute.Model != "gpt-6.3-astra" || legacyRoute.ReasoningEffort != "high" {
 			t.Fatalf("旧后缀未拆分: model=%q effort=%q", legacyRoute.Model, legacyRoute.ReasoningEffort)
 		}
-		if !legacyRoute.ReasoningSuffixCompatible || len(legacyRoute.ReasoningLevels) != 5 {
+		if !legacyRoute.ReasoningSuffixCompatible {
 			t.Fatalf("旧配置未保留 CPA 兼容性: %+v", legacyRoute)
+		}
+		// 内置表已退休：没有手填也没有上游声明时档位必须为空（未知），不能凭空补出五档。
+		if len(legacyRoute.ReasoningLevels) != 0 || legacyRoute.ReasoningLevelsSource != "" {
+			t.Fatalf("旧配置凭空出现档位: %+v", legacyRoute)
 		}
 
 		// 用户改回「默认」并重新保存：清档后兼容性仍在，模型名回到基础名。
@@ -307,6 +342,7 @@ func TestReasoningDeliverySameModelIDDifferentUpstreams(t *testing.T) {
 			"id": routeID, "enabled": true, "provider_type": "openai_compatible",
 			"provider_base_url": upstream.baseURL(), "model": "gpt-6.3-astra",
 			"reasoning_effort": "", "reasoning_suffix_compatible": true,
+			"reasoning_levels_manual": "low, medium, high, xhigh, max",
 		})
 		if cleared.Code != http.StatusOK {
 			t.Fatalf("清档重新保存: %d %s", cleared.Code, cleared.Body.String())
