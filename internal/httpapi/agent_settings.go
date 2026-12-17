@@ -1156,8 +1156,13 @@ func (api *API) agentSettingsToResponse(settings store.AgentSettings) agentSetti
 		if len(manualLevels) > 0 {
 			reasoningLevelsSource = modelclient.ReasoningSourceManual
 		} else {
-			reasoningLevels = modelclient.SplitReasoningLevels(route.ReasoningLevels)
-			reasoningLevelsSource = route.ReasoningLevelsSource
+			// 落库快照要按来源过滤：旧内置表留下的 builtin 快照在升级后立即停用，
+			// 用户不必先重新保存这条路由。
+			reasoningLevels, reasoningLevelsSource = modelclient.StoredReasoningSnapshot(
+				modelclient.SplitReasoningLevels(route.ReasoningLevels),
+				route.ReasoningLevelsSource,
+				reasoningSuffixCompatible,
+			)
 			if len(reasoningLevels) == 0 {
 				reasoningLevels = api.routeDeclaredReasoningLevels(route.ProviderBaseUrl, credBaseURL, modelID)
 				if len(reasoningLevels) > 0 {

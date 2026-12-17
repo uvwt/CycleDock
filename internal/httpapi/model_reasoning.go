@@ -59,6 +59,8 @@ func (api *API) effectiveCardRoute(
 // cardReasoningState 返回该卡当前生效模型路由支持的档位与路由默认强度。
 // 档位顺序：路由上手填的档位优先，其次保存时落库的自动快照，最后才回查目录缓存；
 // 三者都没有时返回空，调用方按“未知”处理，不猜也不套任何模型名白名单。
+// 落库快照统一按来源过滤：旧内置表推断的 builtin 快照在升级后立即停用，
+// 聊天里既不展示这些档位，也不会因此放行带着它们的选档与发送。
 func (api *API) cardReasoningState(
 	ctx context.Context,
 	workspaceID uuid.UUID,
@@ -70,7 +72,11 @@ func (api *API) cardReasoningState(
 	}
 	levels := modelclient.SplitReasoningLevels(route.ReasoningLevelsManual)
 	if len(levels) == 0 {
-		levels = modelclient.SplitReasoningLevels(route.ReasoningLevels)
+		levels, _ = modelclient.StoredReasoningSnapshot(
+			modelclient.SplitReasoningLevels(route.ReasoningLevels),
+			route.ReasoningLevelsSource,
+			modelclient.RouteReasoningSuffixCompatible(route.Model, route.ReasoningDelivery),
+		)
 	}
 	if len(levels) == 0 {
 		levels = api.routeDeclaredReasoningLevels(route.ProviderBaseUrl, "", route.Model)

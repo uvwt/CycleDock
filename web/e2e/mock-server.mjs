@@ -665,20 +665,44 @@ let settings = {
       api_key_configured: true,
     },
   ],
-  routes: [
-    {
-      id: "00000000-0000-4000-8000-000000000101",
-      enabled: true,
-      provider_type: "openai_compatible",
-      credential_id: "",
-      api_credential_id: "00000000-0000-4000-8000-000000000201",
-      api_credential_name: "api.example.com",
-      provider_base_url: "https://api.example.com/v1",
-      model: "example-model",
-      api_key_env: "CYCLEDOCK_MODEL_API_KEY",
-      api_key_configured: true,
-    },
-  ],
+  routes:
+    process.env.MOCK_ROUTE_VARIANT === "legacy-builtin"
+      ? [
+          {
+            // 模拟升级后的接口回显：这条路由在数据库里存着旧内置档位表推断的快照
+            // （low,medium,high,xhigh,max / source=builtin），升级后的读取路径统一过滤掉它，
+            // 所以接口只回显用户当时选的路由默认档位 high，档位本身为空——界面应显示未知并可手填。
+            id: "00000000-0000-4000-8000-000000000102",
+            enabled: true,
+            provider_type: "openai_compatible",
+            credential_id: "",
+            api_credential_id: "00000000-0000-4000-8000-000000000201",
+            api_credential_name: "api.example.com",
+            provider_base_url: "https://api.example.com/v1",
+            model: "gpt-6.3-astra",
+            api_key_env: "CYCLEDOCK_MODEL_API_KEY",
+            api_key_configured: true,
+            reasoning_effort: "high",
+            reasoning_delivery: "model_suffix",
+            reasoning_suffix_compatible: true,
+            reasoning_levels: [],
+            reasoning_levels_source: "",
+          },
+        ]
+      : [
+          {
+            id: "00000000-0000-4000-8000-000000000101",
+            enabled: true,
+            provider_type: "openai_compatible",
+            credential_id: "",
+            api_credential_id: "00000000-0000-4000-8000-000000000201",
+            api_credential_name: "api.example.com",
+            provider_base_url: "https://api.example.com/v1",
+            model: "example-model",
+            api_key_env: "CYCLEDOCK_MODEL_API_KEY",
+            api_key_configured: true,
+          },
+        ],
   system_instructions: "先检查现场，再确认结果",
 };
 let toolGuardSettings = {
@@ -1618,6 +1642,11 @@ http
               // CPA 中转站的 /models 只给模型 ID，不给档位声明。
               id: "deepseek-v4.1-flash",
               name: "DeepSeek V4.1 Flash",
+            },
+            {
+              // 旧内置档位表里的模型：上游同样不声明档位，升级后只能显示未知。
+              id: "gpt-6.3-astra",
+              name: "GPT 6.3 Astra",
             },
           ]);
         }

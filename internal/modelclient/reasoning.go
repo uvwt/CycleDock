@@ -399,6 +399,35 @@ func resolveDetectedReasoningLevels(in ReasoningProfileInput) ([]string, string)
 	}
 }
 
+// StoredReasoningSnapshot 过滤落库的自动档位快照，只放行仍然有效的来源。
+//
+// 旧版按模型名硬编码的内置表会把档位连同 builtin 来源写进数据库；这张表已经退休，
+// 读取存量行时不能继续把它当成能力证据。所以所有「不重新保存就直接读」的路径
+// （设置页回显、卡片详情的聊天选择器、发送选档校验）都统一走这里：
+//   - provider：上游 /models 明确声明过的档位，保留；
+//   - probe：后缀校验探测明确列出的档位，只有路由仍被确认兼容 CPA 括号后缀时才有效；
+//   - builtin 及其它无法识别的来源：丢弃，按“没有自动证据”处理（界面显示未知可手填）。
+//
+// 用户手填的档位不在这里判断：那是用户明确配置，由调用方优先使用，不受过滤影响。
+func StoredReasoningSnapshot(levels []string, source string, suffixCompatible bool) ([]string, string) {
+	normalized := NormalizeReasoningLevels(levels)
+	if len(normalized) == 0 {
+		return nil, ""
+	}
+	switch source {
+	case ReasoningSourceProvider:
+		return normalized, ReasoningSourceProvider
+	case ReasoningSourceProbe:
+		if !suffixCompatible {
+			return nil, ""
+		}
+		return normalized, ReasoningSourceProbe
+	default:
+		// 包括已退休的 builtin 快照：不再作为能力证据。
+		return nil, ""
+	}
+}
+
 // JoinReasoningLevels 把档位列表存成逗号分隔的单个文本列。
 // 数据库里没有数组列，配置读取处再用 SplitReasoningLevels 还原。
 func JoinReasoningLevels(levels []string) string {

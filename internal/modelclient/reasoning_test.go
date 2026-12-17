@@ -543,3 +543,53 @@ func startCatalogServer(t *testing.T, body string) string {
 	t.Cleanup(server.Close)
 	return server.URL
 }
+
+// TestStoredReasoningSnapshotDropsRetiredBuiltin 读取落库快照时只放行仍然有效的来源：
+// 旧内置表写下的 builtin 快照在升级后立即停用，手填（调用方单独处理）、上游声明与
+// 仍兼容 CPA 后缀的探测结果都要保留。
+func TestStoredReasoningSnapshotDropsRetiredBuiltin(t *testing.T) {
+	tests := []struct {
+		name             string
+		levels           []string
+		source           string
+		suffixCompatible bool
+		wantLevels       []string
+		wantSource       string
+	}{
+		{
+			name: "builtin 快照已退休，不再作为证据", levels: []string{"low", "medium", "high"},
+			source: "builtin", suffixCompatible: true, wantLevels: nil, wantSource: "",
+		},
+		{
+			name: "无法识别的来源按未知处理", levels: []string{"high"},
+			source: "legacy-table", suffixCompatible: true, wantLevels: nil, wantSource: "",
+		},
+		{
+			name: "上游真实声明保留", levels: []string{"high", "low"},
+			source: ReasoningSourceProvider, suffixCompatible: false,
+			wantLevels: []string{"low", "high"}, wantSource: ReasoningSourceProvider,
+		},
+		{
+			name: "仍兼容 CPA 后缀的探测结果保留", levels: []string{"low", "medium", "high"},
+			source: ReasoningSourceProbe, suffixCompatible: true,
+			wantLevels: []string{"low", "medium", "high"}, wantSource: ReasoningSourceProbe,
+		},
+		{
+			name: "后缀授权收回后探测结果失效", levels: []string{"low", "medium", "high"},
+			source: ReasoningSourceProbe, suffixCompatible: false, wantLevels: nil, wantSource: "",
+		},
+		{
+			name: "没有档位就没有来源", levels: nil,
+			source: ReasoningSourceProvider, suffixCompatible: true, wantLevels: nil, wantSource: "",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			levels, source := StoredReasoningSnapshot(tt.levels, tt.source, tt.suffixCompatible)
+			if !reflect.DeepEqual(levels, tt.wantLevels) || source != tt.wantSource {
+				t.Fatalf("StoredReasoningSnapshot(%v, %q, %v) = (%v, %q), want (%v, %q)",
+					tt.levels, tt.source, tt.suffixCompatible, levels, source, tt.wantLevels, tt.wantSource)
+			}
+		})
+	}
+}
