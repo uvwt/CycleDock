@@ -205,6 +205,138 @@ func TestADKRouteModelMultiRouteErrorKeepsUpstream400Body(t *testing.T) {
 	}
 }
 
+// upstream400ErrorBody 复刻生产中转在 HTTP 400 里返回的上游偶发失败错误体。
+const upstream400ErrorBody = `{"error":{"message":"upstream request failed: no available channel","type":"new_api_error","param":null,"code":"upstream_error"}}`
+
+// 生产 card 83261117：中转把上游偶发失败包装成 HTTP 400 code=upstream_error。
+// 这类错误与请求内容无关：先在原路由按既有重试逻辑短退避重试一次，仍失败再
+// 切备用路由；没有备用路由时必须报清晰错误，而不是让整轮悄悄失败。
+func TestADKRouteModelHTTP400UpstreamErrorRetriesThenFailsOver(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		persistent  bool
+		backup      bool
+		wantPrimary int32
+		wantBackup  int32
+		wantError   bool
+	}{
+		{name: "upstream error recovers on same route retry", wantPrimary: 2},
+		{name: "upstream error keeps failing then fails over", persistent: true, backup: true, wantPrimary: 2, wantBackup: 1},
+		{name: "upstream error without backup reports clear error", persistent: true, wantPrimary: 2, wantError: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			var primaryCalls, backupCalls atomic.Int32
+			primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				call := primaryCalls.Add(1)
+				if call == 1 || test.persistent {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					fmt.Fprint(w, upstream400ErrorBody)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				writeModelResponse(t, w, "primary recovered", nil)
+			}))
+			defer primary.Close()
+			backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				backupCalls.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				writeModelResponse(t, w, "backup recovered", nil)
+			}))
+			defer backup.Close()
+
+			routes := []store.ModelRoute{{Enabled: true, ProviderBaseUrl: primary.URL, Model: "primary"}}
+			if test.backup {
+				routes = append(routes, store.ModelRoute{Enabled: true, ProviderBaseUrl: backup.URL, Model: "backup"})
+			}
+			llm, err := newADKRouteModel(modelclient.New(), nil, nil, uuid.New(), routes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var runErr error
+			var answer string
+			for response, err := range llm.GenerateContent(context.Background(), &model.LLMRequest{
+				Contents: []*genai.Content{genai.NewContentFromText("retry me", genai.RoleUser)},
+			}, true) {
+				if err != nil {
+					runErr = err
+					break
+				}
+				if !response.Partial {
+					answer = textFromADKContent(response.Content)
+				}
+			}
+			if (runErr != nil) != test.wantError {
+				t.Fatalf("error=%v, wantError=%v", runErr, test.wantError)
+			}
+			if primaryCalls.Load() != test.wantPrimary || backupCalls.Load() != test.wantBackup {
+				t.Fatalf("calls=%d/%d, want %d/%d", primaryCalls.Load(), backupCalls.Load(), test.wantPrimary, test.wantBackup)
+			}
+			if test.wantError {
+				for _, want := range []string{"HTTP 400", "upstream_error"} {
+					if !strings.Contains(runErr.Error(), want) {
+						t.Fatalf("error lost upstream detail %q: %v", want, runErr)
+					}
+				}
+				return
+			}
+			if answer == "" {
+				t.Fatal("missing recovered answer")
+			}
+		})
+	}
+}
+
+// 真正的客户端错误必须保持不可重试：400 invalid_request 不重试、不切备用路由，
+// 直接结束本轮并保留上游状态码与错误码，避免把参数错误误当成路由故障。
+func TestADKRouteModelHTTP400InvalidRequestStopsWithoutFailover(t *testing.T) {
+	const invalidRequestBody = `{"error":{"message":"Invalid request: messages must not be empty","type":"invalid_request_error","param":"messages","code":"invalid_request"}}`
+
+	var primaryCalls, backupCalls atomic.Int32
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		primaryCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, invalidRequestBody)
+	}))
+	defer primary.Close()
+	backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		backupCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		writeModelResponse(t, w, "backup should not be used", nil)
+	}))
+	defer backup.Close()
+
+	llm, err := newADKRouteModel(modelclient.New(), nil, nil, uuid.New(), []store.ModelRoute{
+		{Enabled: true, ProviderBaseUrl: primary.URL, Model: "primary"},
+		{Enabled: true, ProviderBaseUrl: backup.URL, Model: "backup"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runErr error
+	for _, err := range llm.GenerateContent(context.Background(), &model.LLMRequest{
+		Contents: []*genai.Content{genai.NewContentFromText("retry me", genai.RoleUser)},
+	}, true) {
+		if err != nil {
+			runErr = err
+			break
+		}
+	}
+	if runErr == nil {
+		t.Fatal("invalid request must fail the turn instead of failing over")
+	}
+	if primaryCalls.Load() != 1 || backupCalls.Load() != 0 {
+		t.Fatalf("calls=%d/%d, want 1/0（参数错误不重试也不切路由）", primaryCalls.Load(), backupCalls.Load())
+	}
+	for _, want := range []string{"HTTP 400", "invalid_request"} {
+		if !strings.Contains(runErr.Error(), want) {
+			t.Fatalf("error lost upstream detail %q: %v", want, runErr)
+		}
+	}
+}
+
 // 通过真实 HTTP 模型边界验证无进展死循环熔断与长任务正常推进，不人为截断工具调用预算。
 func TestADKRouteModelToolLoopLimits(t *testing.T) {
 	for _, test := range []struct {
