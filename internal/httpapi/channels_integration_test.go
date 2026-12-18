@@ -535,7 +535,7 @@ func TestRemoteChannels_EndToEnd_EncryptionDedupMainChatAndScheduledPush(t *test
 	`, workspaceID, genTodo.Card.ID); err != nil {
 		t.Fatalf("move todo to working: %v", err)
 	}
-	confirmRes, err := dataStore.ConfirmCard(ctx, workspaceID, genTodo.Card.ID, agentSrc.ID, "已通过单测", "confirm-main-review-dedup-1")
+	confirmRes, err := dataStore.ConfirmCard(ctx, store.ConfirmCardParams{WorkspaceID: workspaceID, CardID: genTodo.Card.ID, SourceID: agentSrc.ID, Content: "已通过单测", IdempotencyKey: "confirm-main-review-dedup-1"})
 	if err != nil || !confirmRes.MovedToReview {
 		t.Fatalf("confirm todo to review: res=%+v err=%v", confirmRes, err)
 	}
@@ -599,7 +599,7 @@ func TestRemoteChannels_EndToEnd_EncryptionDedupMainChatAndScheduledPush(t *test
 	`, workspaceID, otherTodo.Card.ID); err != nil {
 		t.Fatalf("move other todo to working: %v", err)
 	}
-	if res, err := dataStore.ConfirmCard(ctx, workspaceID, otherTodo.Card.ID, agentSrc.ID, "已核查", "confirm-other-disc-review-1"); err != nil || !res.MovedToReview {
+	if res, err := dataStore.ConfirmCard(ctx, store.ConfirmCardParams{WorkspaceID: workspaceID, CardID: otherTodo.Card.ID, SourceID: agentSrc.ID, Content: "已核查", IdempotencyKey: "confirm-other-disc-review-1"}); err != nil || !res.MovedToReview {
 		t.Fatalf("confirm other todo to review: res=%+v err=%v", res, err)
 	}
 	if err := dispatcher.DeliverOnce(ctx); err != nil {

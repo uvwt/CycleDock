@@ -30,7 +30,7 @@ Human message
 
 下一次 Human message 进入同一个 Card Session。
 
-内置 Agent 可调用 `cycledock_send_card_message(card_id, content, idempotency_key)`，向同一 Workspace 的另一张已有卡片追加消息并排队新的 Turn。
+内置 Agent 可调用 `cycledock_send_card_message(card_id, content, idempotency_key, dispatch_mode, intent)`，向同一 Workspace 的另一张已有卡片追加消息并排队新的 Turn；`dispatch_mode` 决定排队还是打断，`intent=append_work` 表示这是新的工作要求（见「追加工作要求与验收轮次」）。
 投递复用 `SubmitAgentTurn` 的事务、身份校验、幂等去重和 Dispatcher 唤醒；enqueue 不打断目标的 current Attempt。
 目标 Session 在 Claim 前不会收到排队输入，且不继承源卡片的完整 Session；只有显式交接的 `content` 会传递。
 工具成功表示已投递，不表示目标工作已完成。同卡片发送被拒绝，自动来回发送与循环等待不属于该工具的调度语义。
@@ -362,3 +362,26 @@ Dispatcher 启动独立后台任务，每 5 秒扫描已有首条 Turn、标题�
 
 
 `reply_message` 流式生成时，只提取面向用户的顶层 `content` 正文，先写 PostgreSQL Message 快照再推送 SSE。快照的 `message.preview_id` 用于稳定关联，`message.preview=true` 表示工具尚未提交。完整工具调用在同一事务中原地更新该 Message 并写入幂等键；气泡 ID、sequence、创建时间保持不变。取消、替代或进程重启不会删除已保存正文，刷新直接从产品 Timeline 恢复。预览不是已执行的工具响应，不写入 ADK Session。所有片段保存与取消、替代共用 Card 行锁并校验当前 Attempt / Runner，迟到片段不得继续修改正文。
+
+## 追加工作要求与验收轮次
+
+讨论卡给 Todo 发消息时必须显式声明意图（内置工具 `cycledock_send_card_message` 的 `intent`，
+外部 `create_turn` 的同名参数），它和 `dispatch_mode` 正交，服务端不猜文本：
+
+- `follow_up`（默认）：追问、进度查询、补充说明；不撤销验收，也不改变卡片状态。
+- `append_work`：带来新的工作要求或返工要求。
+  - 卡片在 Working：只把 `confirmation_round` +1，不动状态，正在执行的旧 Attempt 可以正常收尾；
+  - 卡片在 Review：在同一次入队的同一事务里退回 Working 并开启新轮次，新要求在后续 Turn 里执行完再重新提验；
+  - 卡片还没开工（todo）或其他卡类：不引入状态副作用。
+
+入队、幂等检查、轮次变化、必要时退卡与状态事件都在同一个事务里完成，并和提交确认共用卡片行锁，
+两条路径互相串行，不会出现“轮次换了但消息没入队”或“消息进了但轮次没换”的半状态。
+
+提交确认时传入可信执行身份（内置 Agent 用当前 Attempt，外部客户端可选 `attempt_id`）：
+这个 Attempt 自己那条 Turn 之后只要还有未取消的 `append_work` Turn，确认就被拦下，
+返回 `blocked=true`、`blocked_reason=append_work_pending`，不写确认事件也不推进 Review。
+这是正常的业务结果，Agent 应正常收尾，不能当成错误重试。
+
+判定不用“卡片上有 Turn 在跑 / 有消息排队”，那会把正常有效提验一起拦掉；
+也不比“卡片当前轮次”，那会让早入队、晚领取的 Turn 误拿最新轮次。
+Review 监督回调的幂等键按确认轮次区分（第 2 轮起带 `round` 后缀），旧轮次的回调不会被当成最新验收。

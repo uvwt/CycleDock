@@ -822,7 +822,7 @@ func TestPushDedupe_ReviewCallbackSilencesTodoAndNotifiesSupervisorOnce(t *testi
 	}
 	now := time.Now().UTC()
 	todoClaim := env.claimForCard(t, todo.ID, now)
-	confirmed, err := env.store.ConfirmCard(env.ctx, env.workspaceID, todo.ID, env.runnerID, "测试全部通过", "confirm-review-1")
+	confirmed, err := env.store.ConfirmCard(env.ctx, store.ConfirmCardParams{WorkspaceID: env.workspaceID, CardID: todo.ID, SourceID: env.runnerID, Content: "测试全部通过", IdempotencyKey: "confirm-review-1"})
 	if err != nil || !confirmed.MovedToReview {
 		t.Fatalf("confirm=%+v err=%v", confirmed, err)
 	}
@@ -918,7 +918,7 @@ func TestPushDedupe_ReviewCallbackSilencesTodoAndNotifiesSupervisorOnce(t *testi
 		t.Fatal(err)
 	}
 	// 先发完答复再 ConfirmCard 进入 Review（验证两种调用顺序都能正确静默）。
-	confirmed2, err := env.store.ConfirmCard(env.ctx, env.workspaceID, todo.ID, env.runnerID, "round 2 verified", "confirm-review-2")
+	confirmed2, err := env.store.ConfirmCard(env.ctx, store.ConfirmCardParams{WorkspaceID: env.workspaceID, CardID: todo.ID, SourceID: env.runnerID, Content: "round 2 verified", IdempotencyKey: "confirm-review-2"})
 	if err != nil || !confirmed2.MovedToReview {
 		t.Fatalf("confirm round 2=%+v err=%v", confirmed2, err)
 	}
@@ -967,7 +967,7 @@ func TestPushDedupe_ReviewFallbackWhenSupervisorMutedOrMissing(t *testing.T) {
 		}
 		now := time.Now().UTC()
 		claim := env.claimForCard(t, todo.ID, now)
-		if _, err := env.store.ConfirmCard(env.ctx, env.workspaceID, todo.ID, env.runnerID, "ok", "muted-sup-confirm"); err != nil {
+		if _, err := env.store.ConfirmCard(env.ctx, store.ConfirmCardParams{WorkspaceID: env.workspaceID, CardID: todo.ID, SourceID: env.runnerID, Content: "ok", IdempotencyKey: "muted-sup-confirm"}); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, err := env.store.PublishReply(env.ctx, store.PublishReplyParams{
@@ -1017,7 +1017,7 @@ func TestPushDedupe_ReviewFallbackWhenSupervisorMutedOrMissing(t *testing.T) {
 			t.Fatal(err)
 		}
 		claim := env.claimForCard(t, todo.ID, time.Now().UTC())
-		if _, err := env.store.ConfirmCard(env.ctx, env.workspaceID, todo.ID, env.runnerID, "ok", "no-sup-confirm"); err != nil {
+		if _, err := env.store.ConfirmCard(env.ctx, store.ConfirmCardParams{WorkspaceID: env.workspaceID, CardID: todo.ID, SourceID: env.runnerID, Content: "ok", IdempotencyKey: "no-sup-confirm"}); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, err := env.store.PublishReply(env.ctx, store.PublishReplyParams{
@@ -1062,7 +1062,7 @@ func TestPushDedupe_ReviewFallbackWhenSupervisorMutedOrMissing(t *testing.T) {
 			t.Fatal(err)
 		}
 		claim := env.claimForCard(t, todo.ID, time.Now().UTC())
-		if _, err := env.store.ConfirmCard(env.ctx, env.workspaceID, todo.ID, env.runnerID, "ok", "muted-src-confirm"); err != nil {
+		if _, err := env.store.ConfirmCard(env.ctx, store.ConfirmCardParams{WorkspaceID: env.workspaceID, CardID: todo.ID, SourceID: env.runnerID, Content: "ok", IdempotencyKey: "muted-src-confirm"}); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, err := env.store.PublishReply(env.ctx, store.PublishReplyParams{
@@ -1331,4 +1331,3 @@ func TestPushDedupe_FailureCallbacksSilentOnAutoRetryAndNotifyOnceOnCircuitOpen(
 		t.Fatalf("expected exactly 1 push from main discussion for circuit-open summary, got %+v", sent)
 	}
 }
-
