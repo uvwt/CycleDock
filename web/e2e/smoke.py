@@ -2390,6 +2390,16 @@ class CycleDockSmoke(unittest.TestCase):
         self.assertGreater(scroll_top, 0)
 
         # 3. 搜索框为空时 ← / → 循环切换顶部 Tab，并重置高亮到新 Tab 首项
+        # 顶部顺序固定为 焦点 → 最近聊过 → 讨论 → 定时：先在「最近聊过」停一拍，
+        # 本夹具没有本人发言记录，该 Tab 为空、列表里没有可高亮的行。
+        self.page.keyboard.press("ArrowRight")
+        expect(switcher.locator('[data-switcher-tab="recent"]')).to_have_attribute(
+            "data-state", "active"
+        )
+        expect(
+            switcher.locator('[data-switcher-card-row]')
+        ).to_have_count(0)
+
         self.page.keyboard.press("ArrowRight")
         expect(switcher.locator('[data-switcher-tab="discussion"]')).to_have_attribute(
             "data-state", "active"
@@ -2406,6 +2416,7 @@ class CycleDockSmoke(unittest.TestCase):
             switcher.locator('[data-switcher-card-row="ongoing-1"]')
         ).to_have_attribute("data-highlighted", "true")
 
+        self.page.keyboard.press("ArrowLeft")
         self.page.keyboard.press("ArrowLeft")
         self.page.keyboard.press("ArrowLeft")
         expect(switcher.locator('[data-switcher-tab="focus"]')).to_have_attribute(
