@@ -109,6 +109,35 @@ func internalToolDefinitions() []modelclient.ToolDefinition {
 					}, "required": []string{"question", "options"}, "additionalProperties": false},
 					"end_turn":        map[string]any{"type": "boolean", "description": "Finish this Turn, including choice messages."},
 					"idempotency_key": stringField("Unique stable key for this bubble."),
+					"followup": object(map[string]any{
+						"state": map[string]any{
+							"type": "string",
+							"enum": []string{"settled", "waiting", "in_progress", "needs_user"},
+							"description": "仅当本轮在处理一项子任务回执后的后续（Review 回调或系统跟催）时填写，用于向系统交代后续状态，普通用户问答不要填。" +
+								" settled=已完结（必须提供系统可核实的 evidence，模型自填一句「已合入」不算）；" +
+								"waiting=等待外部结果（waiting_for 必填，同时用 cycledock_watch_event 登记事件与超时，或用 check_after_minutes 指定复查时间）；" +
+								"in_progress=稍后继续自主处理（next_step 必填）；" +
+								"needs_user=等用户决定或需要人工确认（next_step 必填）。",
+						},
+						"source_card_id": stringField("对象子任务卡 UUID。当主聊天同时存在多项待跟进事项时必填，避免把这一条表态张冠李戴到其他跟进上。"),
+						"next_step":      stringField("下一步做什么、由谁负责（owner 可写 assistant 或 user）。"),
+						"owner":          stringField("负责方：assistant 或 user。"),
+						"waiting_for":    stringField("state=waiting 时必填：在等什么（例如某个 PR 的 CI、外部复核）。"),
+						"check_after_minutes": map[string]any{
+							"type": "integer", "minimum": 1, "maximum": 43200,
+							"description": "可选：多少分钟后由系统叫回主聊天复查（没有事件回调时作为延迟自唤醒兜底）。",
+						},
+						"evidence": map[string]any{
+							"type": "array", "maxItems": 8,
+							"description": "state=settled 时的结案依据。只接受系统有核实能力的 kind：card_state（ref 形如 <card_id>:<todo_state>）或 event（ref 为当前工作区内的事件 UUID）。其他 kind 会被视为未核实并转人工确认。",
+							"items": object(map[string]any{
+								"kind": stringField("核实类型：card_state 或 event。"),
+								"ref":  stringField("核实引用：card_state 用 <card_id>:<todo_state>，event 用事件 UUID。"),
+								"note": stringField("可选说明。"),
+							}, "kind", "ref"),
+						},
+					}, "state"),
+					// 有跟进时把这个字段说明放在可读位置，方便模型只在需要时使用。
 				}, "type", "idempotency_key"),
 			},
 		},

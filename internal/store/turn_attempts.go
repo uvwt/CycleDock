@@ -676,6 +676,19 @@ func (s *Store) FinishAttempt(
 	if command.RowsAffected() != 1 {
 		return domain.ErrAttemptNotCurrent
 	}
+	// 非正常结束的回合不能兑现跟进交代，但要把被推迟的核查时间拉回来，
+	// 否则一条半截回复会让后续跟进沉默到很久以后。
+	if status != domain.AttemptStatusCompleted {
+		if _, err := tx.Exec(ctx, `
+			UPDATE card_followups
+			SET next_check_at=$3, updated_at=$3
+			WHERE workspace_id=$1 AND supervisor_card_id=$2
+			  AND status IN ('open','waiting')
+			  AND (next_check_at IS NULL OR next_check_at > $3)
+		`, workspaceID, cardID, now); err != nil {
+			return err
+		}
+	}
 	if status == domain.AttemptStatusFailed || status == domain.AttemptStatusExpired {
 		var turnID, runnerSourceID uuid.UUID
 		if err := tx.QueryRow(ctx, `

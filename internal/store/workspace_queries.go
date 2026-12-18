@@ -39,6 +39,10 @@ func (s *Store) NextMaintenanceDueAt(ctx context.Context, now time.Time) (sqldb.
 			SELECT MIN(expires_at) AS due_at
 			FROM card_watchers
 			WHERE status = 'armed' AND expires_at > $1
+			UNION ALL
+			SELECT MIN(next_check_at) AS due_at
+			FROM card_followups
+			WHERE status IN ('open','waiting') AND next_check_at IS NOT NULL AND next_check_at > $1
 		) due
 	`, now).Scan(&next)
 	return next, err
