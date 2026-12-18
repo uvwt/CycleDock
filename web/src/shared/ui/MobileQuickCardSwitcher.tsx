@@ -62,9 +62,15 @@ import {
 import {
   buildPlanSidebarGroups,
   getDefaultExpandedPlanGroups,
+  getPlanCardFocusReason,
+  getPlanCardVisualStatus,
   getUnreadPlanCardIDs,
+  isPlanActivelyRunning,
   type PlanSidebarGroupKey,
 } from "../../features/plans/plan-sidebar-model";
+import { CheckinDisabledTag } from "./CheckinDisabledTag";
+import { PlanRunningBadge } from "../../features/plans/PlanRunningBadge";
+import { OngoingHealthBadge } from "./OngoingHealthBadge";
 import {
   isAllReviewSelected,
   isReviewTodoCard,
@@ -1127,16 +1133,20 @@ export function QuickCardSwitcherModal({
               const isPinned = isMain || Boolean(card.pinned_at);
               const isMuted = Boolean(card.notifications_muted);
               const attemptStatus = isActive ? activeAttemptStatus : undefined;
+              // 定时卡按定时列表口径判定：只有真正 running 才算运行中，关闭巡检后不再拿旧巡检结果提示。
+              const isPlanCard = card.kind === "ongoing";
+              const planActiveRunning =
+                isPlanCard &&
+                isPlanActivelyRunning(card, isActive ? card.id : undefined, attemptStatus);
               // 焦点 Tab 左侧状态点与焦点入选原因保持一致：静音置顶降级为 pinned 时不亮蓝/绿点
-              const visualStatus =
-                activeTab === "focus"
+              const visualStatus = isPlanCard
+                ? getPlanCardVisualStatus(card, isActive, attemptStatus)
+                : activeTab === "focus"
                   ? getFocusCardVisualStatus(card, isActive, attemptStatus)
                   : getCardVisualStatus(card, isActive, attemptStatus);
-              const focusReason = getCardFocusReason(
-                card,
-                isActive,
-                attemptStatus,
-              );
+              const focusReason = isPlanCard
+                ? getPlanCardFocusReason(card, isActive, attemptStatus)
+                : getCardFocusReason(card, isActive, attemptStatus);
               const claim = getCardClaim(card);
                 const kindLabel =
                   card.kind === "discussion"
@@ -1408,6 +1418,14 @@ export function QuickCardSwitcherModal({
                             <span>{t("完成")}</span>
                           </button>
                         )}
+                        {/* 定时卡：运行标识主显（与上次巡检提示并存时也不被覆盖），关闭巡检照常提示 */}
+                        {planActiveRunning && <PlanRunningBadge card={card} size="xs" />}
+                        {isPlanCard && (
+                          <CheckinDisabledTag
+                            disabled={card.checkin_disabled}
+                            size="xs"
+                          />
+                        )}
                         {focusReason === "approval" && (
                           <span className="rounded-full bg-orange-500/10 px-2 py-0.5 text-[10px] font-medium text-orange-700 dark:text-orange-300">
                             {t("待确认")}
@@ -1418,12 +1436,21 @@ export function QuickCardSwitcherModal({
                             {t("异常")}
                           </span>
                         )}
-                        {focusReason === "warning" && (
-                          <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
-                            {t("需留意")}
-                          </span>
-                        )}
-                        {focusReason === "answering" && (
+                        {focusReason === "warning" &&
+                          (planActiveRunning ? (
+                            // 运行中与上次巡检「需留意」并存：运行标识主显，警告降为无底色小字提示
+                            <OngoingHealthBadge
+                              health={card.health}
+                              variant="inline"
+                              hideWhenUnknown={card.checkin_disabled}
+                            />
+                          ) : (
+                            <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                              {t("需留意")}
+                            </span>
+                          ))}
+                        {/* 定时卡的运行标识统一由上面的 PlanRunningBadge 展示，避免重复 */}
+                        {focusReason === "answering" && !isPlanCard && (
                           <span
                             title={
                               claim ? formatClaimSummary(claim, t) : undefined

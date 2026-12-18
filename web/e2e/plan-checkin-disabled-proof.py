@@ -511,5 +511,93 @@ class PlanCheckinDisabledProof(unittest.TestCase):
         page.close()
 
 
+    def _open_mobile_switcher(self, page):
+        trigger = page.get_by_role(
+            "button", name=re.compile(r"快速切换卡片")
+        )
+        trigger.first.click()
+        dialog = page.locator("[role=dialog]")
+        dialog.wait_for()
+        page.wait_for_timeout(300)
+        return dialog
+
+    def _switcher_row(self, dialog, title):
+        return dialog.locator("[data-switcher-card-row]").filter(has_text=title).first
+
+    def test_mobile_switcher_list_keeps_running_primary_and_checkin_state(self):
+        page, errors = self.open_plans(390, 844, install=install_running_fixture)
+        dialog = self._open_mobile_switcher(page)
+
+        # 焦点 Tab 首屏：运行中 + 上次巡检需留意 → 运行标识主显，警告降为无底色提示
+        run_warn = self._switcher_row(dialog, RUN_WARN_TITLE)
+        self.assertEqual(run_warn.locator(RUNNING_BADGE).count(), 1)
+        warning = run_warn.locator('[data-health-status="warning"]')
+        self.assertEqual(warning.count(), 1)
+        self.assertIn("需留意", warning.inner_text())
+        self.assertLess(
+            run_warn.locator(RUNNING_BADGE).bounding_box()["x"],
+            warning.bounding_box()["x"],
+        )
+        self.assertRegex(
+            self.style_of(warning, "backgroundColor"),
+            r"^(transparent|rgba\(0, 0, 0, 0\))$",
+        )
+
+        # 关闭巡检仍在运行：运行标识 + 「巡检已关闭」，旧巡检结果（注入的是 critical）不再出现
+        off_run = self._switcher_row(dialog, OFF_RUN_TITLE)
+        self.assertEqual(off_run.locator(RUNNING_BADGE).count(), 1)
+        self.assertEqual(off_run.locator(TAG).count(), 1)
+        self.assertNotIn("异常", off_run.inner_text())
+        self.assertNotIn("需留意", off_run.inner_text())
+        self.assertLess(
+            off_run.locator(RUNNING_BADGE).bounding_box()["x"],
+            off_run.locator(TAG).bounding_box()["x"],
+        )
+
+        OUT.mkdir(parents=True, exist_ok=True)
+        page.screenshot(
+            path=str(OUT / "plan-running-priority-mobile-switcher-focus.png")
+        )
+
+        # 切到「定时任务」Tab：分组里每张对照卡都按最新结果展示
+        dialog.get_by_role("button", name=re.compile(r"^定时任务")).first.click()
+        page.wait_for_timeout(300)
+
+        tab_run_warn = self._switcher_row(dialog, RUN_WARN_TITLE)
+        self.assertEqual(tab_run_warn.locator(RUNNING_BADGE).count(), 1)
+        self.assertEqual(
+            tab_run_warn.locator('[data-health-status="warning"]').count(), 1
+        )
+
+        done_warn = self._switcher_row(dialog, DONE_WARN_TITLE)
+        self.assertEqual(done_warn.locator(RUNNING_BADGE).count(), 0)
+        self.assertIn("需留意", done_warn.inner_text())
+        # 运行结束后恢复完整的琥珀色提示（不再是运行中的无底色小字）
+        self.assertNotIn("正在执行", done_warn.inner_text())
+
+        done_ok = self._switcher_row(dialog, DONE_OK_TITLE)
+        self.assertEqual(done_ok.locator(RUNNING_BADGE).count(), 0)
+        self.assertNotIn("需留意", done_ok.inner_text())
+
+        off_tab = self._switcher_row(dialog, OFF_RUN_TITLE)
+        self.assertEqual(off_tab.locator(RUNNING_BADGE).count(), 1)
+        self.assertEqual(off_tab.locator(TAG).count(), 1)
+        self.assertNotIn("异常", off_tab.inner_text())
+
+        # 窄屏下徽章不出屏、行高不塌
+        for row in (tab_run_warn, off_tab):
+            for box in row.locator(
+                f'{RUNNING_BADGE}, {TAG}, [data-health-status="warning"]'
+            ).all():
+                box_value = box.bounding_box()
+                self.assertLessEqual(box_value["x"] + box_value["width"], 390)
+
+        page.screenshot(
+            path=str(OUT / "plan-running-priority-mobile-switcher-ongoing.png")
+        )
+        self.assertEqual(errors, [], "Browser JavaScript errors")
+        page.close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

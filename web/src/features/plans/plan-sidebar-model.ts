@@ -1,6 +1,8 @@
 import type { Card, OngoingState, ProjectSchedule } from "../../shared/api/types";
 import {
+  getCardFocusReason,
   getCardVisualStatus,
+  type CardFocusReason,
   type CardVisualStatus,
 } from "../../shared/lib/card-focus";
 import { isCardUnread } from "../../shared/lib/card-read-state";
@@ -117,10 +119,62 @@ export function getPlanCardVisualStatus(
   ) {
     return "answering";
   }
-  // 非运行态：清掉可能残留的 running/queued 快照，避免排队也亮运行绿点。
-  return getCardVisualStatus(
-    { ...card, current_attempt_status: undefined },
+  // 非运行态：清掉可能残留的 running/queued 快照，避免排队也亮运行绿点；
+  // 关闭巡检后残留的旧巡检结果同样不再作为现状提示。
+  return getCardVisualStatus(sanitizePlanCard(card), isActive);
+}
+
+/** 定时卡在状态判定前先洗掉不该当现状展示的字段：排队快照、关闭巡检后的旧 health。 */
+function sanitizePlanCard(
+  card: Card,
+): Pick<
+  Card,
+  | "kind"
+  | "discussion_state"
+  | "ongoing_state"
+  | "health"
+  | "current_attempt_status"
+  | "marked_unread"
+  | "unread"
+  | "pending_tool_approval_count"
+  | "notifications_muted"
+  | "pinned_at"
+  | "checkin_disabled"
+> {
+  return {
+    ...card,
+    current_attempt_status: undefined,
+    health: card.checkin_disabled === true ? undefined : card.health,
+  };
+}
+
+/**
+ * 定时卡在手机快速切换器等入口里的焦点原因。
+ *
+ * 与通用焦点判定保持同一套优先级（审批 > 巡检异常/需留意 > 静音 > 运行 > 未读 > 置顶），
+ * 只额外遵守定时列表口径：排队中不算运行中，关闭巡检后不再报异常/需留意。
+ */
+export function getPlanCardFocusReason(
+  card: Card,
+  isActive: boolean = false,
+  activeAttemptStatus?: string,
+): CardFocusReason | null {
+  const liveStatus = isActive
+    ? activeAttemptStatus === "queued"
+      ? undefined
+      : activeAttemptStatus
+    : undefined;
+  return getCardFocusReason(
+    {
+      ...card,
+      health: card.checkin_disabled === true ? undefined : card.health,
+      current_attempt_status:
+        card.current_attempt_status === "queued"
+          ? undefined
+          : card.current_attempt_status,
+    },
     isActive,
+    liveStatus,
   );
 }
 
