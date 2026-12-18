@@ -30,7 +30,7 @@ Human message
 
 下一次 Human message 进入同一个 Card Session。
 
-内置 Agent 可调用 `cycledock_send_card_message(card_id, content, idempotency_key)`，向同一 Workspace 的另一张已有卡片追加消息并排队新的 Turn。
+内置 Agent 可调用 `cycledock_send_card_message(card_id, content, idempotency_key, dispatch_mode, intent)`，向同一 Workspace 的另一张已有卡片追加消息并排队新的 Turn；`dispatch_mode` 决定排队还是打断，`intent=append_work` 表示这是新的工作要求（见「追加工作要求与验收轮次」）。
 投递复用 `SubmitAgentTurn` 的事务、身份校验、幂等去重和 Dispatcher 唤醒；enqueue 不打断目标的 current Attempt。
 目标 Session 在 Claim 前不会收到排队输入，且不继承源卡片的完整 Session；只有显式交接的 `content` 会传递。
 工具成功表示已投递，不表示目标工作已完成。同卡片发送被拒绝，自动来回发送与循环等待不属于该工具的调度语义。
