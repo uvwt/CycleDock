@@ -359,8 +359,9 @@ export type ModelRoute = {
    */
   reasoning_levels_manual?: string[];
   /**
-   * 该路由是否接受 CPA 的模型名括号后缀（gpt-6.3-astra(high)）。
-   * 只对 Chat Completions 有意义；未确认时后端不会凭空拼后缀。
+   * 该路由当前是否按 CPA 的模型名括号后缀下发档位（gpt-6.3-astra(high)）。
+   * 只读展示兼容字段：设置页不再提供勾选，是否沿用只看存量证据（手写后缀或已落库的
+   * model_suffix 下发方式）；新路由有档位时就按标准 reasoning_effort 下发，模型 ID 不变。
    */
   reasoning_suffix_compatible?: boolean;
 };

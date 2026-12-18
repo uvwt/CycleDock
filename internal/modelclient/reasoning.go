@@ -222,7 +222,8 @@ func (p RouteReasoningPrior) SameUpstream(modelID, baseURL string, transport Tra
 //
 // 同名模型、或“看起来像 OpenAI 兼容服务”都不构成证据，只有下面三种情况算：
 //  1. 模型名里还留着用户手写的后缀 —— 这是历史配置里的实测写法；
-//  2. 用户在设置里显式勾选或取消（explicit 非空时直接采用）；
+//  2. 调用方通过 API 显式传入的开或关（explicit 非空时直接采用）——设置页已取消这个
+//     勾选步骤，explicit 只保留给老客户端、脚本与测试的兼容；
 //  3. 上一版已落库 model_suffix，且服务地址与模型都没变 —— 重新保存（含冷启动）不会丢掉已确认能力。
 //
 // explicit 为空表示调用方没有表态（老客户端、脚本），此时按证据推导。
