@@ -43,7 +43,10 @@ func newFollowupHarness(t *testing.T) followupHarness {
 // confirmReview 让子任务进入 Review，触发主聊天 Review 回调。
 func (h followupHarness) confirmReview(t *testing.T, idempotencyKey string) {
 	t.Helper()
-	moved, err := h.s.ConfirmCard(h.ctx, h.f.WorkspaceID, h.f.CardID, h.f.AgentID, "verified", idempotencyKey)
+	moved, err := h.s.ConfirmCard(h.ctx, ConfirmCardParams{
+		WorkspaceID: h.f.WorkspaceID, CardID: h.f.CardID, SourceID: h.f.AgentID,
+		Content: "verified", IdempotencyKey: idempotencyKey,
+	})
 	if err != nil || !moved.MovedToReview {
 		t.Fatalf("confirm review=%+v err=%v", moved, err)
 	}
@@ -130,7 +133,10 @@ func TestFollowupReviewCallbackRegistersOpenItem(t *testing.T) {
 		t.Fatalf("next_check_at=%v, want future", item.NextCheckAt)
 	}
 	// 幂等重放不能登记第二条。
-	if _, err := h.s.ConfirmCard(h.ctx, h.f.WorkspaceID, h.f.CardID, h.f.AgentID, "verified", "followup-open-review"); err != nil {
+	if _, err := h.s.ConfirmCard(h.ctx, ConfirmCardParams{
+		WorkspaceID: h.f.WorkspaceID, CardID: h.f.CardID, SourceID: h.f.AgentID,
+		Content: "verified", IdempotencyKey: "followup-open-review",
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if again := h.listFollowups(t); len(again) != 1 {
@@ -788,7 +794,10 @@ func TestFollowupRegisteredOnZerothConfirmationRound(t *testing.T) {
 		t.Fatalf("confirmation_round=%d, want 0 for this path", round)
 	}
 
-	confirm, err := s.ConfirmCard(ctx, f.WorkspaceID, created.Card.ID, f.AgentID, "verified", "followup-zero-round-confirm")
+	confirm, err := s.ConfirmCard(ctx, ConfirmCardParams{
+		WorkspaceID: f.WorkspaceID, CardID: created.Card.ID, SourceID: f.AgentID,
+		Content: "verified", IdempotencyKey: "followup-zero-round-confirm",
+	})
 	if err != nil || !confirm.MovedToReview {
 		t.Fatalf("confirm=%+v err=%v", confirm, err)
 	}

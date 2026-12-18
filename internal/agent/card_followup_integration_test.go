@@ -135,7 +135,10 @@ func TestBuiltInFollowup_PlainReplyGetsNudgedThenWaitAndSettlesAfterWebhookWakeu
 	})
 
 	// 子任务确认进入 Review：系统自动向主聊天入队 Review 回调并登记跟进项。
-	confirmed, err := dataStore.ConfirmCard(ctx, workspace.ID, todoCard.ID, settings.SourceID, "verified", "followup-e2e-review")
+	confirmed, err := dataStore.ConfirmCard(ctx, store.ConfirmCardParams{
+		WorkspaceID: workspace.ID, CardID: todoCard.ID, SourceID: settings.SourceID,
+		Content: "verified", IdempotencyKey: "followup-e2e-review",
+	})
 	if err != nil || !confirmed.MovedToReview {
 		t.Fatalf("confirm=%+v err=%v", confirmed, err)
 	}
