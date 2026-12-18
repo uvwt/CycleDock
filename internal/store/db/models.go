@@ -214,6 +214,7 @@ type CardTurn struct {
 	DeviceName            string            `json:"device_name"`
 	PreferredModelRouteID uuid.NullUUID     `json:"preferred_model_route_id"`
 	ReasoningEffort       string            `json:"reasoning_effort"`
+	MessageIntent         string            `json:"message_intent"`
 }
 
 type CardWatcher struct {

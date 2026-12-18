@@ -163,7 +163,7 @@ func TestToolApprovalAutoSupersedesOnSubsequentActivity(t *testing.T) {
 		if _, err := s.SubmitAgentTurn(
 			ctx, f.WorkspaceID, f.CardID, f.AgentID,
 			"打断并改派新方向", "agent-interrupt-"+uuid.NewString(),
-			uuid.NullUUID{}, domain.DispatchModeInterrupt,
+			uuid.NullUUID{}, domain.DispatchModeInterrupt, domain.TurnIntentFollowUp,
 		); err != nil {
 			t.Fatal(err)
 		}

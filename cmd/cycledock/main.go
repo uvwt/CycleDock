@@ -30,6 +30,7 @@ import (
 	"github.com/uvwt/CycleDock/internal/sqldb"
 	"github.com/uvwt/CycleDock/internal/store"
 	"github.com/uvwt/CycleDock/internal/webpush"
+	"github.com/uvwt/CycleDock/internal/websearch"
 )
 
 func main() {
@@ -219,6 +220,12 @@ func main() {
 	}
 
 	sessionService := agentsession.NewPostgresService(pool)
+	// 联网搜索只读取部署侧注入的凭据环境变量；未配置时自动禁用且不挂载工具。
+	webSearchService, err := websearch.NewFromEnv()
+	if err != nil {
+		logger.Error("configure web search", "error", err)
+		os.Exit(1)
+	}
 
 	var oauthService *cycledockoauth.Service
 	var mcpHandlers mcpserver.Handlers
@@ -278,6 +285,7 @@ func main() {
 		ModelAuth:                 modelAuthService,
 		NexusDock:                 nexusDockService,
 		Live:                      live,
+		WebSearch:                 webSearchService,
 	})
 	dataStore.SetWorkReadyNotifier(dispatcher.Wake)
 	dataStore.SetWorkspaceChangedNotifier(live.NotifyWorkspace)
@@ -306,7 +314,8 @@ func main() {
 
 	logger.Info("cycledock server starting", "addr", server.Addr, "db_dialect", pool.Dialect(),
 		"builtin_agent_enabled", builtInAgentEnabled,
-		"agent_max_concurrent", maxConcurrent, "agent_max_concurrent_per_workspace", maxPerWorkspace)
+		"agent_max_concurrent", maxConcurrent, "agent_max_concurrent_per_workspace", maxPerWorkspace,
+		"web_search_providers", strings.Join(webSearchService.ProviderNames(), ","))
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		logger.Error("server failed", "error", err)
 		os.Exit(1)

@@ -91,6 +91,20 @@ const (
 	DispatchModeInterrupt DispatchMode = "interrupt"
 )
 
+// TurnIntent 说明一条 Turn 的意图，与 dispatch_mode（排队还是打断）正交。
+// append_work 表示这条 Turn 带来了新的工作要求或返工要求，会让上一轮已记录的确认失效；
+// follow_up 只是追问、进度查询或补充说明，不产生任何状态副作用。
+type TurnIntent string
+
+const (
+	TurnIntentFollowUp   TurnIntent = "follow_up"
+	TurnIntentAppendWork TurnIntent = "append_work"
+)
+
+// ConfirmationBlockedAppendWork 是确认被拦下时的原因码：卡片上已有更晚的追加工作要求，
+// 本次确认不计入新一轮。这是正常的业务结果，不是错误，Agent 应把新要求留给后续 Turn。
+const ConfirmationBlockedAppendWork = "append_work_pending"
+
 type TurnSource string
 
 const (

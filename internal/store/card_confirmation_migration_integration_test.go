@@ -16,7 +16,7 @@ func TestConfirmationMigrationRestoresReopenedRound(t *testing.T) {
 	if err := s.MoveTodo(ctx, f.WorkspaceID, f.CardID, f.AgentID, domain.TodoStateWorking); err != nil {
 		t.Fatal(err)
 	}
-	first, err := s.ConfirmCard(ctx, f.WorkspaceID, f.CardID, f.AgentID, "verified", "first-round")
+	first, err := s.ConfirmCard(ctx, ConfirmCardParams{WorkspaceID: f.WorkspaceID, CardID: f.CardID, SourceID: f.AgentID, Content: "verified", IdempotencyKey: "first-round"})
 	if err != nil || !first.MovedToReview {
 		t.Fatalf("first round: %+v err=%v", first, err)
 	}
@@ -46,7 +46,7 @@ func TestConfirmationMigrationRestoresReopenedRound(t *testing.T) {
 	if err := s.pool.QueryRow(ctx, "SELECT confirmation_round FROM events WHERE id=$1", first.EventID).Scan(&oldRound); err != nil || oldRound != 1 {
 		t.Fatalf("restored confirmation round=%d err=%v", oldRound, err)
 	}
-	second, err := s.ConfirmCard(ctx, f.WorkspaceID, f.CardID, f.AgentID, "reverified", "second-round")
+	second, err := s.ConfirmCard(ctx, ConfirmCardParams{WorkspaceID: f.WorkspaceID, CardID: f.CardID, SourceID: f.AgentID, Content: "reverified", IdempotencyKey: "second-round"})
 	if err != nil || !second.MovedToReview || second.ConfirmationCount != 1 {
 		t.Fatalf("reopened card after migration: %+v err=%v", second, err)
 	}

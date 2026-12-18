@@ -20,6 +20,7 @@ import (
 	"github.com/uvwt/CycleDock/internal/nexusdock"
 	"github.com/uvwt/CycleDock/internal/realtime"
 	"github.com/uvwt/CycleDock/internal/store"
+	"github.com/uvwt/CycleDock/internal/websearch"
 )
 
 const (
@@ -52,6 +53,7 @@ type DispatcherConfig struct {
 	ModelAuth                 *modelauth.Service
 	NexusDock                 *nexusdock.Service
 	Live                      *realtime.Hub
+	WebSearch                 *websearch.Service
 }
 
 type Dispatcher struct {
@@ -105,6 +107,7 @@ func NewDispatcher(
 		ModelAuth:         config.ModelAuth,
 		NexusDock:         config.NexusDock,
 		Live:              config.Live,
+		WebSearch:         config.WebSearch,
 	})
 	return &Dispatcher{
 		store: dataStore, runner: runner, live: config.Live, logger: logger,

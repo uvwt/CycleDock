@@ -103,6 +103,7 @@ type CreateTurnInput struct {
 	Content        string `json:"content" jsonschema:"Durable new work direction queued on this Card"`
 	IdempotencyKey string `json:"idempotency_key" jsonschema:"Stable unique key for safe retries"`
 	DispatchMode   string `json:"dispatch_mode,omitempty" jsonschema:"Optional dispatch mode: enqueue or interrupt. Defaults to enqueue."`
+	Intent         string `json:"intent,omitempty" jsonschema:"Optional message intent: follow_up (default) for questions, progress checks or clarifications with no state side effect; append_work when the message adds work or requires rework, which opens a new confirmation round so the card cannot be handed to Review on stale results. Orthogonal to dispatch_mode."`
 }
 
 type ClaimAttemptInput struct {
@@ -145,6 +146,7 @@ type ConfirmCardInput struct {
 	CardID         string `json:"card_id"`
 	Content        string `json:"content" jsonschema:"What was verified before handing the card to human Review"`
 	IdempotencyKey string `json:"idempotency_key"`
+	AttemptID      string `json:"attempt_id,omitempty" jsonschema:"Optional id of the running Attempt that did the verification. When supplied, the confirmation only counts if that execution round already covers the latest appended work requirement; otherwise it reports blocked instead of moving the card to Review."`
 }
 
 type ProjectView struct {
@@ -268,4 +270,8 @@ type ConfirmCardOutput struct {
 	ConfirmationCount int64  `json:"confirmation_count"`
 	MovedToReview     bool   `json:"moved_to_review"`
 	Reused            bool   `json:"reused,omitempty"`
+	// Blocked 表示确认被拦下：卡片上已有更晚的追加工作要求，本次成果不计入新一轮。
+	// 这是正常结果，不是错误，不需要重试；把新要求留给后续 Turn 即可。
+	Blocked       bool   `json:"blocked,omitempty"`
+	BlockedReason string `json:"blocked_reason,omitempty"`
 }

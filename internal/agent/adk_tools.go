@@ -30,6 +30,7 @@ import (
 	"github.com/uvwt/CycleDock/internal/modelclient"
 	"github.com/uvwt/CycleDock/internal/realtime"
 	"github.com/uvwt/CycleDock/internal/store"
+	"github.com/uvwt/CycleDock/internal/websearch"
 )
 
 const (
@@ -72,6 +73,7 @@ type attemptToolRuntime struct {
 	triggerCreateCache *triggerCreateCache
 	live               *realtime.Hub
 	activeModel        func() string
+	webSearch          *websearch.Service
 }
 
 func (r attemptToolRuntime) activeModelName() string {
@@ -92,9 +94,16 @@ func buildADKTools(runtime attemptToolRuntime) ([]tool.Tool, error) {
 	// 卡种与轮次决定模型能看见的内置工具；具体读写权限仍由各工具 handler 与 Domain 校验，挂载面只收窄可见范围。
 	filtered := make([]modelclient.ToolDefinition, 0, len(definitions))
 	for _, definition := range definitions {
-		if toolMountedForTurn(runtime.context, definition.Function.Name) {
-			filtered = append(filtered, definition)
+		name := definition.Function.Name
+		if !toolMountedForTurn(runtime.context, name) {
+			continue
 		}
+		// 联网搜索必须由部署侧配置了至少一个搜索服务商才挂载；
+		// 未配置时直接对模型隐藏，避免诱导无效调用或向用户展示空能力。
+		if name == "web_search" && !runtime.webSearch.Available() {
+			continue
+		}
+		filtered = append(filtered, definition)
 	}
 	definitions = filtered
 	if runtime.artifactService != nil {
@@ -192,6 +201,8 @@ func (r attemptToolRuntime) internalHandler(
 		return r.searchMCPToolsTool, nil
 	case "call_mcp_tool":
 		return r.callMCPToolTool, nil
+	case "web_search":
+		return r.webSearchTool, nil
 	case "cycledock_list_schedules":
 		return r.listSchedulesTool, nil
 	case "cycledock_create_schedule":
@@ -356,12 +367,18 @@ func (r attemptToolRuntime) internalHandler(
 			if dispatchMode == "" {
 				dispatchMode = domain.DispatchModeEnqueue
 			}
+			// 意图必须由调用方显式声明：append_work 会开新确认轮次，follow_up 只是追问。
+			intent := domain.TurnIntent(strings.TrimSpace(stringArg(args, "intent")))
+			if intent == "" {
+				intent = domain.TurnIntentFollowUp
+			}
 			// Workspace 和发送者来自当前执行身份；记录源会话卡片以支持跨卡片溯源与跳转，不复制源 Session。
 			result, err := r.store.SubmitAgentTurn(
 				ctx, r.context.WorkspaceID, cardID, r.context.RunnerSourceID,
 				stringArg(args, "content"), stringArg(args, "idempotency_key"),
 				uuid.NullUUID{UUID: r.context.CardID, Valid: true},
 				dispatchMode,
+				intent,
 			)
 			if err != nil {
 				return nil, err
@@ -371,20 +388,22 @@ func (r attemptToolRuntime) internalHandler(
 				"event_id":      result.EventID.String(),
 				"turn_id":       result.TurnID.String(),
 				"dispatch_mode": string(dispatchMode),
+				"intent":        string(intent),
 				"reused":        result.Reused,
 			}, nil
 		}, nil
 
 	case "cycledock_confirm_card":
 		return func(ctx adkagent.Context, args map[string]any) (map[string]any, error) {
-			result, err := r.store.ConfirmCard(
-				ctx,
-				r.context.WorkspaceID,
-				r.context.CardID,
-				r.context.RunnerSourceID,
-				stringArg(args, "content"),
-				stringArg(args, "idempotency_key"),
-			)
+			result, err := r.store.ConfirmCard(ctx, store.ConfirmCardParams{
+				WorkspaceID: r.context.WorkspaceID,
+				CardID:      r.context.CardID,
+				SourceID:    r.context.RunnerSourceID,
+				// 当前执行 Attempt 是可信的轮次来源：被更晚的追加要求覆盖时，确认会被拦下。
+				AttemptID:      uuid.NullUUID{UUID: r.context.AttemptID, Valid: true},
+				Content:        stringArg(args, "content"),
+				IdempotencyKey: stringArg(args, "idempotency_key"),
+			})
 			if err != nil {
 				return nil, err
 			}
@@ -393,6 +412,8 @@ func (r attemptToolRuntime) internalHandler(
 				"event_id":           result.EventID.String(),
 				"confirmation_count": result.ConfirmationCount,
 				"moved_to_review":    result.MovedToReview,
+				"blocked":            result.Blocked,
+				"blocked_reason":     result.BlockedReason,
 				"reused":             result.Reused,
 			}, nil
 		}, nil
@@ -1163,6 +1184,37 @@ func int64Arg(args map[string]any, key string) int64 {
 		return parsed
 	default:
 		return 0
+	}
+}
+
+func (r attemptToolRuntime) webSearchTool(ctx adkagent.Context, args map[string]any) (map[string]any, error) {
+	if r.webSearch == nil {
+		return map[string]any{"error": "联网搜索未启用：部署环境未配置搜索服务凭据，请联系管理员。"}, nil
+	}
+	response, err := r.webSearch.Search(ctx, stringArg(args, "query"), intArg(args, "max_results"))
+	if err != nil {
+		// 输入错误与上游失败都作为工具结果交回模型向用户解释，
+		// 既不中断整轮执行，也不伪造搜索结果。
+		return map[string]any{"error": err.Error()}, nil
+	}
+	return webSearchResultMap(response), nil
+}
+
+func webSearchResultMap(response websearch.Response) map[string]any {
+	results := make([]map[string]any, 0, len(response.Results))
+	for _, item := range response.Results {
+		results = append(results, map[string]any{
+			"title":    item.Title,
+			"url":      item.URL,
+			"snippet":  item.Snippet,
+			"provider": item.Provider,
+		})
+	}
+	return map[string]any{
+		"query":    response.Query,
+		"provider": response.Provider,
+		"results":  results,
+		"notice":   response.Notice,
 	}
 }
 

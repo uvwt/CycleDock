@@ -31,13 +31,13 @@ func registerTools(server *mcp.Server, dataStore *store.Store, sessionService *a
 	mcp.AddTool(server, &mcp.Tool{Name: "update_card", Description: "Update a Card title, description, and/or builtin_agent_enabled without changing workflow state."}, updateCardHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "move_card", Description: "Move a Todo between todo and working. Agents cannot move directly to Review or Done; use confirm_card for Review and a human for Done."}, moveCardHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "add_comment", Description: "Append durable context to a Card without creating a new Turn. Use create_turn when new work should be queued."}, addCommentHandler(dataStore))
-	mcp.AddTool(server, &mcp.Tool{Name: "create_turn", Description: "Create a durable queued Turn on a Card. It never interrupts the current Attempt and is idempotent by source/key."}, createTurnHandler(dataStore))
+	mcp.AddTool(server, &mcp.Tool{Name: "create_turn", Description: "Create a durable queued Turn on a Card. It never interrupts the current Attempt and is idempotent by source/key. Pass intent=append_work when the message adds work or requires rework: that opens a new confirmation round so stale results cannot be handed to Review; the default follow_up has no state side effect."}, createTurnHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "claim_attempt", Description: "Atomically claim/start the oldest pending Turn for this Card. Repeated claim by the same OAuth Source reuses its current Attempt."}, claimAttemptHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "heartbeat_attempt", Description: "Extend the lease of a running Attempt owned by this OAuth Source. Heartbeat never writes Timeline."}, heartbeatAttemptHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "reply_message", Description: "Publish one separate user-visible message bubble for the authenticated Attempt; may be called multiple times. To send images, use type=text with the images field (direct HTTPS image URLs, up to 8; content may be omitted for an image-only bubble)—never use Markdown ![alt](url) or type=attachment for images (attachment is only for non-image file downloads). end_turn finishes the Attempt, including choice messages; a human answer starts a new Turn."}, replyMessageHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "check_in", Description: "Record healthy, warning, or critical status for an active Ongoing Card. Pass attempt_id when reporting inside a claimed running Attempt, or omit attempt_id and pass card_id to record a standalone external check-in directly without creating a Turn. Keep content concise (1-2 sentences of key takeaways or anomalies) and put detailed issues or full context in reply_message or add_comment."}, checkInHandler(dataStore))
 	mcp.AddTool(server, &mcp.Tool{Name: "finish_attempt", Description: "Finish the authenticated Source's current Attempt as completed or failed."}, finishAttemptHandler(dataStore))
-	mcp.AddTool(server, &mcp.Tool{Name: "confirm_card", Description: "Confirm a Working Todo after verification. When required confirmations are reached, CycleDock moves it to Review; only a human can move Review to Done."}, confirmCardHandler(dataStore))
+	mcp.AddTool(server, &mcp.Tool{Name: "confirm_card", Description: "Confirm a Working Todo after verification. When required confirmations are reached, CycleDock moves it to Review; only a human can move Review to Done. Pass attempt_id when confirming inside a claimed running Attempt: if newer appended work is queued after that attempt's Turn, the call reports blocked=true with blocked_reason=append_work_pending instead of moving the card to Review. That is a normal outcome, not an error; leave the new requirement to the following Turn."}, confirmCardHandler(dataStore))
 }
 
 func listProjectsHandler(dataStore *store.Store) mcp.ToolHandlerFor[EmptyInput, ListProjectsOutput] {
@@ -284,7 +284,7 @@ func createTurnHandler(dataStore *store.Store) mcp.ToolHandlerFor[CreateTurnInpu
 		}
 		result, err := dataStore.SubmitAgentTurn(
 			ctx, actor.WorkspaceID, cardID, actor.SourceID, input.Content, input.IdempotencyKey,
-			uuid.NullUUID{}, domain.DispatchMode(input.DispatchMode),
+			uuid.NullUUID{}, domain.DispatchMode(input.DispatchMode), domain.TurnIntent(input.Intent),
 		)
 		if err != nil {
 			return nil, TurnOutput{}, stableToolError(err)
@@ -526,15 +526,30 @@ func confirmCardHandler(dataStore *store.Store) mcp.ToolHandlerFor[ConfirmCardIn
 		if err != nil {
 			return nil, ConfirmCardOutput{}, err
 		}
-		result, err := dataStore.ConfirmCard(
-			ctx, actor.WorkspaceID, cardID, actor.SourceID, input.Content, input.IdempotencyKey,
-		)
+		// attempt_id 可选：传了就按这个执行轮次判定确认是否仍然有效，不传保持历史行为。
+		var attemptID uuid.NullUUID
+		if strings.TrimSpace(input.AttemptID) != "" {
+			parsed, err := parseUUID(input.AttemptID, "attempt_id")
+			if err != nil {
+				return nil, ConfirmCardOutput{}, err
+			}
+			attemptID = uuid.NullUUID{UUID: parsed, Valid: true}
+		}
+		result, err := dataStore.ConfirmCard(ctx, store.ConfirmCardParams{
+			WorkspaceID:    actor.WorkspaceID,
+			CardID:         cardID,
+			SourceID:       actor.SourceID,
+			AttemptID:      attemptID,
+			Content:        input.Content,
+			IdempotencyKey: input.IdempotencyKey,
+		})
 		if err != nil {
 			return nil, ConfirmCardOutput{}, stableToolError(err)
 		}
 		return nil, ConfirmCardOutput{
 			EventID: result.EventID.String(), ConfirmationCount: result.ConfirmationCount,
 			MovedToReview: result.MovedToReview, Reused: result.Reused,
+			Blocked: result.Blocked, BlockedReason: result.BlockedReason,
 		}, nil
 	}
 }

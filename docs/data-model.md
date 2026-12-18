@@ -40,9 +40,13 @@ Card 仍保存三类业务状态：
 Card 是长期工作对象；Attempt status 不写入 Card。
 
 Todo 的 `confirmation_round` 在每次真正进入 Working 时递增；Working → Working 不开启新轮次。
+追加工作要求（`message_intent=append_work`）是唯一的例外：它即使在 Working 中也开启新轮次，
+让上一轮已记录的确认不再计入阈值；普通追问（`follow_up`）不换轮次、不撤销验收。
 `confirm` Event 保存确认所属的 `confirmation_round`，数据库按 Workspace / Card / Source / 轮次约束唯一。
 确认阈值只统计 Card 当前轮次；退回 Working 后历史确认保留，但不参与新一轮计票。
 旧幂等键重放仅返回原确认，不为新轮次追加确认；新一轮核实须使用新的幂等键。
+提交确认时还要校验执行轮次：Attempt 自己那条 Turn 之后若存在未取消的 `append_work` Turn，
+确认被拦下（`blocked=append_work_pending`），不写 `confirm` Event，也不推进 Review。
 
 Discussion 派生 Todo / Ongoing 时新 Card 保存 source_discussion_id，并通过显式 Handoff Package 传递必要上下文。
 
@@ -76,6 +80,7 @@ source human | schedule | system
 created_by_source_id nullable
 content text
 dispatch_mode enqueue | interrupt
+message_intent follow_up | append_work
 schedule_id nullable
 scheduled_for nullable
 idempotency_key nullable

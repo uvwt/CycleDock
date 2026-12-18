@@ -40,6 +40,7 @@ type ToolGuardDecision struct {
 // 外部入口配置写操作，故意不列入白名单，受既有安全机制约束。
 var safeReadOnlyToolNames = map[string]bool{
 	"reply_message":                    true,
+	"web_search":                       true,
 	"search_mcp_tools":                 true,
 	"cycledock_list_schedules":         true,
 	"cycledock_create_schedule":        true,
