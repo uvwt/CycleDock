@@ -38,6 +38,7 @@ import type {
   Workspace,
   DoneCardsPaged,
   CardTimelinePaged,
+  RecentChat,
   TraceOverview,
   TraceEventsResponse,
   ToolApproval,
@@ -159,6 +160,8 @@ export const api = {
     request<Project>(`/projects/${id}`, "PATCH", value),
   cards: (project: string, all = false) =>
     request<Card[]>(`/projects/${project}/cards${all ? "?all=true" : ""}`),
+  recentChats: (project: string) =>
+    request<RecentChat[]>(`/projects/${project}/recent-chats`),
   projectDoneCards: (project: string, limit = 30, offset = 0) =>
     request<DoneCardsPaged>(
       `/projects/${project}/cards/done?limit=${encodeURIComponent(String(limit))}&offset=${encodeURIComponent(String(offset))}`,

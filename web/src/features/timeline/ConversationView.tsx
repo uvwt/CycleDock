@@ -258,6 +258,10 @@ export type ChoiceSelection = {
 };
 
 const MAX_QUOTE_JUMP_HISTORY_PAGES = 10;
+/** 「最近聊过」定位本人发言的回溯页数上限：定时任务会堆很多非本人消息，需要比引用跳转更大的预算。 */
+const MAX_RECENT_CHAT_ANCHOR_PAGES = 60;
+/** 「最近聊过」定位时给卡片详情里 has_more_before 留的到位时间；到点仍找不到才判为找不到。 */
+const FOCUS_MESSAGE_SETTLE_MS = 500;
 
 type ExecutionActions = {
   retryingAttemptID?: string;
@@ -1576,6 +1580,7 @@ export function ConversationView({
   onSelectionQuoteChange,
   unreadDividerAfterSequence = null,
   onNearBottomChange,
+  focusMessage = null,
   ...actions
 }: {
   card?: Card;
@@ -1597,6 +1602,8 @@ export function ConversationView({
   unreadDividerAfterSequence?: number | null;
   /** 向外同步消息列表是否接近底部，供翻看历史时判断新到消息是否触发未读分隔符。 */
   onNearBottomChange?: (nearBottom: boolean) => void;
+  /** 「最近聊过」点选带来的定位请求：回到本人那条发言并把视图居中，而不是停在最新消息。 */
+  focusMessage?: { eventID: string; nonce: string } | null;
 } & ExecutionActions) {
   const { t } = useTranslation();
   const bottom = useRef<HTMLDivElement>(null);
@@ -2140,7 +2147,10 @@ export function ConversationView({
     });
 
   const handleJumpToEvent = useCallback(
-    async (eventID: string) => {
+    async (
+      eventID: string,
+      maxHistoryPages = MAX_QUOTE_JUMP_HISTORY_PAGES,
+    ) => {
       if (!eventID) return;
       const requestID = ++jumpRequestRef.current;
 
@@ -2161,7 +2171,7 @@ export function ConversationView({
         return;
       }
 
-      for (let page = 0; page < MAX_QUOTE_JUMP_HISTORY_PAGES; page++) {
+      for (let page = 0; page < maxHistoryPages; page++) {
         if (jumpRequestRef.current !== requestID) return;
         if (!hasMoreBeforeRef.current || !onLoadMoreBeforeRef.current) break;
         if (list.current) {
@@ -2186,6 +2196,50 @@ export function ConversationView({
     },
     [findEventElement, flashTargetMessage, t],
   );
+
+  // 「最近聊过」点选进来：先把吸底状态让出来，再定位本人那条发言。
+  // 复用引用跳转的查找逻辑，因此即使消息还没被加载进首屏也能往回翻页找回，
+  // 也不受「打开会话一律停在最新消息」的吸底逻辑覆盖。
+  const focusMessageEventID = focusMessage?.eventID ?? "";
+  const focusMessageNonce = focusMessage?.nonce ?? "";
+  const handledFocusNonceRef = useRef("");
+  useEffect(() => {
+    if (!focusMessageEventID || events.length === 0) return;
+    const requestKey = `${focusMessageNonce}:${focusMessageEventID}`;
+    if (handledFocusNonceRef.current === requestKey) return;
+
+    // 打开会话时消息可能已经渲染，但「还能不能再往前翻页」取决于卡片详情里的
+    // has_more_before，它比首屏消息晚一拍到位；这个间隙里先别放弃，
+    // 否则会把「历史还在路上」误报成「消息不存在」。
+    const jump = () => {
+      if (handledFocusNonceRef.current === requestKey) return;
+      handledFocusNonceRef.current = requestKey;
+      stick.current = false;
+      void handleJumpToEvent(focusMessageEventID, MAX_RECENT_CHAT_ANCHOR_PAGES);
+    };
+
+    if (findEventElement(focusMessageEventID) || hasMoreBeforeRef.current) {
+      jump();
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      if (handledFocusNonceRef.current === requestKey) return;
+      if (findEventElement(focusMessageEventID) || hasMoreBeforeRef.current) {
+        jump();
+        return;
+      }
+      handledFocusNonceRef.current = requestKey;
+      toast.info(t("未找到原消息，可能已被删除或超出当前会话记录"));
+    }, FOCUS_MESSAGE_SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [
+    focusMessageEventID,
+    focusMessageNonce,
+    events.length,
+    handleJumpToEvent,
+    t,
+  ]);
 
   // 右侧未读浮标：跳到第一条未读消息并闪烁一次，同时把这段未读记为已看过。
   const handleJumpToFirstUnread = () => {
