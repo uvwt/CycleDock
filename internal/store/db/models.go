@@ -459,6 +459,24 @@ type RemoteChannelOutboundCursor struct {
 	UpdatedAt         sqldb.Timestamptz `json:"updated_at"`
 }
 
+type RemoteChannelUndeliveredNotice struct {
+	ID            uuid.UUID         `json:"id"`
+	WorkspaceID   uuid.UUID         `json:"workspace_id"`
+	ChannelID     uuid.UUID         `json:"channel_id"`
+	NoticeKey     string            `json:"notice_key"`
+	Status        string            `json:"status"`
+	Reason        string            `json:"reason"`
+	Label         string            `json:"label"`
+	ItemCount     int32             `json:"item_count"`
+	Important     bool              `json:"important"`
+	Attempts      int32             `json:"attempts"`
+	NextRetryAt   sqldb.Timestamptz `json:"next_retry_at"`
+	FirstFailedAt sqldb.Timestamptz `json:"first_failed_at"`
+	LastFailedAt  sqldb.Timestamptz `json:"last_failed_at"`
+	CreatedAt     sqldb.Timestamptz `json:"created_at"`
+	UpdatedAt     sqldb.Timestamptz `json:"updated_at"`
+}
+
 type Source struct {
 	ID          uuid.UUID         `json:"id"`
 	WorkspaceID uuid.UUID         `json:"workspace_id"`
