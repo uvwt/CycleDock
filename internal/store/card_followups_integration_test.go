@@ -624,6 +624,51 @@ func TestFollowupWaitingWithoutMechanismIsNudged(t *testing.T) {
 	}
 }
 
+// 旧回合留下的等待项不能被新回合的等待声明冒领：只有本回合登记的 watcher 才算数。
+func TestFollowupOldTurnWatcherIsNotAdopted(t *testing.T) {
+	h := newFollowupHarness(t)
+	h.confirmReview(t, "followup-old-watcher")
+	now := time.Now().UTC()
+
+	// 第一个回合（Review 回调）里遗留一个 armed watcher，但不登记任何后续交代。
+	callback := h.startMainChatAttempt(t, now.Add(time.Second))
+	if _, err := h.s.CreateCardWatcher(h.ctx, CreateCardWatcherParams{
+		WorkspaceID: h.f.WorkspaceID, CardID: h.mainChatID,
+		Kind: domain.WatcherKindEvent, MatchKey: "github:uvwt/cycledock:pr:98:ci_completed",
+		Note: "旧回合遗留等待", DispatchMode: domain.DispatchModeEnqueue,
+		ExpiresAt:          now.Add(45 * time.Minute),
+		CreatedBySourceID:  uuid.NullUUID{UUID: h.f.AgentID, Valid: true},
+		CreatedByAttemptID: uuid.NullUUID{UUID: callback.Attempt.ID, Valid: true},
+		IdempotencyKey:     "followup-old-watcher-98",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.publishReply(t, callback, "callback-plain-reply", ReplyMessage{
+		Type: "text", Content: "子任务已进入待验收。", EndTurn: true,
+	})
+	h.completeAttempt(t, callback, now.Add(2*time.Second))
+
+	if processed, err := h.s.ProcessDueCardFollowups(h.ctx, h.f.WorkspaceID, now.Add(10*time.Minute), 10); err != nil || processed != 1 {
+		t.Fatalf("processed=%d err=%v, want 1", processed, err)
+	}
+
+	// 跟催回合：声明在等待，但没有为本回合登记任何新的 watcher。
+	nudge := h.startMainChatAttempt(t, now.Add(11*time.Minute))
+	h.publishReply(t, nudge, "waiting-reply-no-new-watcher", ReplyMessage{
+		Type: "text", Content: "还在等 CI。", EndTurn: true,
+		Followup: &ReplyFollowup{State: followupDeclWaiting, WaitingFor: "PR #98 的 CI"},
+	})
+	h.completeAttempt(t, nudge, now.Add(11*time.Minute+time.Second))
+
+	items := h.listFollowups(t)
+	if items[0].Status != followupStatusOpen || items[0].WatcherID.Valid {
+		t.Fatalf("old turn watcher must not be adopted: %+v", items[0])
+	}
+	if !strings.Contains(items[0].Note, "缺少 watch_event 或复查时间") {
+		t.Fatalf("note=%q", items[0].Note)
+	}
+}
+
 // 没有事件监视时按模型给的复查时间做延迟自唤醒，到点由维护循环叫回主聊天核查。
 func TestFollowupWaitingUsesCheckAfterMinutesAsDelayedWakeup(t *testing.T) {
 	h := newFollowupHarness(t)
@@ -709,5 +754,49 @@ func TestFollowupEvidenceEventMustExistAndMatchObject(t *testing.T) {
 	secondItems := second.listFollowups(t)
 	if secondItems[0].Status != followupStatusAwaitingUser || !strings.Contains(secondItems[0].Note, "不属于本次跟进的对象卡片") {
 		t.Fatalf("foreign event evidence item=%+v", secondItems[0])
+	}
+}
+
+// 轮次从 0 起算的待办（直接以执行中状态落库、没经过 todo→working 的轮次自增）
+// 确认进入待验收时也必须能正常登记跟进，不能因为轮次是 0 就被约束卡住。
+func TestFollowupRegisteredOnZerothConfirmationRound(t *testing.T) {
+	s := requireIntegration(t)
+	f := newFixture(t, s, domain.CardKindTodo)
+	ctx := context.Background()
+	mainChat, _, err := s.EnsureMainDiscussion(ctx, f.WorkspaceID, f.ProjectID, f.HumanID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	autoStart := false
+	created, err := s.GenerateWorkFromDiscussion(ctx, GenerateWorkParams{
+		WorkspaceID: f.WorkspaceID, DiscussionID: mainChat.ID, SourceID: f.AgentID,
+		Kind: domain.CardKindTodo, Title: "零轮次待办", Description: "确认后应登记跟进",
+		RequiredConfirmations: 1, AutoStart: &autoStart,
+		IdempotencyKey: "followup-zero-round-generate",
+	})
+	if err != nil {
+		t.Fatalf("generate work: %v", err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE cards SET todo_state='working' WHERE workspace_id=$1 AND id=$2`, f.WorkspaceID, created.Card.ID); err != nil {
+		t.Fatal(err)
+	}
+	var round int64
+	if err := s.pool.QueryRow(ctx, `SELECT confirmation_round FROM cards WHERE id=$1`, created.Card.ID).Scan(&round); err != nil {
+		t.Fatal(err)
+	}
+	if round != 0 {
+		t.Fatalf("confirmation_round=%d, want 0 for this path", round)
+	}
+
+	confirm, err := s.ConfirmCard(ctx, f.WorkspaceID, created.Card.ID, f.AgentID, "verified", "followup-zero-round-confirm")
+	if err != nil || !confirm.MovedToReview {
+		t.Fatalf("confirm=%+v err=%v", confirm, err)
+	}
+	items, err := s.ListCardFollowups(ctx, f.WorkspaceID, created.Card.ID)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("followups=%+v err=%v, want 1", items, err)
+	}
+	if items[0].Status != followupStatusOpen || items[0].ConfirmationRound != 0 {
+		t.Fatalf("followup=%+v, want open at round 0", items[0])
 	}
 }

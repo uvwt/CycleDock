@@ -8,7 +8,7 @@ CREATE TABLE card_followups (
     project_id uuid NOT NULL,
     supervisor_card_id uuid NOT NULL,
     source_card_id uuid NOT NULL,
-    confirmation_round bigint NOT NULL DEFAULT 1,
+    confirmation_round bigint NOT NULL DEFAULT 0,
     source_turn_id uuid NOT NULL,
     status text NOT NULL,
     declared_state text NOT NULL DEFAULT ''::text,
@@ -28,7 +28,8 @@ CREATE TABLE card_followups (
     CONSTRAINT card_followups_status_check CHECK (
         status = ANY (ARRAY['open'::text, 'waiting'::text, 'awaiting_user'::text, 'settled'::text, 'superseded'::text])
     ),
-    CONSTRAINT card_followups_round_check CHECK (confirmation_round >= 1),
+    -- 与 cards.confirmation_round 同口径：新建卡片从 0 起算，重新进入执行才加一。
+    CONSTRAINT card_followups_round_check CHECK (confirmation_round >= 0),
     CONSTRAINT card_followups_check_count_check CHECK (check_count >= 0),
     -- 同一个子任务在同一主聊天的同一确认轮次只能有一条跟进项；新一轮 Review 走新的轮次。
     CONSTRAINT card_followups_round_uq UNIQUE (workspace_id, supervisor_card_id, source_card_id, confirmation_round)

@@ -454,7 +454,7 @@ func applyFollowupDeclarationTx(
 		return enqueueFollowupNoticeTx(ctx, tx, item, "结案声明未能核实："+note, now)
 
 	case followupDeclWaiting:
-		watcherID, expiresAt, err := latestArmedFollowupWatcherTx(ctx, tx, item)
+		watcherID, expiresAt, err := latestArmedFollowupWatcherTx(ctx, tx, item, attemptID)
 		if err != nil {
 			return err
 		}
@@ -507,20 +507,34 @@ func applyFollowupDeclarationTx(
 	return nil
 }
 
-// latestArmedFollowupWatcherTx 找到这条跟进可见范围内仍然 armed 的等待项。
-// 只接受在跟进项创建之后登记（created_at >= followup.created_at）的 watcher，
-// 避免旧回合留下的等待被新一轮误用。
-func latestArmedFollowupWatcherTx(ctx context.Context, tx *sqldb.Tx, item CardFollowup) (uuid.NullUUID, time.Time, error) {
+// latestArmedFollowupWatcherTx 找到本回合登记、仍然 armed 的等待项。
+// 按「登记它的 Attempt 属于本回合」归属，同回合重试复用的 watcher 也会算数；
+// 旧回合留下的等待不会被新一轮误用。不用原始时间文本比较，
+// 因为 SQLite 里数据库默认写入的毫秒时间与 Go 写入的纳秒时间字符串序不可靠。
+func latestArmedFollowupWatcherTx(ctx context.Context, tx *sqldb.Tx, item CardFollowup, attemptID uuid.UUID) (uuid.NullUUID, time.Time, error) {
+	var turnID uuid.UUID
+	err := tx.QueryRow(ctx, `
+		SELECT turn_id FROM turn_attempts
+		WHERE workspace_id=$1 AND card_id=$2 AND id=$3
+	`, item.WorkspaceID, item.SupervisorCardID, attemptID).Scan(&turnID)
+	if errors.Is(err, sqldb.ErrNoRows) {
+		return uuid.NullUUID{}, time.Time{}, nil
+	}
+	if err != nil {
+		return uuid.NullUUID{}, time.Time{}, err
+	}
 	var watcherID uuid.UUID
 	var expiresAt time.Time
-	err := tx.QueryRow(ctx, `
-		SELECT id, expires_at
-		FROM card_watchers
-		WHERE workspace_id=$1 AND card_id=$2 AND status='armed'
-		  AND created_at >= $3
-		ORDER BY created_at DESC
+	err = tx.QueryRow(ctx, `
+		SELECT w.id, w.expires_at
+		FROM card_watchers w
+		JOIN turn_attempts a
+		  ON a.workspace_id=w.workspace_id AND a.card_id=w.card_id AND a.id=w.created_by_attempt_id
+		WHERE w.workspace_id=$1 AND w.card_id=$2 AND w.status='armed'
+		  AND a.turn_id=$3
+		ORDER BY w.created_at DESC
 		LIMIT 1
-	`, item.WorkspaceID, item.SupervisorCardID, item.CreatedAt).Scan(&watcherID, &expiresAt)
+	`, item.WorkspaceID, item.SupervisorCardID, turnID).Scan(&watcherID, &expiresAt)
 	if errors.Is(err, sqldb.ErrNoRows) {
 		return uuid.NullUUID{}, time.Time{}, nil
 	}

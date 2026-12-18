@@ -6,7 +6,7 @@ CREATE TABLE card_followups (
     project_id TEXT NOT NULL,
     supervisor_card_id TEXT NOT NULL,
     source_card_id TEXT NOT NULL,
-    confirmation_round INTEGER NOT NULL DEFAULT 1,
+    confirmation_round INTEGER NOT NULL DEFAULT 0,
     source_turn_id TEXT NOT NULL,
     status TEXT NOT NULL,
     declared_state TEXT NOT NULL DEFAULT '',
@@ -25,7 +25,8 @@ CREATE TABLE card_followups (
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000000Z', 'now')),
     CONSTRAINT card_followups_pkey PRIMARY KEY (id),
     CONSTRAINT card_followups_status_check CHECK (status IN ('open', 'waiting', 'awaiting_user', 'settled', 'superseded')),
-    CONSTRAINT card_followups_round_check CHECK (confirmation_round >= 1),
+    -- 与 cards.confirmation_round 同口径：新建卡片从 0 起算，重新进入执行才加一。
+    CONSTRAINT card_followups_round_check CHECK (confirmation_round >= 0),
     CONSTRAINT card_followups_check_count_check CHECK (check_count >= 0),
     CONSTRAINT card_followups_round_uq UNIQUE (workspace_id, supervisor_card_id, source_card_id, confirmation_round),
     CONSTRAINT card_followups_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
