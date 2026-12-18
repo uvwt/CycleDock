@@ -128,6 +128,31 @@ type CardDeviceUsage struct {
 	DurationMs   int64     `json:"duration_ms"`
 }
 
+type CardFollowup struct {
+	ID                uuid.UUID         `json:"id"`
+	WorkspaceID       uuid.UUID         `json:"workspace_id"`
+	ProjectID         uuid.UUID         `json:"project_id"`
+	SupervisorCardID  uuid.UUID         `json:"supervisor_card_id"`
+	SourceCardID      uuid.UUID         `json:"source_card_id"`
+	ConfirmationRound int64             `json:"confirmation_round"`
+	SourceTurnID      uuid.UUID         `json:"source_turn_id"`
+	Status            string            `json:"status"`
+	DeclaredState     string            `json:"declared_state"`
+	NextStep          string            `json:"next_step"`
+	Owner             string            `json:"owner"`
+	WaitingFor        string            `json:"waiting_for"`
+	Note              string            `json:"note"`
+	WatcherID         uuid.NullUUID     `json:"watcher_id"`
+	NextCheckAt       sqldb.Timestamptz `json:"next_check_at"`
+	CheckCount        int32             `json:"check_count"`
+	LastCheckAt       sqldb.Timestamptz `json:"last_check_at"`
+	NoticePending     bool              `json:"notice_pending"`
+	ResolvedAttemptID uuid.NullUUID     `json:"resolved_attempt_id"`
+	ResolvedAt        sqldb.Timestamptz `json:"resolved_at"`
+	CreatedAt         sqldb.Timestamptz `json:"created_at"`
+	UpdatedAt         sqldb.Timestamptz `json:"updated_at"`
+}
+
 type CardReadCursor struct {
 	WorkspaceID             uuid.UUID         `json:"workspace_id"`
 	SourceID                uuid.UUID         `json:"source_id"`
