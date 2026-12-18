@@ -5,8 +5,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/uvwt/CycleDock/internal/domain"
 	"github.com/uvwt/CycleDock/internal/store"
+	"github.com/uvwt/CycleDock/internal/websearch"
 )
 
 // builtInToolsFor 返回某类卡种 / 轮次实际挂载的内置工具名（不含按服务可用性附加的
@@ -147,11 +150,22 @@ func TestToolMountingMatrix(t *testing.T) {
 // TestToolMountingCoversEveryDefinition 保证矩阵对每个内置工具给出明确归属：
 // 任何工具在四类卡里至少有一类能挂载，也不存在声明了却永远挂不上、或跨卡泄漏的遗漏。
 func TestToolMountingCoversEveryDefinition(t *testing.T) {
+	// web_search 是否挂载取决于部署侧是否配置了搜索服务商，
+	// 矩阵用已配置的运行时验证它在常规卡种上有明确归属。
+	t.Setenv("TAVILY_API_KEY", "fixture-"+uuid.NewString())
+	t.Setenv("EXA_API_KEY", "")
+	t.Setenv("FIRECRAWL_API_KEY", "")
+	t.Setenv(websearch.EnvEnabled, "")
+	t.Setenv(websearch.EnvProviders, "")
+	configured, err := websearch.NewFromEnv()
+	if err != nil {
+		t.Fatalf("build web search service: %v", err)
+	}
 	seen := map[string]bool{}
 	for _, kind := range []domain.CardKind{
 		domain.CardKindDiscussion, domain.CardKindTodo, domain.CardKindOngoing,
 	} {
-		for _, name := range builtInToolsFor(t, store.AgentCardContext{CardKind: kind}) {
+		for _, name := range builtInToolNamesWithWebSearch(t, store.AgentCardContext{CardKind: kind}, configured) {
 			seen[name] = true
 		}
 	}

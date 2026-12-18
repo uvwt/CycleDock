@@ -174,6 +174,7 @@ func (r *Runner) RunAttempt(ctx context.Context, claim store.AttemptClaim) (runE
 		triggerCreateCache: newTriggerCreateCache(),
 		live:               liveForAttempt,
 		activeModel:        llm.ActiveModel,
+		webSearch:          r.webSearch,
 	}
 	tools, err := buildADKTools(toolRuntime)
 	if err != nil {

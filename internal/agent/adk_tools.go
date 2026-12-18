@@ -30,6 +30,7 @@ import (
 	"github.com/uvwt/CycleDock/internal/modelclient"
 	"github.com/uvwt/CycleDock/internal/realtime"
 	"github.com/uvwt/CycleDock/internal/store"
+	"github.com/uvwt/CycleDock/internal/websearch"
 )
 
 const (
@@ -72,6 +73,7 @@ type attemptToolRuntime struct {
 	triggerCreateCache *triggerCreateCache
 	live               *realtime.Hub
 	activeModel        func() string
+	webSearch          *websearch.Service
 }
 
 func (r attemptToolRuntime) activeModelName() string {
@@ -92,9 +94,16 @@ func buildADKTools(runtime attemptToolRuntime) ([]tool.Tool, error) {
 	// 卡种与轮次决定模型能看见的内置工具；具体读写权限仍由各工具 handler 与 Domain 校验，挂载面只收窄可见范围。
 	filtered := make([]modelclient.ToolDefinition, 0, len(definitions))
 	for _, definition := range definitions {
-		if toolMountedForTurn(runtime.context, definition.Function.Name) {
-			filtered = append(filtered, definition)
+		name := definition.Function.Name
+		if !toolMountedForTurn(runtime.context, name) {
+			continue
 		}
+		// 联网搜索必须由部署侧配置了至少一个搜索服务商才挂载；
+		// 未配置时直接对模型隐藏，避免诱导无效调用或向用户展示空能力。
+		if name == "web_search" && !runtime.webSearch.Available() {
+			continue
+		}
+		filtered = append(filtered, definition)
 	}
 	definitions = filtered
 	if runtime.artifactService != nil {
@@ -192,6 +201,8 @@ func (r attemptToolRuntime) internalHandler(
 		return r.searchMCPToolsTool, nil
 	case "call_mcp_tool":
 		return r.callMCPToolTool, nil
+	case "web_search":
+		return r.webSearchTool, nil
 	case "cycledock_list_schedules":
 		return r.listSchedulesTool, nil
 	case "cycledock_create_schedule":
@@ -1163,6 +1174,37 @@ func int64Arg(args map[string]any, key string) int64 {
 		return parsed
 	default:
 		return 0
+	}
+}
+
+func (r attemptToolRuntime) webSearchTool(ctx adkagent.Context, args map[string]any) (map[string]any, error) {
+	if r.webSearch == nil {
+		return map[string]any{"error": "联网搜索未启用：部署环境未配置搜索服务凭据，请联系管理员。"}, nil
+	}
+	response, err := r.webSearch.Search(ctx, stringArg(args, "query"), intArg(args, "max_results"))
+	if err != nil {
+		// 输入错误与上游失败都作为工具结果交回模型向用户解释，
+		// 既不中断整轮执行，也不伪造搜索结果。
+		return map[string]any{"error": err.Error()}, nil
+	}
+	return webSearchResultMap(response), nil
+}
+
+func webSearchResultMap(response websearch.Response) map[string]any {
+	results := make([]map[string]any, 0, len(response.Results))
+	for _, item := range response.Results {
+		results = append(results, map[string]any{
+			"title":    item.Title,
+			"url":      item.URL,
+			"snippet":  item.Snippet,
+			"provider": item.Provider,
+		})
+	}
+	return map[string]any{
+		"query":    response.Query,
+		"provider": response.Provider,
+		"results":  results,
+		"notice":   response.Notice,
 	}
 }
 
