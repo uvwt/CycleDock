@@ -435,6 +435,8 @@ let cardWatchers = [
     updated_at: hoursAgo(2.5),
   },
 ];
+// live-handoff 场景下统计卡片详情读取次数，用于在测试中制造可控的拉取延迟。
+let detailReads = 0;
 const cards = [
   {
     id: "discussion-1",
@@ -650,6 +652,26 @@ const events = {
     },
   ],
 };
+// 翻看历史时下方来新消息的场景（仅在 MOCK_SCROLL_SCENARIO=arrivals 时启用，默认 fixture 行为不变）：
+// 先给 todo-1 追加一屏以上的历史消息，滚动起来后才能上翻历史观察右下角入口。
+if (process.env.MOCK_SCROLL_SCENARIO === "arrivals") {
+  const historyCount = Number(process.env.MOCK_SCROLL_HISTORY_EVENTS || 22);
+  const rows = events["todo-1"];
+  for (let index = 0; index < historyCount; index += 1) {
+    rows.push({
+      id: `event-scroll-history-${index}`,
+      sequence: ++seq,
+      type: "comment",
+      content: `历史记录 ${index + 1}：上一轮核对的细节，用来撑开可滚动的时间线高度。`,
+      actor_kind: index % 2 === 0 ? "human" : "cycle_agent",
+      actor_name: index % 2 === 0 ? "测试用户" : "Cycle Agent",
+      created_at: new Date(
+        Date.now() - (historyCount - index) * 60000,
+      ).toISOString(),
+    });
+  }
+}
+
 const failFirstComment = new Set();
 let failNextDiscussionCreate = false;
 let settings = {
@@ -1139,6 +1161,221 @@ http
             if (id === "todo-1") {
               const send = (event, obj) =>
                 res.write(`event: ${event}\ndata: ${JSON.stringify(obj)}\n\n`);
+              if (process.env.MOCK_STREAM_SCENARIO === "live-handoff") {
+                // 收尾交接场景：流式预览 → 正式消息落库 → Attempt 收尾。
+                // 只在该环境变量开启时生效，默认 fixture 行为保持不变。
+                const attemptID = "attempt-running";
+                const replyID = "preview-live";
+                const finalText =
+                  "日志已核对：最近 24 小时没有新的错误，容器重启记录与预期一致。";
+                const trailing = Number(
+                  process.env.MOCK_HANDOFF_TRAILING_EVENTS || 0,
+                );
+                const persistedPreview =
+                  process.env.MOCK_HANDOFF_PERSIST_PREVIEW === "1";
+                const previewEventID = "event-preview-live";
+                const appendPreviewRow = (content, seqValue) => {
+                  const rows = events["todo-1"];
+                  const existing = rows.find(
+                    (item) => item.id === previewEventID,
+                  );
+                  const message = {
+                    type: "text",
+                    content,
+                    preview_id: replyID,
+                    preview: true,
+                  };
+                  if (existing) {
+                    existing.content = content;
+                    existing.message = message;
+                    return seqValue;
+                  }
+                  const sequence = seqValue;
+                  rows.push({
+                    id: previewEventID,
+                    sequence,
+                    attempt_id: attemptID,
+                    type: "message",
+                    actor_kind: "cycle_agent",
+                    actor_name: "Cycle Agent",
+                    content,
+                    message,
+                    created_at: now(),
+                  });
+                  return sequence;
+                };
+                const timers = [
+                  setTimeout(
+                    () =>
+                      send("attempt.started", {
+                        attempt_id: attemptID,
+                        started_at: new Date(Date.now() - 35000).toISOString(),
+                      }),
+                    300,
+                  ),
+                  setTimeout(() => {
+                    if (persistedPreview) {
+                      const sequence = appendPreviewRow("日志已核对：", ++seq);
+                      send("event.created", { sequence });
+                    }
+                    send("reply.preview", {
+                      attempt_id: attemptID,
+                      reply_id: replyID,
+                      order: 1,
+                      text: "日志已核对：",
+                    });
+                  }, 800),
+                  setTimeout(
+                    () => {
+                      if (persistedPreview) appendPreviewRow(finalText, 0);
+                      send("reply.preview", {
+                        attempt_id: attemptID,
+                        reply_id: replyID,
+                        order: 1,
+                        text: finalText,
+                      });
+                    },
+                    1400,
+                  ),
+                  setTimeout(() => {
+                    const eventID = "event-live-final";
+                    // 真实后端可能不回显 preview_id：此时前端只能靠 reply.committed 的 event_id 绑定原位。
+                    const finalMessage =
+                      process.env.MOCK_HANDOFF_FINAL_WITHOUT_PREVIEW_ID === "1"
+                        ? {
+                            type: "text",
+                            content: finalText,
+                            preview: false,
+                            end_turn: true,
+                          }
+                        : {
+                            type: "text",
+                            content: finalText,
+                            preview_id: replyID,
+                            preview: false,
+                            end_turn: true,
+                          };
+                    const previewRow = events["todo-1"].find(
+                      (item) => item.id === previewEventID,
+                    );
+                    // 本批新事件先落地时，正式消息就不是这一批里的第一条，会被逐条放出节奏推迟。
+                    if (process.env.MOCK_HANDOFF_TRAILING_BEFORE === "1") {
+                      for (let index = 0; index < trailing; index += 1) {
+                        events["todo-1"].push({
+                          id: `event-trailing-${index}`,
+                          sequence: ++seq,
+                          attempt_id: attemptID,
+                          type: "progress",
+                          actor_kind: "cycle_agent",
+                          actor_name: "Cycle Agent",
+                          content: `收尾步骤 ${index + 1}`,
+                          created_at: now(),
+                        });
+                      }
+                    }
+                    if (previewRow) {
+                      // 与真实服务端一致：正式提交原地更新同一事件并移除 preview 标记。
+                      previewRow.content = finalText;
+                      previewRow.message = finalMessage;
+                    } else {
+                      events["todo-1"].push({
+                        id: eventID,
+                        sequence: ++seq,
+                        attempt_id: attemptID,
+                        type: "message",
+                        actor_kind: "cycle_agent",
+                        actor_name: "Cycle Agent",
+                        content: finalText,
+                        message: finalMessage,
+                        created_at: now(),
+                      });
+                    }
+                    for (let index = 0; index < trailing; index += 1) {
+                      events["todo-1"].push({
+                        id: `event-trailing-${index}`,
+                        sequence: ++seq,
+                        attempt_id: attemptID,
+                        type: "progress",
+                        actor_kind: "cycle_agent",
+                        actor_name: "Cycle Agent",
+                        content: `收尾步骤 ${index + 1}`,
+                        created_at: now(),
+                      });
+                    }
+                    if (process.env.MOCK_HANDOFF_SKIP_COMMITTED !== "1") {
+                      send("reply.committed", {
+                        attempt_id: attemptID,
+                        reply_id: replyID,
+                        event_id: previewRow ? previewEventID : eventID,
+                      });
+                    }
+                  }, 1800),
+                  setTimeout(
+                    () =>
+                      send("attempt.replied", {
+                        attempt_id: attemptID,
+                        replied: true,
+                      }),
+                    2000,
+                  ),
+                  setTimeout(() => {
+                    const card = cards.find((x) => x.id === id);
+                    if (card) card.current_attempt_status = "completed";
+                    send("attempt.finished", { attempt_id: attemptID });
+                  }, 2300),
+                  setTimeout(() => {
+                    if (process.env.MOCK_HANDOFF_NEXT_ATTEMPT !== "1") return;
+                    const card = cards.find((x) => x.id === id);
+                    if (card) card.current_attempt_status = "running";
+                    send("attempt.started", {
+                      attempt_id: "attempt-next",
+                      started_at: new Date().toISOString(),
+                    });
+                  }, 3000),
+                ];
+                req.on("close", () => timers.forEach(clearTimeout));
+                return;
+              }
+              if (process.env.MOCK_SCROLL_SCENARIO === "arrivals") {
+                // 翻看历史时下方来新消息：按固定节奏把消息追加到时间线，并用 event.created 通知前端刷新。
+                // 仅在显式开启时生效，默认 fixture 行为保持不变。
+                const arrivalDelay = Number(
+                  process.env.MOCK_SCROLL_ARRIVAL_DELAY_MS || 2000,
+                );
+                const arrivalGap = Number(
+                  process.env.MOCK_SCROLL_ARRIVAL_GAP_MS || 400,
+                );
+                const arrivalCount = Number(
+                  process.env.MOCK_SCROLL_ARRIVALS || 2,
+                );
+                let pushed = 0;
+                const pushArrival = () => {
+                  if (res.writableEnded) return;
+                  pushed += 1;
+                  const content = `新到的回复 ${pushed}：这是刚刚到达、位于时间线最底部的新消息。`;
+                  const arrival = {
+                    id: `event-scroll-arrival-${pushed}`,
+                    sequence: ++seq,
+                    type: "message",
+                    content,
+                    actor_kind: "cycle_agent",
+                    actor_name: "Cycle Agent",
+                    created_at: now(),
+                    message: { type: "text", content, end_turn: true },
+                  };
+                  events["todo-1"].push(arrival);
+                  send("event.created", {
+                    card_id: "todo-1",
+                    event_id: arrival.id,
+                  });
+                  if (pushed < arrivalCount) {
+                    setTimeout(pushArrival, arrivalGap);
+                  }
+                };
+                const arrivalTimer = setTimeout(pushArrival, arrivalDelay);
+                req.on("close", () => clearTimeout(arrivalTimer));
+                return;
+              }
               const timers = [
                 setTimeout(
                   () =>
@@ -1171,7 +1408,21 @@ http
             }
             return;
           }
-          if (!rest && req.method === "GET") return data(res, details(id));
+          if (!rest && req.method === "GET") {
+            if (
+              process.env.MOCK_STREAM_SCENARIO === "live-handoff" &&
+              id === "todo-1"
+            ) {
+              detailReads += 1;
+              const delay = Number(
+                process.env.MOCK_HANDOFF_DETAIL_DELAY_MS || 0,
+              );
+              if (detailReads > 1 && delay > 0) {
+                await new Promise((resolve) => setTimeout(resolve, delay));
+              }
+            }
+            return data(res, details(id));
+          }
           if (rest === "timeline" && req.method === "GET") {
             const beforeSeq = Number(
               url.searchParams.get("before_sequence") || Number.MAX_SAFE_INTEGER,
