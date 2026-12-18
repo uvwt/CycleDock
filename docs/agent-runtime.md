@@ -131,6 +131,7 @@ Artifact 使用 ADK artifact.Service 兼容的 versioned PostgreSQL 实现，sco
 - MCP 按服务独立接入。单个服务初始化、工具发现或 NexusDock bootstrap 失败时，只移除该服务的能力，普通对话与其他已连接工具继续执行。连接故障只记后台日志，不生成对话气泡。模型收到能力限制但不主动或逐轮重复报告；只有用户请求确实依赖故障服务时才说明限制，不得声称完成相关操作。取消或被替代的 Attempt 仍按原有写保护处理，不因降级继续执行。
 - NexusDock 第一方设备操作与记忆工具（`exec_command`、`recall_search` 等）继续作为 Native Tools 直接挂载，不走外部按需发现。
 - CycleDock 内置系统工具（`reply_message`、`cycledock_*`）保持原有直接挂载调用方式。
+- 内置联网搜索 `web_search` 由 `internal/websearch` 提供统一服务商抽象，仅在部署侧配置了至少一个搜索服务商凭据时挂载；配置、路由、冷却与不可信内容边界见 `docs/web-search.md`。
 - 外部 MCP 工具目录支持连接级与全局刷新，在服务端动态增删工具或本地工具缺失时按需重查，避免使用无限期过期的定义。
 
 ### 8.4 跨卡片查阅与委派隔离

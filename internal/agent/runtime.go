@@ -20,6 +20,7 @@ import (
 	"github.com/uvwt/CycleDock/internal/nexusdock"
 	"github.com/uvwt/CycleDock/internal/realtime"
 	"github.com/uvwt/CycleDock/internal/store"
+	"github.com/uvwt/CycleDock/internal/websearch"
 )
 
 type RunnerConfig struct {
@@ -32,6 +33,7 @@ type RunnerConfig struct {
 	ModelAuth         *modelauth.Service
 	NexusDock         *nexusdock.Service
 	Live              *realtime.Hub
+	WebSearch         *websearch.Service
 }
 
 type Runner struct {
@@ -42,6 +44,7 @@ type Runner struct {
 	attachments              *attachments.Service
 	modelAuth                *modelauth.Service
 	nexusDock                *nexusdock.Service
+	webSearch                *websearch.Service
 	live                     *realtime.Hub
 	logger                   *slog.Logger
 	publicBaseURL            string
@@ -80,6 +83,7 @@ func NewRunner(
 		attachments:              config.Attachments,
 		modelAuth:                config.ModelAuth,
 		nexusDock:                config.NexusDock,
+		webSearch:                config.WebSearch,
 		live:                     config.Live,
 		heartbeatInterval:        config.HeartbeatInterval,
 		leaseDuration:            config.LeaseDuration,
