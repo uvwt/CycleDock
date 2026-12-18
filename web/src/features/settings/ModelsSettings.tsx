@@ -312,7 +312,7 @@ function SortableRouteEditor({
     ) : (
       <span
         className="shrink-0 text-[11px] leading-tight text-muted-foreground"
-        title="尚未拿到档位证据（上游没声明、后缀探测没识别成功），可在高级设置里手填支持的档位"
+        title="尚未拿到档位证据（上游没声明），可以手填这条路由支持的档位；手填后即可在聊天里选择"
         data-testid="reasoning-effort-unknown"
       >
         档位:未知
@@ -397,9 +397,8 @@ function SortableRouteEditor({
         api_key_env: route.api_key_env,
         route_id: route.id,
         reasoning_effort: route.reasoning_effort || "",
-        // 与服务端保存路径同一份草稿：没保存先测连接时也要带上后缀兼容勾选，
-        // 否则测出来的下发方式和真正聊天会不一致。
-        reasoning_suffix_compatible: route.reasoning_suffix_compatible,
+        // 测试连接与保存共用同一套证据推导：有档位证据就按标准 reasoning_effort 测，
+        // 存量后缀路由仍按已落库的下发方式测，不需要用户先勾选任何开关。
       }),
     onSuccess: (result) =>
       toast[result.ok ? "success" : "warning"](result.message),
@@ -536,9 +535,8 @@ function SortableRouteEditor({
                   api_key: "",
                   api_key_env: selected.api_key_env,
                   api_key_configured: selected.api_key_configured,
-                  // 换服务商后同一个模型名就不再是同一个模型：旧的 CPA 后缀授权与档位都要重新判定，
-                  // 不然同名普通模型会继承上一个服务商的授权。
-                  reasoning_suffix_compatible: undefined,
+                  // 换服务商后同一个模型名就不再是同一个模型：旧的档位证据与下发方式都要重新判定，
+                  // 不然同名普通模型会继承上一个服务商的档位。
                   reasoning_effort: undefined,
                   reasoning_levels: undefined,
                   reasoning_levels_manual: undefined,
@@ -665,27 +663,6 @@ function SortableRouteEditor({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          {!subscription && (
-            // 只有用户确认过的路由才允许拼 CPA 后缀：同名模型本身不算证据。
-            <label
-              className="flex cursor-pointer items-center gap-1.5 text-muted-foreground"
-              title="勾选后按 CPA 的 gpt-6.3-astra(high) 写法下发档位；不勾选时只用上游声明的标准字段"
-            >
-              <input
-                type="checkbox"
-                className="h-3.5 w-3.5 accent-primary"
-                checked={Boolean(route.reasoning_suffix_compatible)}
-                onChange={(event) =>
-                  onChange({
-                    ...route,
-                    reasoning_suffix_compatible: event.target.checked,
-                  })
-                }
-                data-testid="reasoning-suffix-compatible"
-              />
-              <span>模型名后缀档位</span>
-            </label>
-          )}
           <Button
           type="button"
           variant="ghost"
@@ -728,7 +705,8 @@ function SortableRouteEditor({
             />
           </Field>
           <p className="text-[11px] leading-relaxed text-muted-foreground">
-            手填优先于自动识别，清空即回到自动（先看上游声明，再看后缀探测）。
+            手填优先于自动识别，清空即回到自动。手填或上游声明之后，聊天里选中档位就按标准
+            reasoning_effort 字段下发、模型 ID 不变；只有历史遗留的模型名后缀路由继续沿用原写法。
             可用取值：low（低）、medium（中）、high（高）、xhigh（极高）、max（最高）。
             当前档位来源：{reasoningSourceLabel(routeReasoningSource(route, matchedCatalogModel))}。
           </p>
@@ -1336,8 +1314,6 @@ export function ModelsSettings() {
         reasoning_effort: r.reasoning_effort || "",
         // 手填档位随保存一起提交：显式空字符串表示清空、回到自动识别。
         reasoning_levels_manual: (r.reasoning_levels_manual ?? []).join(", "),
-        // 路由级兼容选择必须随保存一起提交，否则后端只能靠历史证据推断。
-        reasoning_suffix_compatible: r.reasoning_suffix_compatible,
       }));
       return api.saveAgent({
         builtin_agent_enabled: draft.builtin_agent_enabled,

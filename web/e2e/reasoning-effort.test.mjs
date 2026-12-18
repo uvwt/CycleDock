@@ -135,6 +135,33 @@ test("手填档位优先展示，来源标成手填，并回显已保存的输�
   assert.match(html, /手填/);
 });
 
+test("设置页不再出现「模型名后缀档位」勾选框，存量后缀路由也不展示", () => {
+  const html = renderSettings([
+    route({
+      id: "route-legacy-suffix",
+      model: "gpt-6.3-astra",
+      reasoning_levels: ["low", "medium", "high"],
+      reasoning_levels_source: "manual",
+      reasoning_levels_manual: ["low", "medium", "high"],
+      reasoning_effort: "high",
+      reasoning_suffix_compatible: true,
+    }),
+    route({
+      id: "route-fresh",
+      model: "deepseek-v4.1-flash",
+      reasoning_levels: ["low", "high"],
+      reasoning_levels_source: "manual",
+      reasoning_levels_manual: ["low", "high"],
+    }),
+  ]);
+
+  assert.doesNotMatch(html, /data-testid="reasoning-suffix-compatible"/);
+  assert.doesNotMatch(html, /模型名后缀档位/);
+  // 有档位证据就能选档，不需要先勾任何开关
+  const selects = html.match(/data-testid="reasoning-effort-select"/g) || [];
+  assert.equal(selects.length, 2);
+});
+
 test("多路由各看各的能力，档位不串到相邻路由", () => {
   const html = renderSettings([
     route({

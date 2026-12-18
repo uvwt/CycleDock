@@ -1,7 +1,7 @@
 """思考档位的浏览器校验与截图（对 e2e/mock-server.mjs 夹具，不是真实上游）。
 
-覆盖新语义：没有档位证据时显示「未知」并保留手填入口；手填优先于自动识别；
-清空手填后回到自动结果。桌面与窄屏用同一份构建、同一份夹具。
+覆盖新语义：设置页不再有「模型名后缀档位」勾选步骤；没有档位证据时显示「未知」并保留手填入口；
+手填优先于自动识别；清空手填后回到自动结果。桌面与窄屏用同一份构建、同一份夹具。
 
 用法：node e2e/mock-server.mjs & python e2e/reasoning-effort-proof.py http://127.0.0.1:4188
 """
@@ -67,6 +67,11 @@ class ReasoningEffortProof(unittest.TestCase):
     def test_01_desktop_unknown_with_manual_entry(self):
         page, errors = self.open_settings(1280, 860)
         self.assertEqual(errors, [], "Browser JavaScript errors")
+        # 设置页已取消「模型名后缀档位」勾选：不显示，也不出现在任何位置。
+        self.assertEqual(
+            page.locator('[data-testid="reasoning-suffix-compatible"]:visible').count(), 0
+        )
+        self.assertEqual(page.get_by_text("模型名后缀档位").count(), 0)
         # example-model 没有任何档位证据：显示未知，而不是「不支持」。
         self.select_model(page, "example-model")
         marker = page.locator('[data-testid="reasoning-effort-unknown"]:visible')
@@ -127,6 +132,10 @@ class ReasoningEffortProof(unittest.TestCase):
     def test_03_narrow_unknown_and_manual(self):
         page, errors = self.open_settings(420, 900)
         self.assertEqual(errors, [], "Browser JavaScript errors")
+        self.assertEqual(
+            page.locator('[data-testid="reasoning-suffix-compatible"]:visible').count(), 0
+        )
+        self.assertEqual(page.get_by_text("模型名后缀档位").count(), 0)
         self.select_model(page, CPA_MODEL)
         marker = page.locator('[data-testid="reasoning-effort-unknown"]:visible')
         self.assertEqual(marker.count(), 1)

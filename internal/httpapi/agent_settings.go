@@ -65,7 +65,7 @@ type modelRouteResponse struct {
 	ReasoningLevelsSource string   `json:"reasoning_levels_source,omitempty"`
 	// ReasoningLevelsManual 是用户手填的支持档位；为空表示跟随自动识别结果。
 	ReasoningLevelsManual []string `json:"reasoning_levels_manual,omitempty"`
-	// ReasoningSuffixCompatible 表示该路由已确认接受 CPA 括号后缀（用户手写后缀或显式勾选）。
+	// ReasoningSuffixCompatible 表示该路由当前按 CPA 括号后缀下发（手写旧后缀或已落库 model_suffix）。
 	ReasoningSuffixCompatible bool `json:"reasoning_suffix_compatible"`
 }
 
@@ -271,7 +271,7 @@ func (api *API) saveAgentSettings(w http.ResponseWriter, r *http.Request) {
 			// ReasoningLevelsManual 是用户手填的支持档位（逗号或空白分隔）。
 			// 不传（nil）时沿用已落库的手填结果；传空字符串表示清空，交回自动识别。
 			ReasoningLevelsManual *string `json:"reasoning_levels_manual,omitempty"`
-			// ReasoningSuffixCompatible 是用户对该路由「接受 CPA 模型名括号后缀」的显式选择。
+			// ReasoningSuffixCompatible 是旧的显式开关，设置页已不再提供勾选；保留字段只为老客户端兼容。
 			// 不传（nil）时按手写后缀与已落库结论推导，避免老客户端把已确认的能力清掉。
 			ReasoningSuffixCompatible *bool `json:"reasoning_suffix_compatible,omitempty"`
 		} `json:"routes"`
@@ -414,7 +414,7 @@ func (api *API) saveAgentSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		declaredLevels, declaredKnown := api.readProviderReasoningLevels(r.Context(), reasoningBaseURL, probeAPIKey, modelID)
 		// 括号后缀只对 Chat Completions 有意义；Responses 有正式字段，不需要这条路由级兼容性。
-		// 是否兼容后缀只看证据：手写过的旧后缀、用户显式勾选、或上一版已确认且服务商与模型未变。
+		// 是否兼容后缀只看证据：手写过的旧后缀、调用方显式传入的开关、或上一版已确认且服务商与模型未变。
 		cpaSuffixCompatible := false
 		if reasoningTransport == modelclient.TransportChatCompletions {
 			cpaSuffixCompatible = modelclient.ResolveReasoningSuffixCompatible(
@@ -767,7 +767,7 @@ func (api *API) testAgentProvider(w http.ResponseWriter, r *http.Request) {
 		APIKeyEnv       string `json:"api_key_env"`
 		RouteID         string `json:"route_id"`
 		ReasoningEffort string `json:"reasoning_effort"`
-		// ReasoningSuffixCompatible 与保存请求同一语义：显式选择该路由是否接受 CPA 括号后缀。
+		// ReasoningSuffixCompatible 与保存请求同一语义：显式开关，设置页已不再提供勾选。
 		ReasoningSuffixCompatible *bool `json:"reasoning_suffix_compatible,omitempty"`
 	}
 	if !decodeJSON(w, r, &request) {
