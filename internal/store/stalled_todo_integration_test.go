@@ -69,7 +69,7 @@ func stalledTurnCount(t *testing.T, s *Store, cardID uuid.UUID) int {
 	return count
 }
 
-func stuckStalledTurnContent(t *testing.T, s *Store, cardID uuid.UUID) string {
+func stalledTurnContent(t *testing.T, s *Store, cardID uuid.UUID) string {
 	t.Helper()
 	var content string
 	if err := s.pool.QueryRow(context.Background(), `
@@ -109,7 +109,7 @@ func TestStalledTodoNotifiesMainChatOnceAfterQuietPeriod(t *testing.T) {
 	if got := stalledTurnCount(t, s, mainChatID); got != 1 {
 		t.Fatalf("stalled callbacks after quiet period = %d, want 1", got)
 	}
-	content := stuckStalledTurnContent(t, s, mainChatID)
+	content := stalledTurnContent(t, s, mainChatID)
 	for _, want := range []string{
 		"子任务停住提示", f.CardID.String(), "Normal", "kind=todo", "outcome=stalled",
 		"turn_number=1", "attempt_id=" + attemptID.String(), "last_message_at=",
@@ -504,7 +504,7 @@ func TestStalledTodoRoutesToSourceDiscussionOrFallback(t *testing.T) {
 		if got := stalledTurnCount(t, s, mainChatID); got != 0 {
 			t.Fatalf("stalled callbacks on main chat = %d, want 0", got)
 		}
-		if content := stuckStalledTurnContent(t, s, discussion.Card.ID); !strings.Contains(content, card.ID.String()) {
+		if content := stalledTurnContent(t, s, discussion.Card.ID); !strings.Contains(content, card.ID.String()) {
 			t.Fatalf("source discussion callback missing card id: %s", content)
 		}
 	})
@@ -544,7 +544,7 @@ func TestStalledTodoRoutesToSourceDiscussionOrFallback(t *testing.T) {
 		if got := stalledTurnCount(t, s, fallback.Card.ID); got != 1 {
 			t.Fatalf("stalled callbacks on fallback = %d, want 1", got)
 		}
-		if content := stuckStalledTurnContent(t, s, fallback.Card.ID); !strings.Contains(content, f.CardID.String()) {
+		if content := stalledTurnContent(t, s, fallback.Card.ID); !strings.Contains(content, f.CardID.String()) {
 			t.Fatalf("fallback callback missing card id: %s", content)
 		}
 	})
