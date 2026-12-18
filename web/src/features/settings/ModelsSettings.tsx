@@ -38,6 +38,7 @@ import type {
   ModelCatalogItem,
   ModelLimitsSource,
   ModelRoute,
+  ModelRouteInput,
   Provider,
 } from "../../shared/api/types";
 import { keys, queryClient } from "../../app/query";
@@ -150,14 +151,50 @@ const reasoningLevelLabels: Record<string, string> = {
   max: "最高",
 };
 
-// 思考档位候选只采用后端给出的能力证据（上游 /models 声明或内置受控表）。
-// 没有证据时返回空数组：界面隐藏档位控件，保留手填模型名的原有方式。
+// 思考档位候选只采用后端给出的证据（手填 → 上游 /models 声明 → 后缀探测）。
+// 没有任何证据时返回空数组，界面显示「未知」并提供手填入口，不按模型名猜档位。
 function routeReasoningLevels(
   route: ModelRoute,
   matched?: ModelCatalogItem,
 ): string[] {
+  // 手填优先：还没保存时也要立刻能看到并选择手填的档位。
+  const manual = route.reasoning_levels_manual ?? [];
+  if (manual.length) return manual;
   if (route.reasoning_levels?.length) return route.reasoning_levels;
   return matched?.reasoning_levels ?? [];
+}
+
+// 档位来源：手填优先，其次服务端给出的自动结果（上游声明 / 后缀探测），都没有就是未知。
+// 目录里刚下拉选中的模型还没保存时，档位只能来自目录声明，来源即为上游声明。
+function routeReasoningSource(
+  route: ModelRoute,
+  matched?: ModelCatalogItem,
+): string | undefined {
+  if ((route.reasoning_levels_manual ?? []).length) return "manual";
+  if ((route.reasoning_levels ?? []).length) return route.reasoning_levels_source;
+  if ((matched?.reasoning_levels ?? []).length) {
+    return matched?.reasoning_levels_source ?? "provider";
+  }
+  return route.reasoning_levels_source;
+}
+
+// 手填输入只是给人看的草稿：逗号、顿号、分号或空白分隔，统一转小写后交给后端校验。
+function parseManualReasoningLevels(raw: string): string[] {
+  return raw
+    .split(/[,，、;；\s]+/)
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+const reasoningSourceLabels: Record<string, string> = {
+  manual: "手填",
+  provider: "上游声明",
+  probe: "后缀探测",
+};
+
+function reasoningSourceLabel(source?: string): string {
+  if (!source) return "未知";
+  return reasoningSourceLabels[source] ?? "未知";
 }
 
 function SortableRouteEditor({
@@ -236,6 +273,12 @@ function SortableRouteEditor({
   });
   const [manualInput, setManualInput] = useState(false);
   const [editingLimits, setEditingLimits] = useState(false);
+  const [editingReasoning, setEditingReasoning] = useState(false);
+  // 手填输入框在编辑时用本地草稿（否则每次按键都被规范化回写会跳光标），
+  // 收起面板或重新展开时回落到已保存的规范值。
+  const [manualDraft, setManualDraft] = useState<string | null>(null);
+  const savedManualLevelsText = (route.reasoning_levels_manual ?? []).join(", ");
+  const manualLevelsText = manualDraft ?? savedManualLevelsText;
 
   const catalogModels: ModelCatalogItem[] = subscription
     ? (catalog.data ?? [])
@@ -243,7 +286,7 @@ function SortableRouteEditor({
   const matchedCatalogModel = catalogModels.find(
     (item) => item.id === route.model,
   );
-  // 思考强度紧跟模型名：候选档位按该模型自己的能力解析，不支持时不显示下拉。
+  // 思考强度紧跟模型名：候选档位按该路由自己的证据解析，没有证据时显示「未知」。
   const reasoningLevels = routeReasoningLevels(route, matchedCatalogModel);
   const reasoningEffort = route.reasoning_effort ?? "";
   const reasoningControl =
@@ -269,10 +312,10 @@ function SortableRouteEditor({
     ) : (
       <span
         className="shrink-0 text-[11px] leading-tight text-muted-foreground"
-        title="该模型未声明可选思考档位，继续直接填写模型名"
-        data-testid="reasoning-effort-unsupported"
+        title="尚未拿到档位证据（上游没声明、后缀探测没识别成功），可在高级设置里手填支持的档位"
+        data-testid="reasoning-effort-unknown"
       >
-        档位:不支持
+        档位:未知
       </span>
     );
   const effectiveSource: ModelLimitsSource =
@@ -309,6 +352,8 @@ function SortableRouteEditor({
         model: modelID,
         base_model: undefined,
         reasoning_effort: nextEffort,
+        // 换了模型，旧目标的手填档位不再适用：清掉，回落到新模型的自动识别。
+        reasoning_levels_manual: undefined,
       });
       return;
     }
@@ -317,6 +362,7 @@ function SortableRouteEditor({
       model: modelID,
       base_model: undefined,
       reasoning_effort: nextEffort,
+      reasoning_levels_manual: undefined,
       context_window_tokens: matched?.limits?.context_window_tokens,
       max_input_tokens: matched?.limits?.max_input_tokens,
       max_output_tokens: matched?.limits?.max_output_tokens,
@@ -495,6 +541,7 @@ function SortableRouteEditor({
                   reasoning_suffix_compatible: undefined,
                   reasoning_effort: undefined,
                   reasoning_levels: undefined,
+                  reasoning_levels_manual: undefined,
                 });
               }}
               aria-label="服务商 Endpoint"
@@ -609,6 +656,12 @@ function SortableRouteEditor({
               {limitsSourceLabels[effectiveSource] ?? limitsSourceLabels.unknown}
             </strong>
           </span>
+          <span title="档位能力来源：手填优先，其次上游声明，最后是后缀探测">
+            档位来源:{" "}
+            <strong className="text-foreground" data-testid="reasoning-levels-source">
+              {reasoningSourceLabel(routeReasoningSource(route, matchedCatalogModel))}
+            </strong>
+          </span>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
@@ -637,12 +690,50 @@ function SortableRouteEditor({
           type="button"
           variant="ghost"
           className="h-6 shrink-0 px-2 text-xs text-muted-foreground hover:text-foreground"
+          onClick={() => {
+            setEditingReasoning((prev) => !prev);
+            setManualDraft(null);
+          }}
+          data-testid="reasoning-levels-edit"
+          >
+            {editingReasoning ? "收起档位设置" : "手填档位"}
+          </Button>
+          <Button
+          type="button"
+          variant="ghost"
+          className="h-6 shrink-0 px-2 text-xs text-muted-foreground hover:text-foreground"
           onClick={() => setEditingLimits((prev) => !prev)}
           >
             {editingLimits ? "收起容量设置" : "编辑容量"}
           </Button>
         </div>
       </div>
+
+      {editingReasoning && (
+        <div className="min-w-0 space-y-2 rounded-lg border border-line bg-canvas p-3">
+          <Field label="手填支持的档位">
+            <TextInput
+              value={manualLevelsText}
+              onChange={(event) => {
+                const raw = event.target.value;
+                setManualDraft(raw);
+                onChange({
+                  ...route,
+                  reasoning_levels_manual: parseManualReasoningLevels(raw),
+                });
+              }}
+              placeholder="例如 low, high；留空表示跟随自动识别"
+              aria-label="手填支持的档位"
+              data-testid="reasoning-levels-manual"
+            />
+          </Field>
+          <p className="text-[11px] leading-relaxed text-muted-foreground">
+            手填优先于自动识别，清空即回到自动（先看上游声明，再看后缀探测）。
+            可用取值：low（低）、medium（中）、high（高）、xhigh（极高）、max（最高）。
+            当前档位来源：{reasoningSourceLabel(routeReasoningSource(route, matchedCatalogModel))}。
+          </p>
+        </div>
+      )}
 
       {editingLimits && (
         <div className="min-w-0 space-y-3 rounded-lg border border-line bg-canvas p-3">
@@ -1226,7 +1317,7 @@ export function ModelsSettings() {
     mutationFn: () => {
       if (!draft) throw Error("未加载配置");
       // 显式提取持久化所需字段，避免将只读状态（如 configured、api_credentials）作为未知字段提交
-      const routes = (draft.routes || []).map((r) => ({
+      const routes: ModelRouteInput[] = (draft.routes || []).map((r) => ({
         id: r.id,
         enabled: r.enabled ?? true,
         provider_type: r.provider_type,
@@ -1243,6 +1334,8 @@ export function ModelsSettings() {
         max_output_tokens: r.max_output_tokens,
         limits_source: r.limits_source,
         reasoning_effort: r.reasoning_effort || "",
+        // 手填档位随保存一起提交：显式空字符串表示清空、回到自动识别。
+        reasoning_levels_manual: (r.reasoning_levels_manual ?? []).join(", "),
         // 路由级兼容选择必须随保存一起提交，否则后端只能靠历史证据推断。
         reasoning_suffix_compatible: r.reasoning_suffix_compatible,
       }));

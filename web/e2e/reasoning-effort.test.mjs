@@ -1,4 +1,5 @@
-// 思考强度下拉只按该模型自己的能力显示：有证据才出现档位，没有证据就提示不支持。
+// 思考强度下拉只按该路由自己的证据显示：手填优先、其次上游声明或后缀探测；
+// 完全没有证据时显示「未知」并保留手填入口，不再靠模型名白名单补档位。
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -70,7 +71,7 @@ test("已确认能力的模型显示思考强度下拉，档位来自能力声�
       id: "route-cpa",
       model: "gpt-6.3-astra",
       reasoning_levels: CPA_LEVELS,
-      reasoning_levels_source: "builtin",
+      reasoning_levels_source: "probe",
       reasoning_effort: "high",
     }),
   ]);
@@ -104,14 +105,34 @@ test("能力声明不同时只显示该模型自己的档位", () => {
   assert.doesNotMatch(html, /<option[^>]*>最高<\/option>/);
 });
 
-test("没有能力证据的模型不下发档位控件，明确提示不支持并保留手填模型名", () => {
+test("没有能力证据的模型显示未知档位并给出手填入口", () => {
   const html = renderSettings([
     route({ id: "route-plain", model: "example-model" }),
   ]);
 
   assert.doesNotMatch(html, /data-testid="reasoning-effort-select"/);
-  assert.match(html, /data-testid="reasoning-effort-unsupported"/);
-  assert.match(html, /档位:不支持/);
+  assert.match(html, /data-testid="reasoning-effort-unknown"/);
+  assert.match(html, /档位:未知/);
+  // 未知不等于不支持：仍然可以手填该路由支持的档位。
+  assert.match(html, /data-testid="reasoning-levels-edit"/);
+});
+
+test("手填档位优先展示，来源标成手填，并回显已保存的输入", () => {
+  const html = renderSettings([
+    route({
+      id: "route-manual",
+      model: "deepseek-v4.1-flash",
+      reasoning_levels: ["low", "high", "max"],
+      reasoning_levels_manual: ["low", "high", "max"],
+      reasoning_levels_source: "manual",
+      reasoning_effort: "max",
+    }),
+  ]);
+
+  assert.match(html, /data-testid="reasoning-effort-select"/);
+  assert.match(html, /<option[^>]*>最高<\/option>/);
+  assert.match(html, /data-testid="reasoning-levels-source"/);
+  assert.match(html, /手填/);
 });
 
 test("多路由各看各的能力，档位不串到相邻路由", () => {
@@ -120,7 +141,7 @@ test("多路由各看各的能力，档位不串到相邻路由", () => {
       id: "route-cpa",
       model: "gpt-6.3-astra",
       reasoning_levels: CPA_LEVELS,
-      reasoning_levels_source: "builtin",
+      reasoning_levels_source: "probe",
       reasoning_effort: "high",
     }),
     route({
@@ -133,8 +154,7 @@ test("多路由各看各的能力，档位不串到相邻路由", () => {
   ]);
 
   const selects = html.match(/data-testid="reasoning-effort-select"/g) || [];
-  const unsupported =
-    html.match(/data-testid="reasoning-effort-unsupported"/g) || [];
+  const unknown = html.match(/data-testid="reasoning-effort-unknown"/g) || [];
   assert.equal(selects.length, 1);
-  assert.equal(unsupported.length, 1);
+  assert.equal(unknown.length, 1);
 });

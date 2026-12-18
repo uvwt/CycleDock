@@ -63,6 +63,8 @@ type modelRouteResponse struct {
 	// ReasoningLevels 只在该模型确实有可选档位时出现，前端据此显示或隐藏档位控件。
 	ReasoningLevels       []string `json:"reasoning_levels,omitempty"`
 	ReasoningLevelsSource string   `json:"reasoning_levels_source,omitempty"`
+	// ReasoningLevelsManual 是用户手填的支持档位；为空表示跟随自动识别结果。
+	ReasoningLevelsManual []string `json:"reasoning_levels_manual,omitempty"`
 	// ReasoningSuffixCompatible 表示该路由已确认接受 CPA 括号后缀（用户手写后缀或显式勾选）。
 	ReasoningSuffixCompatible bool `json:"reasoning_suffix_compatible"`
 }
@@ -266,6 +268,9 @@ func (api *API) saveAgentSettings(w http.ResponseWriter, r *http.Request) {
 			MaxOutputTokens     int    `json:"max_output_tokens"`
 			LimitsSource        string `json:"limits_source"`
 			ReasoningEffort     string `json:"reasoning_effort"`
+			// ReasoningLevelsManual 是用户手填的支持档位（逗号或空白分隔）。
+			// 不传（nil）时沿用已落库的手填结果；传空字符串表示清空，交回自动识别。
+			ReasoningLevelsManual *string `json:"reasoning_levels_manual,omitempty"`
 			// ReasoningSuffixCompatible 是用户对该路由「接受 CPA 模型名括号后缀」的显式选择。
 			// 不传（nil）时按手写后缀与已落库结论推导，避免老客户端把已确认的能力清掉。
 			ReasoningSuffixCompatible *bool `json:"reasoning_suffix_compatible,omitempty"`
@@ -372,6 +377,21 @@ func (api *API) saveAgentSettings(w http.ResponseWriter, r *http.Request) {
 			Delivery:  prev.ReasoningDelivery,
 			Levels:    modelclient.SplitReasoningLevels(prev.ReasoningLevels),
 			Source:    prev.ReasoningLevelsSource,
+			Manual:    modelclient.SplitReasoningLevels(prev.ReasoningLevelsManual),
+		}
+		// 手填档位优先于自动识别：本次请求没带这个字段时沿用上一版，带了就按本次内容校验。
+		manualLevels := prior.Manual
+		if route.ReasoningLevelsManual != nil {
+			parsed, parseErr := modelclient.ParseManualReasoningLevels([]string{*route.ReasoningLevelsManual})
+			if parseErr != nil {
+				writeError(w, http.StatusBadRequest, "invalid_reasoning_levels",
+					fmt.Sprintf("reasoning_levels_manual contains an unsupported level: %v", parseErr))
+				return
+			}
+			manualLevels = parsed
+		} else if hasPrev && !prior.SameUpstream(modelID, reasoningBaseURL, reasoningTransport) {
+			// 换了模型或服务商：上一版手填档位属于旧目标，不跟着迁移，避免串档。
+			manualLevels = nil
 		}
 		// 档位能力（支持哪些等级）与下发方式（怎么传下去）是两件事，但必须成对解析、成对落库：
 		// 只留能力不留下发方式，发请求时就会把用户已选的档位悄悄丢掉。
@@ -401,6 +421,21 @@ func (api *API) saveAgentSettings(w http.ResponseWriter, r *http.Request) {
 				route.Model, modelID, reasoningBaseURL, route.ReasoningSuffixCompatible, prior,
 			)
 		}
+		// 自动识别先看上游 /models 声明；没有声明时才考虑后缀校验探测：
+		// 只有路由已确认兼容 CPA 括号后缀、没有手填档位、也没有可沿用的旧探测结论时才探一次。
+		// 探测结果只是“未知时的补充证据”，失败照旧保存配置，不阻断也不误判。
+		var probeLevels []string
+		if cpaSuffixCompatible && len(declaredLevels) == 0 && len(manualLevels) == 0 {
+			reusableProbe := hasPrev &&
+				prior.Source == modelclient.ReasoningSourceProbe &&
+				len(prior.Levels) > 0 &&
+				prior.SameUpstream(modelID, reasoningBaseURL, reasoningTransport)
+			if !reusableProbe {
+				probeLevels = api.probeReasoningLevelsBySuffix(
+					r.Context(), reasoningBaseURL, probeAPIKey, modelID,
+				)
+			}
+		}
 		// 冷启动时 /models 目录不可用属于“能力未知”：同服务、同模型、同协议才成对沿用上一版结论；
 		// 目录读到了却没有声明则属于“确认不支持”，旧的授权到此作废。
 		profile := modelclient.ResolveReasoningProfile(modelclient.ReasoningProfileInput{
@@ -409,12 +444,14 @@ func (api *API) saveAgentSettings(w http.ResponseWriter, r *http.Request) {
 			SuffixCompatible: cpaSuffixCompatible,
 			ProviderLevels:   declaredLevels,
 			ProviderKnown:    declaredKnown,
+			ProbeLevels:      probeLevels,
+			ManualLevels:     manualLevels,
 			Prior:            prior,
 			PriorApplicable:  hasPrev && prior.SameUpstream(modelID, reasoningBaseURL, reasoningTransport),
 		})
 		reasoningLevels, reasoningLevelsSource, reasoningDelivery := profile.Levels, profile.Source, profile.Delivery
-		// 档位必须在已确认的能力范围内，避免把不支持的等级静默保存成“已生效”。
-		if reasoningEffort != "" && !modelclient.SupportsReasoningLevel(reasoningLevels, reasoningEffort) {
+		// 档位必须在实际生效的能力范围内（手填优先），避免把不支持的等级静默保存成“已生效”。
+		if reasoningEffort != "" && !modelclient.SupportsReasoningLevel(profile.EffectiveLevels(), reasoningEffort) {
 			writeError(w, http.StatusBadRequest, "unsupported_reasoning_effort", fmt.Sprintf("Model %q does not support reasoning effort %q.", modelID, reasoningEffort))
 			return
 		}
@@ -550,6 +587,7 @@ func (api *API) saveAgentSettings(w http.ResponseWriter, r *http.Request) {
 			ReasoningEffort:       reasoningEffort,
 			ReasoningLevels:       modelclient.JoinReasoningLevels(reasoningLevels),
 			ReasoningLevelsSource: reasoningLevelsSource,
+			ReasoningLevelsManual: modelclient.JoinReasoningLevels(profile.Manual),
 			ReasoningDelivery:     reasoningDelivery,
 		})
 	}
@@ -767,12 +805,21 @@ func (api *API) testAgentProvider(w http.ResponseWriter, r *http.Request) {
 		probeLevels, probeKnown := api.readProviderReasoningLevels(
 			r.Context(), resolved.baseURL, resolved.apiKey, probeModelID,
 		)
+		// 测试连接与保存走同一套自动识别顺序：目录声明优先，没有声明且确认后缀兼容时才探一次。
+		var probeSuffixLevels []string
+		if probeSuffixCompatible && len(probeLevels) == 0 {
+			probeSuffixLevels = api.probeReasoningLevelsBySuffix(
+				r.Context(), resolved.baseURL, resolved.apiKey, probeModelID,
+			)
+		}
 		probeProfile := modelclient.ResolveReasoningProfile(modelclient.ReasoningProfileInput{
 			Transport:        modelclient.TransportChatCompletions,
 			ModelID:          probeModelID,
 			SuffixCompatible: probeSuffixCompatible,
 			ProviderLevels:   probeLevels,
 			ProviderKnown:    probeKnown,
+			ProbeLevels:      probeSuffixLevels,
+			ManualLevels:     probePrior.Manual,
 			Prior:            probePrior,
 			// 测试连接可能还没保存过这条路由：服务地址或模型变了就不沿用旧结论。
 			PriorApplicable: probePrior.SameUpstream(
@@ -1100,17 +1147,28 @@ func (api *API) agentSettingsToResponse(settings store.AgentSettings) agentSetti
 				credBaseURL = cred.BaseUrl
 			}
 		}
-		// 优先回显保存时解析好的档位：缓存过期或冷启动都不会让下拉变成空的。
-		// 存量路由还没有落库档位时才回查缓存；内置 CPA 受控表只在路由已确认接受后缀时补位。
+		// 实际生效的档位：手填优先，其次保存时落库的自动快照；都没有时回查目录缓存。
+		// 样式上看不到任何模型名白名单：没有证据就是“未知”，前端保留手填入口。
 		reasoningSuffixCompatible := modelclient.RouteReasoningSuffixCompatible(route.Model, route.ReasoningDelivery)
-		reasoningLevels := modelclient.SplitReasoningLevels(route.ReasoningLevels)
-		reasoningLevelsSource := route.ReasoningLevelsSource
-		if len(reasoningLevels) == 0 {
-			reasoningLevels, reasoningLevelsSource = modelclient.ReasoningLevels(
-				api.routeDeclaredReasoningLevels(route.ProviderBaseUrl, credBaseURL, modelID),
-				modelID,
+		manualLevels := modelclient.SplitReasoningLevels(route.ReasoningLevelsManual)
+		reasoningLevels := manualLevels
+		reasoningLevelsSource := ""
+		if len(manualLevels) > 0 {
+			reasoningLevelsSource = modelclient.ReasoningSourceManual
+		} else {
+			// 落库快照要按来源过滤：旧内置表留下的 builtin 快照在升级后立即停用，
+			// 用户不必先重新保存这条路由。
+			reasoningLevels, reasoningLevelsSource = modelclient.StoredReasoningSnapshot(
+				modelclient.SplitReasoningLevels(route.ReasoningLevels),
+				route.ReasoningLevelsSource,
 				reasoningSuffixCompatible,
 			)
+			if len(reasoningLevels) == 0 {
+				reasoningLevels = api.routeDeclaredReasoningLevels(route.ProviderBaseUrl, credBaseURL, modelID)
+				if len(reasoningLevels) > 0 {
+					reasoningLevelsSource = modelclient.ReasoningSourceProvider
+				}
+			}
 		}
 		routes = append(routes, modelRouteResponse{
 			ID:                        route.ID.String(),
@@ -1132,6 +1190,7 @@ func (api *API) agentSettingsToResponse(settings store.AgentSettings) agentSetti
 			ReasoningEffort:           reasoningEffort,
 			ReasoningLevels:           reasoningLevels,
 			ReasoningLevelsSource:     reasoningLevelsSource,
+			ReasoningLevelsManual:     manualLevels,
 			ReasoningSuffixCompatible: reasoningSuffixCompatible,
 		})
 	}

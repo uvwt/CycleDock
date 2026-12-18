@@ -84,6 +84,8 @@ func (api *API) handleError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusForbidden, "workspace_access_denied", "workspace membership is required")
 	case errors.Is(err, domain.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "resource not found")
+	case errors.Is(err, domain.ErrValidation):
+		writeError(w, http.StatusBadRequest, "validation_error", err.Error())
 	case errors.Is(err, domain.ErrIdempotencyMismatch):
 		writeError(w, http.StatusConflict, "idempotency_mismatch", "idempotency key was reused with different content")
 	case errors.Is(err, domain.ErrBuiltInAgentDisabled):

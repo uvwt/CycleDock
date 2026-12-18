@@ -185,55 +185,80 @@ func TestResponsesReasoningEffortField(t *testing.T) {
 	}
 }
 
-func TestReasoningLevelsResolution(t *testing.T) {
+// TestResolveReasoningProfileUsesOnlyExplicitEvidence 覆盖内置模型名档位表退休后的判定：
+// 没有上游声明、没有可用的后缀探测、也没有手填时，任何模型名都拿不到档位。
+func TestResolveReasoningProfileUsesOnlyExplicitEvidence(t *testing.T) {
 	tests := []struct {
-		name             string
-		declared         []string
-		model            string
-		suffixCompatible bool
-		wantLevels       []string
-		wantSource       string
+		name         string
+		input        ReasoningProfileInput
+		wantLevels   []string
+		wantSource   string
+		wantManual   []string
+		wantDelivery string
 	}{
 		{
-			name:       "上游声明的档位按标准顺序整理并丢弃模式类取值",
-			declared:   []string{"HIGH", " low ", "ultra", "persistent"},
-			model:      "some-thinking-model",
-			wantLevels: []string{"low", "high"},
-			wantSource: ReasoningSourceProvider,
+			name: "上游声明的档位按标准顺序整理并丢弃模式类取值",
+			input: ReasoningProfileInput{
+				Transport:      TransportChatCompletions,
+				ModelID:        "some-thinking-model",
+				ProviderLevels: []string{"HIGH", " low ", "ultra", "persistent"},
+				ProviderKnown:  true,
+			},
+			wantLevels:   []string{"low", "high"},
+			wantSource:   ReasoningSourceProvider,
+			wantDelivery: ReasoningDeliveryChatField,
 		},
 		{
-			name:             "CPA 路由确认后缀后，目录未声明也能用受控表档位",
-			model:            "gpt-6.3-astra",
-			suffixCompatible: true,
-			wantLevels:       []string{"low", "medium", "high", "xhigh", "max"},
-			wantSource:       ReasoningSourceBuiltin,
+			name: "确认后缀兼容但没有任何探测证据时仍为未知，不按模型名补表",
+			input: ReasoningProfileInput{
+				Transport:        TransportChatCompletions,
+				ModelID:          "gpt-6.3-astra",
+				SuffixCompatible: true,
+			},
+			wantDelivery: ReasoningDeliveryModelSuffix,
 		},
 		{
-			name:             "带历史后缀的已知模型在确认后缀后命中受控表",
-			model:            "gpt-6.3-astra(high)",
-			suffixCompatible: true,
-			wantLevels:       []string{"low", "medium", "high", "xhigh", "max"},
-			wantSource:       ReasoningSourceBuiltin,
+			name: "后缀探测明确列出的档位是合法证据",
+			input: ReasoningProfileInput{
+				Transport:        TransportChatCompletions,
+				ModelID:          "deepseek-v4.1-flash",
+				SuffixCompatible: true,
+				ProbeLevels:      []string{"low", "medium", "high"},
+			},
+			wantLevels:   []string{"low", "medium", "high"},
+			wantSource:   ReasoningSourceProbe,
+			wantDelivery: ReasoningDeliveryModelSuffix,
 		},
 		{
-			// 审查阻塞项的核心：同名模型不代表同一个服务商。
-			name:  "同名模型但路由未确认 CPA 时不得凭模型 ID 回填档位",
-			model: "gpt-6.3-astra",
-		},
-		{
-			name:  "普通模型没有任何档位",
-			model: "gpt-5.4-mini",
+			name: "手填档位优先于上游声明，并决定下发方式",
+			input: ReasoningProfileInput{
+				Transport:      TransportChatCompletions,
+				ModelID:        "deepseek-v4.1-flash",
+				ProviderLevels: []string{"low", "medium"},
+				ProviderKnown:  true,
+				ManualLevels:   []string{"MAX", " low"},
+			},
+			wantLevels:   []string{"low", "medium"},
+			wantSource:   ReasoningSourceProvider,
+			wantManual:   []string{"low", "max"},
+			wantDelivery: ReasoningDeliveryChatField,
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			levels, source := ReasoningLevels(test.declared, test.model, test.suffixCompatible)
-			if !reflect.DeepEqual(levels, test.wantLevels) {
-				t.Fatalf("levels = %#v, want %#v", levels, test.wantLevels)
+			profile := ResolveReasoningProfile(test.input)
+			if !reflect.DeepEqual(profile.Levels, test.wantLevels) {
+				t.Fatalf("levels = %#v, want %#v", profile.Levels, test.wantLevels)
 			}
-			if source != test.wantSource {
-				t.Fatalf("source = %q, want %q", source, test.wantSource)
+			if profile.Source != test.wantSource {
+				t.Fatalf("source = %q, want %q", profile.Source, test.wantSource)
+			}
+			if !reflect.DeepEqual(profile.Manual, test.wantManual) {
+				t.Fatalf("manual = %#v, want %#v", profile.Manual, test.wantManual)
+			}
+			if profile.Delivery != test.wantDelivery {
+				t.Fatalf("delivery = %q, want %q", profile.Delivery, test.wantDelivery)
 			}
 		})
 	}
@@ -302,7 +327,7 @@ func TestResolveReasoningProfilePairsCapabilityWithDelivery(t *testing.T) {
 			},
 		},
 		{
-			name: "受控表来源的旧档位在取消后缀授权后作废",
+			name: "已退休内置表的旧快照不再作为能力证据",
 			input: ReasoningProfileInput{
 				Transport: TransportChatCompletions,
 				ModelID:   "gpt-6.3-astra",
@@ -312,7 +337,7 @@ func TestResolveReasoningProfilePairsCapabilityWithDelivery(t *testing.T) {
 					Transport: TransportChatCompletions,
 					Delivery:  ReasoningDeliveryModelSuffix,
 					Levels:    []string{"low", "medium", "high", "xhigh", "max"},
-					Source:    ReasoningSourceBuiltin,
+					Source:    legacyReasoningSourceBuiltin,
 				},
 				PriorApplicable: true,
 			},
@@ -493,9 +518,14 @@ func TestChatCompletionsReasoningSurvivesCatalogCacheLoss(t *testing.T) {
 	if got := ResolveReasoningDelivery(TransportChatCompletions, false, []string{"low", "high"}); got != ReasoningDeliveryChatField {
 		t.Fatalf("declared levels delivery = %q, want %q", got, ReasoningDeliveryChatField)
 	}
-	// 未知模型的自定义括号名不当成档位后缀，保持原请求不变。
-	if base, level, ok := SplitLegacyReasoningSuffix("proxy-thinking-model(high)"); ok {
-		t.Fatalf("普通含括号模型名被误判成档位：base=%q level=%q", base, level)
+	// 内置表退休后，手写后缀的识别只按“括号里是不是标准档位”判断：
+	// 标准档位后缀会被拆成基础名 + 档位，非档位的括号内容（例如版本日期）原样保留。
+	if base, level, ok := SplitLegacyReasoningSuffix("proxy-thinking-model(high)"); !ok ||
+		base != "proxy-thinking-model" || level != "high" {
+		t.Fatalf("标准档位后缀未拆分：base=%q level=%q ok=%v", base, level, ok)
+	}
+	if _, _, ok := SplitLegacyReasoningSuffix("gpt-5(2024-06)"); ok {
+		t.Fatal("非档位的括号内容不应被当成档位后缀")
 	}
 }
 
@@ -512,4 +542,54 @@ func startCatalogServer(t *testing.T, body string) string {
 	}))
 	t.Cleanup(server.Close)
 	return server.URL
+}
+
+// TestStoredReasoningSnapshotDropsRetiredBuiltin 读取落库快照时只放行仍然有效的来源：
+// 旧内置表写下的 builtin 快照在升级后立即停用，手填（调用方单独处理）、上游声明与
+// 仍兼容 CPA 后缀的探测结果都要保留。
+func TestStoredReasoningSnapshotDropsRetiredBuiltin(t *testing.T) {
+	tests := []struct {
+		name             string
+		levels           []string
+		source           string
+		suffixCompatible bool
+		wantLevels       []string
+		wantSource       string
+	}{
+		{
+			name: "builtin 快照已退休，不再作为证据", levels: []string{"low", "medium", "high"},
+			source: "builtin", suffixCompatible: true, wantLevels: nil, wantSource: "",
+		},
+		{
+			name: "无法识别的来源按未知处理", levels: []string{"high"},
+			source: "legacy-table", suffixCompatible: true, wantLevels: nil, wantSource: "",
+		},
+		{
+			name: "上游真实声明保留", levels: []string{"high", "low"},
+			source: ReasoningSourceProvider, suffixCompatible: false,
+			wantLevels: []string{"low", "high"}, wantSource: ReasoningSourceProvider,
+		},
+		{
+			name: "仍兼容 CPA 后缀的探测结果保留", levels: []string{"low", "medium", "high"},
+			source: ReasoningSourceProbe, suffixCompatible: true,
+			wantLevels: []string{"low", "medium", "high"}, wantSource: ReasoningSourceProbe,
+		},
+		{
+			name: "后缀授权收回后探测结果失效", levels: []string{"low", "medium", "high"},
+			source: ReasoningSourceProbe, suffixCompatible: false, wantLevels: nil, wantSource: "",
+		},
+		{
+			name: "没有档位就没有来源", levels: nil,
+			source: ReasoningSourceProvider, suffixCompatible: true, wantLevels: nil, wantSource: "",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			levels, source := StoredReasoningSnapshot(tt.levels, tt.source, tt.suffixCompatible)
+			if !reflect.DeepEqual(levels, tt.wantLevels) || source != tt.wantSource {
+				t.Fatalf("StoredReasoningSnapshot(%v, %q, %v) = (%v, %q), want (%v, %q)",
+					tt.levels, tt.source, tt.suffixCompatible, levels, source, tt.wantLevels, tt.wantSource)
+			}
+		})
+	}
 }

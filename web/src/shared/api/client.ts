@@ -58,6 +58,7 @@ import type {
   ProjectPrimaryPushRoute,
   WeixinLoginSession,
   QRConnectSession,
+  AgentSettingsInput,
 } from "./types";
 
 export class APIError extends Error {
@@ -294,6 +295,7 @@ export const api = {
     request<{
       preferred_reasoning_effort: string;
       reasoning_levels?: string[];
+      reasoning_levels_source?: "provider" | "probe" | "manual";
       route_default_reasoning_effort?: string;
     }>(`/cards/${cardID}/reasoning-effort`, "PUT", { reasoning_effort }),
   deleteCard: (id: string) => request<void>(`/cards/${id}`, "DELETE"),
@@ -471,12 +473,8 @@ export const api = {
     request<void>(`/cards/${id}/schedules/${schedule}`, "DELETE"),
   agentStatus: () => request<AgentStatus>("/agent/status"),
   agentSettings: () => request<AgentSettings>("/agent/settings"),
-  saveAgent: (
-    x: Omit<
-      AgentSettings,
-      "configured" | "source_id" | "api_credentials" | "builtin_agent_runtime_enabled"
-    >,
-  ) => request<AgentSettings>("/agent/settings", "PUT", x),
+  saveAgent: (x: AgentSettingsInput) =>
+    request<AgentSettings>("/agent/settings", "PUT", x),
   setBuiltInAgentEnabled: (enabled: boolean) =>
     request<AgentSettings>("/agent/builtin-agent", "PUT", { enabled }),
   toolGuard: () => request<ToolGuardSettings>("/agent/tool-guard"),
