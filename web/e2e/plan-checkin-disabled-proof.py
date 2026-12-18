@@ -32,6 +32,19 @@ DISABLED_TITLE = "每周磁盘清理"
 NO_RECORD_ID = "ongoing-proof-no-record"
 NO_RECORD_TITLE = "月度对账"
 
+# 运行中优先级的四张对照卡：运行中+需留意 / 运行结束仍需留意 / 运行结束恢复健康 / 关闭巡检仍在运行。
+RUNNING_BADGE = '[data-testid="plan-running-badge"]'
+RUNNING_TEXT = "正在执行"
+FIXTURE_CARD_ID = "ongoing-1"
+RUN_WARN_ID = "ongoing-proof-run-warn"
+RUN_WARN_TITLE = "磁盘空间巡检"
+DONE_WARN_ID = "ongoing-proof-done-warn"
+DONE_WARN_TITLE = "证书到期巡检"
+DONE_OK_ID = "ongoing-proof-done-ok"
+DONE_OK_TITLE = "备份恢复演练"
+OFF_RUN_ID = "ongoing-proof-off-run"
+OFF_RUN_TITLE = "日志归档"
+
 
 def overlap(a, b):
     return not (
@@ -106,6 +119,83 @@ def install_fixture(page):
     page.route(re.compile(r"/api/v1/projects/[^/]+/schedules$"), schedules)
 
 
+def install_running_fixture(page):
+    """追加四张运行中优先级的对照卡，其余数据仍由隔离 fixture 提供。"""
+
+    def json_response(route, payload):
+        response = route.fetch()
+        headers = dict(response.headers)
+        headers["content-type"] = "application/json; charset=utf-8"
+        route.fulfill(
+            status=response.status, headers=headers, body=json.dumps(payload)
+        )
+
+    cases = [
+        # 运行中 + 上次巡检需留意：运行标识必须主显
+        (
+            RUN_WARN_ID,
+            RUN_WARN_TITLE,
+            "检查各节点剩余磁盘",
+            {"health": "warning", "checkin_disabled": False,
+             "current_attempt_status": "running"},
+        ),
+        # 运行结束，最新巡检仍是需留意：恢复完整警告徽章
+        (
+            DONE_WARN_ID,
+            DONE_WARN_TITLE,
+            "核对即将过期的证书",
+            {"health": "warning", "checkin_disabled": False,
+             "current_attempt_status": "completed"},
+        ),
+        # 运行结束且最新巡检恢复健康：显示正常，不再提示需留意
+        (
+            DONE_OK_ID,
+            DONE_OK_TITLE,
+            "验证最近一次备份可恢复",
+            {"health": "healthy", "checkin_disabled": False,
+             "current_attempt_status": "completed"},
+        ),
+        # 关闭巡检仍能看到运行标识与关闭提示；关闭前的旧健康结果不泄露
+        (
+            OFF_RUN_ID,
+            OFF_RUN_TITLE,
+            "归档历史日志",
+            {"health": "critical", "checkin_disabled": True,
+             "current_attempt_status": "running"},
+        ),
+    ]
+
+    def cards(route):
+        items = route.fetch().json()
+        seed = next(item for item in items if item["id"] == "ongoing-1")
+        extra = []
+        for card_id, title, description, overrides in cases:
+            card = dict(seed)
+            card.update({"id": card_id, "title": title, "description": description})
+            card.update(overrides)
+            extra.append(card)
+        json_response(route, items + extra)
+
+    def schedules(route):
+        items = route.fetch().json()
+        seed = next(item for item in items if item["card_id"] == "ongoing-1")
+        extra = [
+            dict(
+                seed,
+                id=f"schedule-{card_id}",
+                card_id=card_id,
+                card_title=title,
+                ongoing_state="active",
+                enabled=True,
+            )
+            for card_id, title, _description, _overrides in cases
+        ]
+        json_response(route, items + extra)
+
+    page.route(re.compile(r"/api/v1/projects/[^/]+/cards$"), cards)
+    page.route(re.compile(r"/api/v1/projects/[^/]+/schedules$"), schedules)
+
+
 class PlanCheckinDisabledProof(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -117,11 +207,11 @@ class PlanCheckinDisabledProof(unittest.TestCase):
         cls.browser.close()
         cls.engine.stop()
 
-    def open_plans(self, width, height):
+    def open_plans(self, width, height, install=install_fixture):
         page = self.browser.new_page(viewport={"width": width, "height": height})
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
-        install_fixture(page)
+        install(page)
         page.goto(PLANS_URL)
         page.locator("main button").filter(has_text=ENABLED_TITLE).first.wait_for()
         # 关掉首页的通知授权浮层，避免挡住截图里的列表
@@ -289,6 +379,134 @@ class PlanCheckinDisabledProof(unittest.TestCase):
         self.assertEqual(row.locator(TAG).count(), 0)
         self.assertEqual(row.locator('[data-health-status="healthy"]').count(), 1)
 
+        self.assertEqual(errors, [], "Browser JavaScript errors")
+        page.close()
+
+
+    def style_of(self, locator, prop):
+        return locator.evaluate(
+            "(el, prop) => getComputedStyle(el)[prop]", prop
+        )
+
+    def assert_running_is_primary(self, page, row, label):
+        """运行标识必须排在「需留意」前面，并且是唯一带底色的主显标识。"""
+        badge = row.locator(RUNNING_BADGE)
+        self.assertEqual(badge.count(), 1, f"{label}：应有运行标识")
+        self.assertEqual(badge.inner_text().strip(), RUNNING_TEXT)
+        warning = row.locator('[data-health-status="warning"]')
+        self.assertEqual(warning.count(), 1, f"{label}：警告不能被清除")
+        self.assertIn("需留意", warning.inner_text())
+        # 主次顺序：绿色运行标识在左，警告只在它后面当次要提示
+        self.assertLess(
+            badge.bounding_box()["x"],
+            warning.bounding_box()["x"],
+            f"{label}：运行标识应排在「需留意」之前",
+        )
+        badge_bg = self.style_of(badge, "backgroundColor")
+        warn_bg = self.style_of(warning, "backgroundColor")
+        self.assertNotEqual(badge_bg, warn_bg, f"{label}：运行标识与警告需区分主次")
+        self.assertRegex(
+            warn_bg, r"^(transparent|rgba\(0, 0, 0, 0\))$", f"{label}：警告降为无底色提示"
+        )
+        self.assertEqual(
+            self.style_of(warning, "borderTopWidth"),
+            "0px",
+            f"{label}：警告降为无描边提示",
+        )
+
+    def test_desktop_running_indicator_beats_last_checkin_warning(self):
+        page, errors = self.open_plans(1280, 860, install=install_running_fixture)
+
+        run_warn = self.plan_row(page, RUN_WARN_TITLE)
+        run_warn.wait_for()
+        self.assert_running_is_primary(page, run_warn, "定时列表")
+
+        # 运行结束仍是需留意：运行标识消失，完整警告徽章回来
+        done_warn = self.plan_row(page, DONE_WARN_TITLE)
+        self.assertEqual(done_warn.locator(RUNNING_BADGE).count(), 0)
+        warn = done_warn.locator('[data-health-status="warning"]')
+        self.assertEqual(warn.count(), 1)
+        self.assertNotRegex(
+            self.style_of(warn, "backgroundColor"),
+            r"^(transparent|rgba\(0, 0, 0, 0\))$",
+            "运行结束后警告应恢复完整徽章",
+        )
+
+        # 运行结束恢复健康：显示正常，不再提示需留意
+        done_ok = self.plan_row(page, DONE_OK_TITLE)
+        self.assertEqual(done_ok.locator(RUNNING_BADGE).count(), 0)
+        self.assertEqual(done_ok.locator('[data-health-status="healthy"]').count(), 1)
+        self.assertNotIn("需留意", done_ok.inner_text())
+
+        # 关闭巡检仍在运行：运行标识与「巡检已关闭」都在，旧健康结果不泄露
+        off_run = self.plan_row(page, OFF_RUN_TITLE)
+        self.assertEqual(off_run.locator(RUNNING_BADGE).count(), 1)
+        self.assertEqual(off_run.locator(TAG).count(), 1)
+        self.assertEqual(off_run.locator("[data-health-status]").count(), 0)
+
+        OUT.mkdir(parents=True, exist_ok=True)
+        page.screenshot(
+            path=str(OUT / "plan-running-priority-desktop.png"), full_page=False
+        )
+
+        # 同版侧边栏对照：侧边栏只在卡片详情页出现，注入的对照卡只在列表响应里，
+        # 所以借 fixture 自带的卡片详情页打开同一份列表。
+        page.goto(f"{BASE}/cards/demo-project/{FIXTURE_CARD_ID}")
+        page.wait_for_url(f"**/plans/demo-project/{FIXTURE_CARD_ID}")
+        sidebar_run_warn = self.sidebar_row(page, RUN_WARN_TITLE)
+        sidebar_run_warn.wait_for()
+        self.assert_running_is_primary(page, sidebar_run_warn, "侧边栏")
+        self.assertEqual(
+            self.sidebar_row(page, DONE_WARN_TITLE).locator(RUNNING_BADGE).count(), 0
+        )
+        self.assertEqual(
+            self.sidebar_row(page, DONE_WARN_TITLE)
+            .locator('[data-health-status="warning"]')
+            .count(),
+            1,
+        )
+        off_sidebar = self.sidebar_row(page, OFF_RUN_TITLE)
+        self.assertEqual(off_sidebar.locator(RUNNING_BADGE).count(), 1)
+        self.assertEqual(off_sidebar.locator(TAG).count(), 1)
+        self.assertEqual(off_sidebar.locator("[data-health-status]").count(), 0)
+        page.screenshot(
+            path=str(OUT / "plan-running-priority-sidebar-desktop.png")
+        )
+
+        self.assertEqual(errors, [], "Browser JavaScript errors")
+        page.close()
+
+    def test_narrow_running_and_secondary_warning_stay_readable(self):
+        page, errors = self.open_plans(390, 844, install=install_running_fixture)
+
+        run_warn = self.plan_row(page, RUN_WARN_TITLE)
+        run_warn.wait_for()
+        self.assert_running_is_primary(page, run_warn, "窄屏定时列表")
+
+        # 窄屏下运行标识、次要警告与标题互不遮挡，也不出屏
+        row_box = run_warn.bounding_box()
+        title_box = run_warn.locator("span.truncate").first.bounding_box()
+        badge_box = run_warn.locator(RUNNING_BADGE).bounding_box()
+        warning_box = run_warn.locator('[data-health-status="warning"]').bounding_box()
+        self.assertGreater(title_box["width"], 60, "窄屏标题仍要可读")
+        self.assertFalse(overlap(title_box, badge_box), "运行标识不应压住标题")
+        self.assertFalse(overlap(title_box, warning_box), "警告提示不应压住标题")
+        self.assertFalse(overlap(badge_box, warning_box), "两个标识不应互相压住")
+        for box in (badge_box, warning_box):
+            self.assertLessEqual(box["x"] + box["width"], 390)
+            self.assertLessEqual(
+                box["x"] + box["width"], row_box["x"] + row_box["width"] + 1
+            )
+
+        # 关闭巡检仍在运行的卡片在窄屏同样同时可见
+        off_run = self.plan_row(page, OFF_RUN_TITLE)
+        self.assertEqual(off_run.locator(RUNNING_BADGE).count(), 1)
+        tag = off_run.locator(TAG)
+        self.assertEqual(tag.count(), 1)
+        self.assertFalse(overlap(badge_box, tag.bounding_box()))
+
+        OUT.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(OUT / "plan-running-priority-narrow.png"))
         self.assertEqual(errors, [], "Browser JavaScript errors")
         page.close()
 
