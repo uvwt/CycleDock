@@ -197,26 +197,45 @@ func enqueueSupervisorCallback(
 	if err != nil || discussionID == uuid.Nil || discussionID == target.CardID {
 		return err
 	}
+	_, _, err = enqueueSupervisorTurn(ctx, tx, workspaceID, target, discussionID, actorSourceID, idempotencySuffix, content)
+	return err
+}
+
+// enqueueSupervisorTurn 把一条系统回调 Turn 入队到已经解析好的目标 Discussion 卡片。
+// 幂等键由 card_id + suffix 决定：同一轮次重复调用只命中已有 Turn，不重复入队。
+func enqueueSupervisorTurn(
+	ctx context.Context,
+	tx *sqldb.Tx,
+	workspaceID uuid.UUID,
+	target supervisorTarget,
+	discussionID uuid.UUID,
+	actorSourceID uuid.UUID,
+	idempotencySuffix, content string,
+) (uuid.UUID, bool, error) {
+	if discussionID == uuid.Nil || discussionID == target.CardID {
+		return uuid.Nil, false, nil
+	}
 	if err := lockCard(ctx, tx, workspaceID, discussionID); err != nil {
-		return err
+		return uuid.Nil, false, err
 	}
 	sourceID := actorSourceID
+	var err error
 	if sourceID == uuid.Nil {
 		sourceID, err = ensureCycleAgentSource(ctx, tx, workspaceID)
 		if err != nil {
-			return err
+			return uuid.Nil, false, err
 		}
 	} else if err := ensureAgentSource(ctx, tx, workspaceID, sourceID); err != nil {
 		if !errors.Is(err, domain.ErrHumanRequired) {
-			return err
+			return uuid.Nil, false, err
 		}
 		sourceID, err = ensureCycleAgentSource(ctx, tx, workspaceID)
 		if err != nil {
-			return err
+			return uuid.Nil, false, err
 		}
 	}
 	if err := ensureDiscussionAcceptsWork(ctx, tx, workspaceID, discussionID); err != nil {
-		return nil
+		return uuid.Nil, false, nil
 	}
 	content, _ = agentdata.NormalizeText(strings.TrimSpace(content))
 	key := "supervisor-callback:" + target.CardID.String() + ":" + idempotencySuffix
@@ -224,10 +243,12 @@ func enqueueSupervisorCallback(
 		"supervisor_callback", workspaceID.String(), discussionID.String(),
 		sourceID.String(), target.CardID.String(), content,
 	)
-	if _, found, err := findTurnByIdempotency(ctx, tx, workspaceID, sourceID, key); err != nil || found {
-		return err
+	if existing, found, err := findTurnByIdempotency(ctx, tx, workspaceID, sourceID, key); err != nil {
+		return uuid.Nil, false, err
+	} else if found {
+		return existing.turn.ID, false, nil
 	}
-	_, err = insertTurn(ctx, tx, insertTurnParams{
+	turn, err := insertTurn(ctx, tx, insertTurnParams{
 		WorkspaceID:       workspaceID,
 		CardID:            discussionID,
 		Source:            domain.TurnSourceSystem,
@@ -238,11 +259,14 @@ func enqueueSupervisorCallback(
 		RequestHash:       requestHash,
 	})
 	if err != nil {
-		return err
+		return uuid.Nil, false, err
 	}
-	return supersedePendingToolApprovalsTx(
+	if err := supersedePendingToolApprovalsTx(
 		ctx, tx, workspaceID, discussionID, "已有后续状态推进，旧审批已自动失效",
-	)
+	); err != nil {
+		return uuid.Nil, false, err
+	}
+	return turn.ID, true, nil
 }
 
 func supervisorDiscussionID(ctx context.Context, tx *sqldb.Tx, workspaceID uuid.UUID, target supervisorTarget) (uuid.UUID, error) {
