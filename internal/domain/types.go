@@ -231,6 +231,24 @@ const (
 	ChannelRuntimeError        ChannelRuntimeStatus = "error"
 )
 
+// ChannelNoticeStatus 描述一条未送达通知的当前状态：
+// waiting 表示仍在等待重试（例如主动推送额度冷却中），undelivered 表示已停止重试的最终未送达。
+type ChannelNoticeStatus string
+
+const (
+	ChannelNoticeStatusWaiting     ChannelNoticeStatus = "waiting"
+	ChannelNoticeStatusUndelivered ChannelNoticeStatus = "undelivered"
+)
+
+// ChannelNoticeReason 说明未送达的原因，用于通道界面如实区分「暂时等待」与「最终未送达」。
+type ChannelNoticeReason string
+
+const (
+	ChannelNoticeReasonQuotaExhausted    ChannelNoticeReason = "quota_exhausted"
+	ChannelNoticeReasonPlatformThrottled ChannelNoticeReason = "platform_throttled"
+	ChannelNoticeReasonDeliveryFailed    ChannelNoticeReason = "delivery_failed"
+)
+
 // ProjectPrimaryPushMode 定义项目级远程通道唯一主推路由策略。
 type ProjectPrimaryPushMode string
 

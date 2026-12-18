@@ -199,6 +199,26 @@ type RemoteChannelOutboundCursor struct {
 	UpdatedAt         time.Time
 }
 
+// RemoteChannelUndeliveredNotice 记录一条未能送达的通知（也可能是一批积压通知合并后的摘要），
+// 让通道界面能如实展示「暂时等待重试」与「最终未送达」以及原因，而不是把失败静默跳过或误报成功。
+type RemoteChannelUndeliveredNotice struct {
+	ID            uuid.UUID
+	WorkspaceID   uuid.UUID
+	ChannelID     uuid.UUID
+	NoticeKey     string
+	Status        domain.ChannelNoticeStatus
+	Reason        domain.ChannelNoticeReason
+	Label         string
+	ItemCount     int
+	Important     bool
+	Attempts      int
+	NextRetryAt   *time.Time
+	FirstFailedAt time.Time
+	LastFailedAt  time.Time
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
 // ConfigureChannelEncryption 配置远程通道敏感凭据的 AES-256-GCM 加密主密钥。
 // 未单独配置时回退使用 Trigger / MCP / Model 加密密钥；全部缺失时拒绝加密保存，杜绝明文落库。
 func (s *Store) ConfigureChannelEncryption(encodedKey string) error {
@@ -1469,4 +1489,106 @@ func (s *Store) UpsertChannelOutboundCursor(ctx context.Context, c RemoteChannel
 		c.LastMessageSeq, c.LastCommentSeq, c.LastCheckinSeq, c.LastStatusSeq,
 		c.LastAttemptID, c.LastAttemptStatus, c.LastApprovalID)
 	return err
+}
+
+// SaveRemoteChannelUndeliveredNotice 写入或更新一条未送达通知记录。
+// 同一通道同一 notice_key 只保留一条，重试同一批积压不会产生重复摘要；
+// 新的等待批次会先顶掉该通道旧的等待记录，历史的「最终未送达」记录保留用于追溯。
+func (s *Store) SaveRemoteChannelUndeliveredNotice(ctx context.Context, notice RemoteChannelUndeliveredNotice) error {
+	if strings.TrimSpace(notice.NoticeKey) == "" {
+		return fmt.Errorf("undelivered notice key is required")
+	}
+	if notice.ID == uuid.Nil {
+		notice.ID = uuid.New()
+	}
+	if notice.ItemCount <= 0 {
+		notice.ItemCount = 1
+	}
+	if notice.Attempts <= 0 {
+		notice.Attempts = 1
+	}
+	if notice.Status == "" {
+		notice.Status = domain.ChannelNoticeStatusWaiting
+	}
+	if notice.Reason == "" {
+		notice.Reason = domain.ChannelNoticeReasonDeliveryFailed
+	}
+	// 同一通道只保留一条「等待重试」记录：积压内容变化时用新记录替换旧记录，界面不会出现多条等待中的摘要。
+	if _, err := s.pool.Exec(ctx, `
+		DELETE FROM remote_channel_undelivered_notices
+		WHERE workspace_id = $1 AND channel_id = $2 AND status = $3 AND notice_key <> $4
+	`, notice.WorkspaceID, notice.ChannelID, string(domain.ChannelNoticeStatusWaiting), notice.NoticeKey); err != nil {
+		return err
+	}
+	var nextRetry any
+	if notice.NextRetryAt != nil && !notice.NextRetryAt.IsZero() {
+		nextRetry = *notice.NextRetryAt
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO remote_channel_undelivered_notices (
+			id, workspace_id, channel_id, notice_key, status, reason, label,
+			item_count, important, attempts, next_retry_at, first_failed_at, last_failed_at
+		)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now(),now())
+		ON CONFLICT (workspace_id, channel_id, notice_key)
+		DO UPDATE SET
+			status = EXCLUDED.status,
+			reason = EXCLUDED.reason,
+			label = EXCLUDED.label,
+			item_count = EXCLUDED.item_count,
+			important = EXCLUDED.important,
+			attempts = EXCLUDED.attempts,
+			next_retry_at = EXCLUDED.next_retry_at,
+			last_failed_at = EXCLUDED.last_failed_at,
+			updated_at = now()
+	`, notice.ID, notice.WorkspaceID, notice.ChannelID, notice.NoticeKey,
+		string(notice.Status), string(notice.Reason), notice.Label,
+		notice.ItemCount, notice.Important, notice.Attempts, nextRetry)
+	return err
+}
+
+// ResolveRemoteChannelWaitingNotices 清除该通道全部「等待重试」记录：积压已成功送达或已转为最终未送达，
+// 不能再让界面显示仍在等待，避免把早已送达的通知误报为未送达。
+func (s *Store) ResolveRemoteChannelWaitingNotices(ctx context.Context, workspaceID, channelID uuid.UUID) error {
+	_, err := s.pool.Exec(ctx, `
+		DELETE FROM remote_channel_undelivered_notices
+		WHERE workspace_id = $1 AND channel_id = $2 AND status = $3
+	`, workspaceID, channelID, string(domain.ChannelNoticeStatusWaiting))
+	return err
+}
+
+// ListRemoteChannelUndeliveredNotices 返回工作区内最近的未送达通知记录（等待重试与最终未送达都包含），
+// 按最近失败时间倒序，供通道界面展示「未送达」状态与原因。
+// 这里只取最近 200 条：界面只需要最近状态，历史记录继续留在库里可追溯。
+func (s *Store) ListRemoteChannelUndeliveredNotices(ctx context.Context, workspaceID uuid.UUID) ([]RemoteChannelUndeliveredNotice, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, workspace_id, channel_id, notice_key, status, reason, label,
+		       item_count, important, attempts, next_retry_at,
+		       first_failed_at, last_failed_at, created_at, updated_at
+		FROM remote_channel_undelivered_notices
+		WHERE workspace_id = $1
+		ORDER BY CASE status WHEN 'waiting' THEN 0 ELSE 1 END, last_failed_at DESC
+		LIMIT 200
+	`, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]RemoteChannelUndeliveredNotice, 0)
+	for rows.Next() {
+		var item RemoteChannelUndeliveredNotice
+		var status, reason string
+		if err := rows.Scan(
+			&item.ID, &item.WorkspaceID, &item.ChannelID, &item.NoticeKey, &status, &reason, &item.Label,
+			&item.ItemCount, &item.Important, &item.Attempts, &item.NextRetryAt,
+			&item.FirstFailedAt, &item.LastFailedAt, &item.CreatedAt, &item.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		item.Status = domain.ChannelNoticeStatus(status)
+		item.Reason = domain.ChannelNoticeReason(reason)
+		out = append(out, item)
+	}
+	return out, rows.Err()
 }

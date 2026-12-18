@@ -799,6 +799,29 @@ export type RemoteChannel = {
   last_outbound_at?: string;
   created_at: string;
   updated_at: string;
+  // 未送达通知：waiting 表示还在等待重试（例如主动推送额度冷却中），
+  // undelivered 表示已停止重试的最终未送达。界面据此如实展示，不把失败当成功。
+  undelivered_notices: RemoteChannelUndeliveredNotice[];
+};
+
+export type RemoteChannelNoticeStatus = "waiting" | "undelivered";
+
+export type RemoteChannelNoticeReason =
+  | "quota_exhausted"
+  | "platform_throttled"
+  | "delivery_failed";
+
+export type RemoteChannelUndeliveredNotice = {
+  id: string;
+  status: RemoteChannelNoticeStatus;
+  reason: RemoteChannelNoticeReason;
+  label: string;
+  item_count: number;
+  important: boolean;
+  attempts: number;
+  next_retry_at?: string;
+  first_failed_at: string;
+  last_failed_at: string;
 };
 
 export type RemoteChannelInput = {

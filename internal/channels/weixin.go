@@ -71,6 +71,21 @@ var ErrWeixinSendThrottled = errors.New("weixin sendmessage throttled")
 // ErrWeixinProactiveQuotaExceeded 表示主动推送已达本地安全配额（仅作用于 Proactive=true 的消息，不影响对话回复）。
 var ErrWeixinProactiveQuotaExceeded = errors.New("weixin proactive push quota exceeded")
 
+// weixinProactiveQuotaError 在本额度错误上附带最早可用时间：
+// 出站调度器据此把「等待额度恢复」的合并摘要安排在额度释放后再发，而不是每轮徒劳重试，
+// 也不会把被额度拦下的通知误记成已送达。
+type weixinProactiveQuotaError struct {
+	retryAt time.Time
+	usage   string
+}
+
+func (e *weixinProactiveQuotaError) Error() string {
+	return fmt.Sprintf("%s (%s, next slot at %s; skipping proactive push to protect WeChat reply availability)",
+		ErrWeixinProactiveQuotaExceeded, e.usage, e.retryAt.Format(time.RFC3339))
+}
+
+func (e *weixinProactiveQuotaError) Unwrap() error { return ErrWeixinProactiveQuotaExceeded }
+
 // WeixinLoginSession 表示一个进行中的微信扫码登录会话。
 type WeixinLoginSession struct {
 	SessionID     string    `json:"session_id"`
@@ -322,18 +337,18 @@ type WeixinAdapter struct {
 	httpClient *http.Client
 	chunkDelay time.Duration
 
-	mu                    sync.Mutex
-	updatesBuf            string
-	longPollTimeout       time.Duration
-	contextTokens         map[string]string
-	contextTokenAt        map[string]time.Time
-	lastChatID            string
-	saveState             StatePersister
-	lastProactivePushAt   time.Time
-	proactivePushSent     []time.Time
-	proactivePushLimit    int
-	proactivePushWindow   time.Duration
-	nowFn                 func() time.Time
+	mu                  sync.Mutex
+	updatesBuf          string
+	longPollTimeout     time.Duration
+	contextTokens       map[string]string
+	contextTokenAt      map[string]time.Time
+	lastChatID          string
+	saveState           StatePersister
+	lastProactivePushAt time.Time
+	proactivePushSent   []time.Time
+	proactivePushLimit  int
+	proactivePushWindow time.Duration
+	nowFn               func() time.Time
 }
 
 func NewWeixinAdapter(ch store.RemoteChannel, secrets store.RemoteChannelSecrets, client *http.Client) *WeixinAdapter {
@@ -407,8 +422,11 @@ func (a *WeixinAdapter) checkProactiveQuota() error {
 	}
 	a.proactivePushSent = kept
 	if len(a.proactivePushSent) >= a.proactivePushLimit {
-		return fmt.Errorf("%w (%d/%d in %s; skipping proactive push to protect WeChat reply availability)",
-			ErrWeixinProactiveQuotaExceeded, len(a.proactivePushSent), a.proactivePushLimit, a.proactivePushWindow)
+		// 最早一条主动推送滑出 24h 窗口时即可再发，据此给出准确的重试时间。
+		return &weixinProactiveQuotaError{
+			retryAt: a.proactivePushSent[0].Add(a.proactivePushWindow),
+			usage:   fmt.Sprintf("%d/%d in %s", len(a.proactivePushSent), a.proactivePushLimit, a.proactivePushWindow),
+		}
 	}
 	return nil
 }

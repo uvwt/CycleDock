@@ -30,6 +30,8 @@ const hoursAgo = (hours) =>
   new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
 const minutesAgo = (minutes) =>
   new Date(Date.now() - minutes * 60 * 1000).toISOString();
+const minutesFromNow = (minutes) =>
+  new Date(Date.now() + minutes * 60 * 1000).toISOString();
 // 设备执行记录样例：三种展示状态（全部成功 / 含失败 / 重试合并）各有对应卡片。
 const deviceUsageRow = (minutes, fields) => ({
   observed_at: minutesAgo(minutes),
@@ -192,6 +194,54 @@ let remoteChannels = [
     updated_at: now(),
   },
   {
+    id: "ch-weixin-backlog",
+    workspace_id: "demo-workspace",
+    name: "个人微信 · 积压通知待补发",
+    platform: "weixin",
+    role: "main_chat",
+    transport: "long_poll",
+    enabled: true,
+    project_id: secondProject.id,
+    target_card_id: null,
+    push_filter: "all",
+    mirror_web_messages: true,
+    group_policy: "mention_only",
+    allow_from: ["wxid_demo_user"],
+    config: { base_url: "https://ilinkai.weixin.qq.com", target_chat_id: "wxid_demo_user" },
+    has_secrets: true,
+    secret_hints: { bot_token: "wx_****7fQ2" },
+    runtime_status: "connected",
+    last_error: "",
+    last_heartbeat_at: now(),
+    created_at: hoursAgo(1),
+    updated_at: now(),
+    undelivered_notices: [
+      {
+        id: "notice-waiting-1",
+        status: "waiting",
+        reason: "quota_exhausted",
+        label: "4 条通知合并（待验收 1、主聊天消息 3）",
+        item_count: 4,
+        important: true,
+        attempts: 1,
+        next_retry_at: minutesFromNow(9),
+        first_failed_at: minutesAgo(6),
+        last_failed_at: minutesAgo(2),
+      },
+      {
+        id: "notice-undelivered-1",
+        status: "undelivered",
+        reason: "platform_throttled",
+        label: "2 条通知合并（执行异常 1、主聊天消息 1）",
+        item_count: 2,
+        important: true,
+        attempts: 5,
+        first_failed_at: hoursAgo(3),
+        last_failed_at: hoursAgo(2),
+      },
+    ],
+  },
+  {
     id: "ch-tg-topics",
     workspace_id: "demo-workspace",
     name: "Telegram 巡检 Topic",
@@ -226,8 +276,6 @@ let deviceToolGuards = [
     updated_at: now(),
   },
 ];
-const minutesFromNow = (minutes) =>
-  new Date(Date.now() + minutes * 60 * 1000).toISOString();
 
 let triggers = [
   {
