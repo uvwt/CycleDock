@@ -1,4 +1,8 @@
 import type { Card, OngoingState, ProjectSchedule } from "../../shared/api/types";
+import {
+  getCardVisualStatus,
+  type CardVisualStatus,
+} from "../../shared/lib/card-focus";
 import { isCardUnread } from "../../shared/lib/card-read-state";
 import {
   summarizePlanSchedules,
@@ -66,6 +70,57 @@ function isPlanRunning(
     Boolean(activeCardID) &&
     card.id === activeCardID &&
     (activeAttemptStatus === "running" || activeAttemptStatus === "queued")
+  );
+}
+
+/**
+ * 定时列表专用的「当前确实正在执行」判定：只认实时执行状态 running。
+ *
+ * 卡片摘要上的 current_attempt_status 是列表里最新的执行状态；正在查看的卡片
+ * 另有流式上报的 activeAttemptStatus（比列表缓存更新鲜，所以要优先用它）。
+ * 排队中（queued）、计划处于启用状态（ongoing_state=active）、上一次执行的结果
+ * 都不算运行中，避免把「等着跑」「上次跑过」显示成「正在执行」。
+ */
+export function isPlanActivelyRunning(
+  card: Pick<Card, "id" | "current_attempt_status">,
+  activeCardID?: string,
+  activeAttemptStatus?: string,
+): boolean {
+  if (
+    Boolean(activeCardID) &&
+    card.id === activeCardID &&
+    activeAttemptStatus !== undefined
+  ) {
+    return activeAttemptStatus === "running";
+  }
+  return card.current_attempt_status === "running";
+}
+
+/**
+ * 定时列表（总览行与侧边栏）复用的心智状态点。
+ *
+ * 只有真正 running 才亮「正在回答」绿点；排队中不再算运行中，让巡检异常 /
+ * 需留意 / 未读这些状态照常出现，而不是被一个绿点盖住。运行结束时按卡片
+ * 最新状态恢复（仍是需留意就恢复警告点）。
+ */
+export function getPlanCardVisualStatus(
+  card: Card,
+  isActive: boolean = false,
+  activeAttemptStatus?: string,
+): CardVisualStatus {
+  if (
+    isPlanActivelyRunning(
+      card,
+      isActive ? card.id : undefined,
+      isActive ? activeAttemptStatus : undefined,
+    )
+  ) {
+    return "answering";
+  }
+  // 非运行态：清掉可能残留的 running/queued 快照，避免排队也亮运行绿点。
+  return getCardVisualStatus(
+    { ...card, current_attempt_status: undefined },
+    isActive,
   );
 }
 

@@ -363,6 +363,7 @@ const en = {
   "巡检状态：需留意": "Check-in: Needs attention",
   "巡检状态：异常": "Check-in: Critical",
   待首次巡检: "Awaiting first check-in",
+  巡检已关闭: "Check-in disabled",
   最近巡检: "Last check-in",
   已记录: "Recorded",
   已替代: "Superseded",
