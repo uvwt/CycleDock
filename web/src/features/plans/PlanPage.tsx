@@ -32,6 +32,7 @@ import {
   formatClaimSummary,
   getCardClaim,
 } from "../../shared/lib/card-claim";
+import { CheckinDisabledTag } from "../../shared/ui/CheckinDisabledTag";
 import { OngoingHealthBadge } from "../../shared/ui/OngoingHealthBadge";
 import {
   buildPlanSidebarGroups,
@@ -235,16 +236,19 @@ export default function PlanPage() {
                     {t("新消息")}
                   </span>
                 ))}
-              {(card.health === "healthy" ||
-                card.health === "warning" ||
-                card.health === "critical" ||
-                card.health === "acknowledged") && (
-                <OngoingHealthBadge
-                  health={card.health}
-                  size="xs"
-                  className="whitespace-nowrap"
-                />
-              )}
+              <CheckinDisabledTag disabled={card.checkin_disabled} />
+              {/* 关闭巡检后即使旧数据还带着健康结果，也不再把它当现状展示 */}
+              {!card.checkin_disabled &&
+                (card.health === "healthy" ||
+                  card.health === "warning" ||
+                  card.health === "critical" ||
+                  card.health === "acknowledged") && (
+                  <OngoingHealthBadge
+                    health={card.health}
+                    size="xs"
+                    className="whitespace-nowrap"
+                  />
+                )}
               {card.ongoing_state && card.ongoing_state !== "active" && (
                 <span className="shrink-0 whitespace-nowrap rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
                   {t(planStateLabels[card.ongoing_state])}

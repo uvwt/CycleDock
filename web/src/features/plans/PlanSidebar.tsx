@@ -46,6 +46,7 @@ import {
   CardStatusDot,
   getCardVisualStatus,
 } from "../../shared/ui/CardStatusDot";
+import { CheckinDisabledTag } from "../../shared/ui/CheckinDisabledTag";
 import { OngoingHealthBadge } from "../../shared/ui/OngoingHealthBadge";
 import { CardActions } from "../cards/CardActions";
 import { CardRowActionSheet } from "../cards/CardRowActionSheet";
@@ -448,8 +449,9 @@ export function PlanSidebar({
                         : undefined;
 
                       // 胶囊降噪：仅「需关注」展示醒目健康徽章，「已暂停/已归档」展示轻量状态标签；
-                      // 「运行中」正常卡片不放右侧胶囊，把横向空间还给标题。
-                      const itemMeta =
+                      // 「运行中」正常卡片不放健康胶囊，把横向空间还给标题。
+                      // 「巡检已关闭」是独立的巡检开关状态，与计划启停无关，卡在哪个分组都要标出来。
+                      const statusBadge =
                         group.key === "attention" ? (
                           <OngoingHealthBadge health={card.health} size="xs" hideWhenUnknown={card.checkin_disabled} />
                         ) : isInactive ? (
@@ -457,6 +459,17 @@ export function PlanSidebar({
                             {card.ongoing_state === "archived"
                               ? t("已归档")
                               : t("已暂停")}
+                          </span>
+                        ) : null;
+                      const checkinDisabled = card.checkin_disabled === true;
+                      const itemMeta =
+                        statusBadge || checkinDisabled ? (
+                          <span className="inline-flex items-center gap-1">
+                            <CheckinDisabledTag
+                              disabled={checkinDisabled}
+                              size="xs"
+                            />
+                            {statusBadge}
                           </span>
                         ) : undefined;
 
