@@ -23,19 +23,15 @@ import type {
 } from "../../shared/api/types";
 import { useBatchMarkCardsRead } from "../../shared/lib/useCardReadState";
 import { ErrorView } from "../../shared/ui/components";
-import {
-  CardStatusDot,
-  getCardVisualStatus,
-} from "../../shared/ui/CardStatusDot";
-import {
-  EXTERNAL_CLAIM_BADGE_CLASS,
-  formatClaimSummary,
-  getCardClaim,
-} from "../../shared/lib/card-claim";
+import { CardStatusDot } from "../../shared/ui/CardStatusDot";
+import { CheckinDisabledTag } from "../../shared/ui/CheckinDisabledTag";
 import { OngoingHealthBadge } from "../../shared/ui/OngoingHealthBadge";
+import { PlanRunningBadge } from "./PlanRunningBadge";
 import {
   buildPlanSidebarGroups,
+  getPlanCardVisualStatus,
   getUnreadPlanCardIDs,
+  isPlanActivelyRunning,
   type PlanSidebarGroupKey,
 } from "./plan-sidebar-model";
 import { PlanSkeleton } from "./PlanSkeleton";
@@ -153,8 +149,9 @@ export default function PlanPage() {
   const renderPlanRow = (card: Card) => {
     const active = card.ongoing_state === "active";
     const isMuted = Boolean(card.notifications_muted);
-    const visualStatus = getCardVisualStatus(card);
-    const claim = getCardClaim(card);
+    // 只有当前确实在 running 才算「正在执行」：排队、启用计划、上次执行结果都不算。
+    const activelyRunning = isPlanActivelyRunning(card);
+    const visualStatus = getPlanCardVisualStatus(card);
     const cardSchedules = schedulesByCard.get(card.id) || [];
     const summary = summarizePlanSchedules(cardSchedules, {
       ongoingState: card.ongoing_state || "active",
@@ -210,18 +207,8 @@ export default function PlanPage() {
               )}
             </span>
             <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
-              {visualStatus === "answering" && (
-                <span
-                  title={claim ? formatClaimSummary(claim, t) : undefined}
-                  className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                    claim?.external
-                      ? EXTERNAL_CLAIM_BADGE_CLASS
-                      : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                  }`}
-                >
-                  {t("正在执行")}
-                </span>
-              )}
+              {/* 运行标识主显：与上次巡检告警并存时也排在最前，不被警告覆盖 */}
+              {activelyRunning && <PlanRunningBadge card={card} />}
               {visualStatus === "unread" &&
                 (isMuted ? (
                   <span
@@ -235,16 +222,28 @@ export default function PlanPage() {
                     {t("新消息")}
                   </span>
                 ))}
-              {(card.health === "healthy" ||
-                card.health === "warning" ||
-                card.health === "critical" ||
-                card.health === "acknowledged") && (
-                <OngoingHealthBadge
-                  health={card.health}
-                  size="xs"
-                  className="whitespace-nowrap"
-                />
-              )}
+              <CheckinDisabledTag disabled={card.checkin_disabled} />
+              {/* 关闭巡检后即使旧数据还带着健康结果，也不再把它当现状展示 */}
+              {!card.checkin_disabled &&
+                (card.health === "healthy" ||
+                  card.health === "warning" ||
+                  card.health === "critical" ||
+                  card.health === "acknowledged") &&
+                // 运行中的「需留意」只是上次巡检的次要提示：去掉底色与描边，
+                // 让绿色运行标识作主显；运行结束后自动恢复成完整徽章。
+                (activelyRunning && card.health === "warning" ? (
+                  <OngoingHealthBadge
+                    health={card.health}
+                    variant="inline"
+                    className="whitespace-nowrap"
+                  />
+                ) : (
+                  <OngoingHealthBadge
+                    health={card.health}
+                    size="xs"
+                    className="whitespace-nowrap"
+                  />
+                ))}
               {card.ongoing_state && card.ongoing_state !== "active" && (
                 <span className="shrink-0 whitespace-nowrap rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
                   {t(planStateLabels[card.ongoing_state])}
