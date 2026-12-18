@@ -354,7 +354,10 @@ func TestStalledTodoSkipsReviewAndNonTodoCards(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, finishedAt := completeStalledAttempt(t, s, f, f.CardID, stalledSummaryMessage(), "stalled-review")
-		if _, err := s.ConfirmCard(ctx, f.WorkspaceID, f.CardID, f.AgentID, "verified", "stalled-review-confirm"); err != nil {
+		if _, err := s.ConfirmCard(ctx, ConfirmCardParams{
+			WorkspaceID: f.WorkspaceID, CardID: f.CardID, SourceID: f.AgentID,
+			Content: "verified", IdempotencyKey: "stalled-review-confirm",
+		}); err != nil {
 			t.Fatal(err)
 		}
 		if created, err := s.ProcessStalledWorkingTodos(ctx, f.WorkspaceID, finishedAt.Add(16*time.Minute), StalledTodoNotifyConfig{}); err != nil || len(created) != 0 {
