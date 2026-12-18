@@ -20,18 +20,20 @@ type CardTurn struct {
 	PreferredModelRouteID uuid.NullUUID
 	// ReasoningEffort 是入队那一刻定格下来的思考强度。
 	// 排队、重试与同轮多次调用都只认这个值，不受之后改档影响。
-	ReasoningEffort string
-	ID                    uuid.UUID
-	WorkspaceID           uuid.UUID
-	CardID                uuid.UUID
-	Source                domain.TurnSource
-	Content               string
-	CreatedBySourceID     uuid.NullUUID
-	SourceEventID         uuid.NullUUID
-	DispatchMode          domain.DispatchMode
-	ScheduleID            uuid.NullUUID
-	ScheduledFor          *time.Time
-	CreatedAt             time.Time
+	ReasoningEffort   string
+	ID                uuid.UUID
+	WorkspaceID       uuid.UUID
+	CardID            uuid.UUID
+	Source            domain.TurnSource
+	Content           string
+	CreatedBySourceID uuid.NullUUID
+	SourceEventID     uuid.NullUUID
+	DispatchMode      domain.DispatchMode
+	// MessageIntent 是入队时定格的意图，与 dispatch_mode 正交：追加工作要换确认轮次，普通追问不换。
+	MessageIntent domain.TurnIntent
+	ScheduleID    uuid.NullUUID
+	ScheduledFor  *time.Time
+	CreatedAt     time.Time
 }
 
 type CreateTurnResult struct {
@@ -367,7 +369,7 @@ func claimNextTurnAttempt(
 	err = tx.QueryRow(ctx, `
 		SELECT
 			t.id, t.workspace_id, t.card_id, t.source, t.content, t.device_node_id, t.device_name,
-			t.created_by_source_id, t.source_event_id, t.dispatch_mode, t.schedule_id,
+			t.created_by_source_id, t.source_event_id, t.dispatch_mode, t.message_intent, t.schedule_id,
 			t.scheduled_for, t.created_at
 		FROM card_turns t
 		JOIN cards c
@@ -408,7 +410,7 @@ func claimNextTurnAttempt(
 		FOR UPDATE OF c SKIP LOCKED
 	`, workspaceID).Scan(
 		&turn.ID, &turn.WorkspaceID, &turn.CardID, &turn.Source, &turn.Content, &turn.DeviceNodeID, &turn.DeviceName,
-		&turn.CreatedBySourceID, &turn.SourceEventID, &turn.DispatchMode, &turn.ScheduleID,
+		&turn.CreatedBySourceID, &turn.SourceEventID, &turn.DispatchMode, &turn.MessageIntent, &turn.ScheduleID,
 		&turn.ScheduledFor, &turn.CreatedAt,
 	)
 	if errors.Is(err, sqldb.ErrNoRows) {
@@ -1458,6 +1460,7 @@ type insertTurnParams struct {
 	CreatedBySourceID     uuid.NullUUID
 	SourceEventID         uuid.NullUUID
 	DispatchMode          domain.DispatchMode
+	MessageIntent         domain.TurnIntent
 	ScheduleID            uuid.NullUUID
 	ScheduledFor          *time.Time
 	IdempotencyKey        string
@@ -1470,6 +1473,10 @@ func insertTurn(ctx context.Context, tx *sqldb.Tx, p insertTurnParams) (CardTurn
 	p.IdempotencyKey, _ = agentdata.NormalizeText(p.IdempotencyKey)
 	p.DeviceNodeID, _ = agentdata.NormalizeText(p.DeviceNodeID)
 	p.DeviceName, _ = agentdata.NormalizeText(p.DeviceName)
+	// 没有显式标注意图的 Turn 一律按普通追问处理：追加工作要求必须由调用方明确声明，不靠文本猜测。
+	if p.MessageIntent == "" {
+		p.MessageIntent = domain.TurnIntentFollowUp
+	}
 	var scheduledFor any
 	if p.ScheduledFor != nil {
 		scheduledFor = *p.ScheduledFor
@@ -1478,16 +1485,16 @@ func insertTurn(ctx context.Context, tx *sqldb.Tx, p insertTurnParams) (CardTurn
 		INSERT INTO card_turns (
 			id, workspace_id, card_id, source, content, created_by_source_id,
 			source_event_id, dispatch_mode, schedule_id, scheduled_for, idempotency_key, request_hash, device_node_id, device_name, preferred_model_route_id,
-			reasoning_effort
+			reasoning_effort, message_intent
 		)
 		VALUES (
 			$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULLIF($11,''),NULLIF($12,''),$13,$14,$15,
-			COALESCE(NULLIF($16,''),'')
+			COALESCE(NULLIF($16,''),''),$17
 		)
 	`, turnID, p.WorkspaceID, p.CardID, string(p.Source), p.Content,
 		nullUUIDValue(p.CreatedBySourceID), nullUUIDValue(p.SourceEventID), string(p.DispatchMode),
 		nullUUIDValue(p.ScheduleID), scheduledFor, p.IdempotencyKey, p.RequestHash, p.DeviceNodeID, p.DeviceName, nullUUIDValue(p.PreferredModelRouteID),
-		p.ReasoningEffort)
+		p.ReasoningEffort, string(p.MessageIntent))
 	if err != nil {
 		return CardTurn{}, mapConstraintError(err)
 	}
@@ -1534,13 +1541,13 @@ func loadTurn(ctx context.Context, q interface {
 	err := q.QueryRow(ctx, `
 		SELECT
 			id, workspace_id, card_id, source, content, device_node_id, device_name, created_by_source_id,
-			source_event_id, dispatch_mode, schedule_id, scheduled_for, created_at, preferred_model_route_id,
+			source_event_id, dispatch_mode, message_intent, schedule_id, scheduled_for, created_at, preferred_model_route_id,
 			reasoning_effort
 		FROM card_turns
 		WHERE workspace_id=$1 AND id=$2
 	`, workspaceID, turnID).Scan(
 		&turn.ID, &turn.WorkspaceID, &turn.CardID, &turn.Source, &turn.Content, &turn.DeviceNodeID, &turn.DeviceName,
-		&turn.CreatedBySourceID, &turn.SourceEventID, &turn.DispatchMode, &turn.ScheduleID,
+		&turn.CreatedBySourceID, &turn.SourceEventID, &turn.DispatchMode, &turn.MessageIntent, &turn.ScheduleID,
 		&turn.ScheduledFor, &turn.CreatedAt, &turn.PreferredModelRouteID,
 		&turn.ReasoningEffort,
 	)
@@ -1568,7 +1575,7 @@ func claimQueuedAttempt(
 			a.retry_of_attempt_id, a.runner_source_id, a.invocation_id, a.status,
 			a.started_at, a.lease_expires_at, a.finished_at,
 			t.id, t.workspace_id, t.card_id, t.source, t.content, t.device_node_id, t.device_name,
-			t.created_by_source_id, t.source_event_id, t.dispatch_mode, t.schedule_id, t.scheduled_for, t.created_at
+			t.created_by_source_id, t.source_event_id, t.dispatch_mode, t.message_intent, t.schedule_id, t.scheduled_for, t.created_at
 		FROM turn_attempts a
 		JOIN card_turns t
 		  ON t.workspace_id=a.workspace_id
@@ -1603,7 +1610,7 @@ func claimQueuedAttempt(
 		&attempt.RunnerSourceID, &invocationID, &attempt.Status,
 		&attempt.StartedAt, &attempt.LeaseExpiresAt, &attempt.FinishedAt,
 		&turn.ID, &turn.WorkspaceID, &turn.CardID, &turn.Source, &turn.Content, &turn.DeviceNodeID, &turn.DeviceName,
-		&turn.CreatedBySourceID, &turn.SourceEventID, &turn.DispatchMode, &turn.ScheduleID,
+		&turn.CreatedBySourceID, &turn.SourceEventID, &turn.DispatchMode, &turn.MessageIntent, &turn.ScheduleID,
 		&turn.ScheduledFor, &turn.CreatedAt,
 	)
 	if errors.Is(err, sqldb.ErrNoRows) {

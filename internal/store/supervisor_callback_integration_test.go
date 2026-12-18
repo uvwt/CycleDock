@@ -37,11 +37,11 @@ func TestSupervisorCallbackOnReviewUsesSourceDiscussion(t *testing.T) {
 	if err := s.MoveTodo(ctx, f.WorkspaceID, card.ID, f.AgentID, domain.TodoStateWorking); err != nil {
 		t.Fatal(err)
 	}
-	confirmed, err := s.ConfirmCard(ctx, f.WorkspaceID, card.ID, f.AgentID, "verified", "supervisor-review")
+	confirmed, err := s.ConfirmCard(ctx, ConfirmCardParams{WorkspaceID: f.WorkspaceID, CardID: card.ID, SourceID: f.AgentID, Content: "verified", IdempotencyKey: "supervisor-review"})
 	if err != nil || !confirmed.MovedToReview {
 		t.Fatalf("confirm=%+v err=%v", confirmed, err)
 	}
-	again, err := s.ConfirmCard(ctx, f.WorkspaceID, card.ID, f.AgentID, "verified", "supervisor-review")
+	again, err := s.ConfirmCard(ctx, ConfirmCardParams{WorkspaceID: f.WorkspaceID, CardID: card.ID, SourceID: f.AgentID, Content: "verified", IdempotencyKey: "supervisor-review"})
 	if err != nil || !again.Reused {
 		t.Fatalf("confirm replay=%+v err=%v", again, err)
 	}
@@ -69,7 +69,7 @@ func TestSupervisorCallbackFallsBackToMainDiscussion(t *testing.T) {
 	if err := s.MoveTodo(ctx, f.WorkspaceID, f.CardID, f.AgentID, domain.TodoStateWorking); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ConfirmCard(ctx, f.WorkspaceID, f.CardID, f.AgentID, "verified", "fallback-review"); err != nil {
+	if _, err := s.ConfirmCard(ctx, ConfirmCardParams{WorkspaceID: f.WorkspaceID, CardID: f.CardID, SourceID: f.AgentID, Content: "verified", IdempotencyKey: "fallback-review"}); err != nil {
 		t.Fatal(err)
 	}
 	content := supervisorTurnContent(t, s, mainChat.ID)

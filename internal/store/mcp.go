@@ -646,15 +646,27 @@ type ConfirmResult struct {
 	ConfirmationCount int64
 	MovedToReview     bool
 	Reused            bool
+	// Blocked 表示这次确认被拦下：卡片上已经有更晚的追加工作要求，本轮的成果不计入新一轮，
+	// 卡片也不会因此进入 Review。它是正常的业务结果，不是错误，Agent 应当收尾并把新要求留给后续 Turn。
+	Blocked       bool
+	BlockedReason string
 }
 
-func (s *Store) ConfirmCard(
-	ctx context.Context,
-	workspaceID, cardID, sourceID uuid.UUID,
-	content, idempotencyKey string,
-) (ConfirmResult, error) {
-	content, _ = agentdata.NormalizeText(strings.TrimSpace(content))
-	idempotencyKey, _ = agentdata.NormalizeText(strings.TrimSpace(idempotencyKey))
+type ConfirmCardParams struct {
+	WorkspaceID uuid.UUID
+	CardID      uuid.UUID
+	SourceID    uuid.UUID
+	// AttemptID 是内置 Agent 当前执行 Attempt 的身份，用来判断这条确认属于哪一轮执行。
+	// 外部 MCP 客户端可以不传；不传时保持历史行为，不做轮次判定。
+	AttemptID      uuid.NullUUID
+	Content        string
+	IdempotencyKey string
+}
+
+func (s *Store) ConfirmCard(ctx context.Context, p ConfirmCardParams) (ConfirmResult, error) {
+	workspaceID, cardID, sourceID := p.WorkspaceID, p.CardID, p.SourceID
+	content, _ := agentdata.NormalizeText(strings.TrimSpace(p.Content))
+	idempotencyKey, _ := agentdata.NormalizeText(strings.TrimSpace(p.IdempotencyKey))
 	if content == "" || idempotencyKey == "" {
 		return ConfirmResult{}, fmt.Errorf("%w: content and idempotency key are required", domain.ErrConflict)
 	}
@@ -718,6 +730,32 @@ func (s *Store) ConfirmCard(
 	}
 	if kind != string(domain.CardKindTodo) || column != string(domain.TodoStateWorking) {
 		return ConfirmResult{}, fmt.Errorf("%w: confirm requires a Working Todo card", domain.ErrInvalidTransition)
+	}
+
+	// 验收轮次保护：只有处理过最新追加要求的执行轮次才能重新核实并提验。
+	// 判定依据是 Attempt 自己那条 Turn 之后有没有更晚的追加工作 Turn，而不是“有没有任务在跑”，
+	// 所以正在收尾的旧执行不会被误拦，但也拿不到新轮次的确认。
+	if p.AttemptID.Valid {
+		superseded, err := confirmationSupersededByAppendWork(ctx, tx, workspaceID, cardID, p.AttemptID.UUID)
+		if err != nil {
+			return ConfirmResult{}, err
+		}
+		if superseded {
+			count, err := q.CountCardConfirmations(ctx, db.CountCardConfirmationsParams{
+				WorkspaceID: workspaceID, CardID: cardID,
+			})
+			if err != nil {
+				return ConfirmResult{}, err
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return ConfirmResult{}, err
+			}
+			return ConfirmResult{
+				ConfirmationCount: count,
+				Blocked:           true,
+				BlockedReason:     domain.ConfirmationBlockedAppendWork,
+			}, nil
+		}
 	}
 
 	event, err := q.CreateAgentEvent(ctx, db.CreateAgentEventParams{
