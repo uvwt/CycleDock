@@ -1714,6 +1714,8 @@ class CycleDockSmoke(unittest.TestCase):
         ))
 
         self.page.goto(BASE + "/chat")
+        # 首页默认展示「概要」，原「焦点」列表通过快速切回验证行为未变。
+        self.page.get_by_test_id("home-mode-focus").click()
         focus = self.page.locator('div[aria-label="当前焦点"]')
         focus.wait_for()
         expect(focus.get_by_text("1 待确认")).to_be_visible()
@@ -2657,6 +2659,156 @@ class CycleDockSmoke(unittest.TestCase):
         finally:
             self.page.unroute("**/api/v1/cards/todo-1")
             self.page.unroute("**/api/v1/cards/todo-1/tool-whitelists")
+
+
+    def set_overview_mode(self, mode):
+        response = self.page.request.post(
+            BASE + "/api/v1/__fixture/overview-mode", data={"mode": mode}
+        )
+        self.assertTrue(response.ok, f"设置概要夹具状态失败: {mode}")
+
+    def test_home_overview_prioritizes_anomalies_and_links_to_sources(self):
+        self.set_overview_mode("mixed")
+        self.page.goto(BASE + "/chat?project=demo-project")
+        overview = self.page.get_by_test_id("home-overview")
+        overview.wait_for()
+        expect(overview).to_have_attribute("data-state", "ready")
+
+        summary = self.page.get_by_test_id("home-overview-summary")
+        expect(summary).to_have_text("磁盘告警和一条待审批卡着发布，先处理这两件。")
+        expect(self.page.get_by_test_id("home-overview-updated")).to_contain_text("更新于")
+
+        # 首页默认就是「概要」：首屏直接看到需要本人处理的异常与待确认，而不是聊天或统计。
+        expect(self.page.get_by_test_id("home-mode-overview")).to_have_attribute(
+            "aria-selected", "true"
+        )
+        items = self.page.get_by_test_id("home-overview-item")
+        expect(items).to_have_count(3)
+        expect(items.nth(0)).to_have_attribute("data-status", "critical")
+        expect(items.nth(1)).to_have_attribute("data-status", "pending")
+        expect(items.nth(2)).to_have_attribute("data-status", "new_reply")
+        expect(items.nth(0)).to_contain_text("存储节点磁盘占用 92%")
+        expect(items.nth(0)).to_contain_text("先确认告警")
+        expect(items.nth(1)).to_contain_text("等待你放行清理脚本")
+        # 首屏（1280x860）不需要滚动就能看到第一条和它的下一步。
+        first_box = items.nth(0).bounding_box()
+        self.assertLess(first_box["y"] + first_box["height"], 860)
+
+        # 详情按需展开，默认收起。
+        expect(self.page.get_by_test_id("home-overview-item-details")).to_have_count(0)
+        items.nth(0).get_by_role("button", name="详情").click()
+        details = self.page.get_by_test_id("home-overview-item-details")
+        expect(details).to_have_count(1)
+        expect(details).to_contain_text("来源：定时任务 · AI 整理")
+        items.nth(0).get_by_role("button", name="收起详情").click()
+        expect(self.page.get_by_test_id("home-overview-item-details")).to_have_count(0)
+
+        # 例行正常与进展默认折叠，不抢首屏。
+        routine = self.page.get_by_test_id("home-overview-routine")
+        expect(routine).to_have_count(1)
+        expect(routine).not_to_have_attribute("open", "")
+        routine.locator("summary").click()
+        expect(routine.get_by_text("讨论告警通知渠道")).to_be_visible()
+
+        # 点异常项 → 对应定时任务卡片；点新回复 → 回到讨论里的来源消息并高亮。
+        items.nth(0).locator("button").first.click()
+        self.page.wait_for_url("**/cards/demo-project/ongoing-1")
+
+        self.page.goto(BASE + "/chat?project=demo-project")
+        self.page.get_by_test_id("home-overview-item").nth(2).locator("button").first.click()
+        self.page.wait_for_url("**/chat/demo-project/discussion-1?event=event-2")
+        self.page.get_by_text("建议监控 CPU、内存和容器健康").wait_for()
+        self.page.locator('[data-event-id="event-2"].quote-jump-highlight').wait_for(
+            state="attached"
+        )
+
+    def test_home_overview_empty_state_and_ai_state_fallbacks(self):
+        self.set_overview_mode("clear")
+        self.page.goto(BASE + "/chat?project=demo-project")
+        expect(self.page.get_by_test_id("home-overview-empty")).to_be_visible()
+        expect(self.page.get_by_test_id("home-overview-summary")).to_have_text(
+            "现在没有需要你介入的事，例行巡检都正常。"
+        )
+        routine = self.page.get_by_test_id("home-overview-routine")
+        expect(routine).to_contain_text("例行正常与进展（1）")
+
+        # 生成中：不只显示骨架，还要给出程序核实过的事项与回退说明。
+        self.set_overview_mode("generating")
+        self.page.reload()
+        overview = self.page.get_by_test_id("home-overview")
+        expect(overview).to_have_attribute("data-state", "generating")
+        expect(self.page.get_by_test_id("home-overview-status")).to_contain_text(
+            "正在整理你的项目近况"
+        )
+        expect(self.page.get_by_test_id("home-overview-item")).to_have_count(3)
+        expect(self.page.get_by_test_id("home-overview-summary")).to_have_text(
+            "有 3 项待处理，其中 2 项较紧急。"
+        )
+
+        # 模型失败/未配置模型：状态明说，且已核实的异常与待确认不消失。
+        for mode, notice in (
+            ("failed", "概要生成失败，先显示已核实的事项"),
+            ("no_model", "未配置模型，仅显示已核实的事项"),
+        ):
+            self.set_overview_mode(mode)
+            self.page.reload()
+            expect(self.page.get_by_test_id("home-overview")).to_have_attribute(
+                "data-state", mode
+            )
+            expect(self.page.get_by_test_id("home-overview-status")).to_contain_text(
+                notice
+            )
+            expect(self.page.get_by_test_id("home-overview-item")).to_have_count(3)
+            expect(self.page.get_by_test_id("home-overview-item").nth(0)).to_have_attribute(
+                "data-status", "critical"
+            )
+
+        self.set_overview_mode("mixed")
+
+    def test_home_overview_background_refresh_updates_frontend(self):
+        self.set_overview_mode("generating")
+        self.page.goto(BASE + "/chat?project=demo-project")
+        overview = self.page.get_by_test_id("home-overview")
+        expect(overview).to_have_attribute("data-state", "generating")
+
+        before = self.page.request.get(
+            BASE + "/api/v1/__fixture/overview-requests"
+        ).json()["count"]
+        # 生成态下前端会继续轮询；把夹具切到完成态，不刷新页面就应看到新结论。
+        self.set_overview_mode("mixed")
+        expect(overview).to_have_attribute("data-state", "ready", timeout=15000)
+        expect(self.page.get_by_test_id("home-overview-summary")).to_have_text(
+            "磁盘告警和一条待审批卡着发布，先处理这两件。"
+        )
+        expect(self.page.get_by_test_id("home-overview-status")).to_have_count(0)
+        after = self.page.request.get(
+            BASE + "/api/v1/__fixture/overview-requests"
+        ).json()["count"]
+        self.assertGreater(after, before, "后台概要轮询没有命中 /overview 接口")
+
+    def test_home_overview_narrow_layout_and_focus_switch(self):
+        self.set_overview_mode("mixed")
+        self.page.set_viewport_size({"width": 375, "height": 812})
+        self.page.goto(BASE + "/chat?project=demo-project")
+        overview = self.page.get_by_test_id("home-overview")
+        overview.wait_for()
+        items = self.page.get_by_test_id("home-overview-item")
+        expect(items).to_have_count(3)
+        # 手机窄屏首屏即可看到最紧急的一条及其下一步，无横向溢出。
+        box = items.nth(0).bounding_box()
+        self.assertLess(box["y"] + box["height"], 812)
+        self.assertLessEqual(
+            self.page.evaluate("document.documentElement.scrollWidth"), 375
+        )
+        # 切到「焦点」保留原焦点视图，再切回「概要」保持默认入口。
+        self.page.get_by_test_id("home-mode-focus").click()
+        expect(self.page.get_by_test_id("home-overview")).to_have_count(0)
+        expect(
+            self.page.get_by_role("heading", name="今天想推进什么？", exact=True)
+        ).to_be_visible()
+        self.page.get_by_test_id("home-mode-overview").click()
+        expect(self.page.get_by_test_id("home-overview")).to_be_visible()
+
 
 
 if __name__ == "__main__":

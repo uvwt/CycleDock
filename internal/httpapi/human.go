@@ -33,6 +33,7 @@ func (api *API) mountHumanRoutes(r chi.Router) {
 	r.Get("/projects/{projectID}/cards", api.listProjectCards)
 	r.Get("/projects/{projectID}/cards/done", api.listProjectDoneCards)
 	r.Get("/projects/{projectID}/schedules", api.listProjectSchedules)
+	r.Get("/projects/{projectID}/overview", api.getProjectOverview)
 	r.Get("/projects/{projectID}/activity", api.listProjectActivity)
 	r.Get("/projects/{projectID}/activity/agents", api.listProjectActivityAgents)
 	r.Post("/projects/{projectID}/discussions", api.createDiscussion)

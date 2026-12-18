@@ -1576,6 +1576,7 @@ export function ConversationView({
   onSelectionQuoteChange,
   unreadDividerAfterSequence = null,
   onNearBottomChange,
+  initialJumpEventID,
   ...actions
 }: {
   card?: Card;
@@ -1597,6 +1598,8 @@ export function ConversationView({
   unreadDividerAfterSequence?: number | null;
   /** 向外同步消息列表是否接近底部，供翻看历史时判断新到消息是否触发未读分隔符。 */
   onNearBottomChange?: (nearBottom: boolean) => void;
+  /** 首页概要深链带来的来源消息 ID：会话首次出现消息后定位并高亮一次。 */
+  initialJumpEventID?: string;
 } & ExecutionActions) {
   const { t } = useTranslation();
   const bottom = useRef<HTMLDivElement>(null);
@@ -2186,6 +2189,15 @@ export function ConversationView({
     },
     [findEventElement, flashTargetMessage, t],
   );
+
+  const initialJumpHandledRef = useRef(false);
+  useEffect(() => {
+    if (initialJumpHandledRef.current) return;
+    const target = initialJumpEventID?.trim();
+    if (!target || events.length === 0) return;
+    initialJumpHandledRef.current = true;
+    void handleJumpToEvent(target);
+  }, [events.length, handleJumpToEvent, initialJumpEventID]);
 
   // 右侧未读浮标：跳到第一条未读消息并闪烁一次，同时把这段未读记为已看过。
   const handleJumpToFirstUnread = () => {
