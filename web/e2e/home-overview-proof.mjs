@@ -141,8 +141,9 @@ const snapshot = `(() => {
     counts: q('[data-testid="overview-count"]').map((el) => txt(el)),
     navLinks: q('nav a, [role="navigation"] a, a[href]').map((a) => a.getAttribute('href')).filter(Boolean).slice(0, 40),
     chatInput: !!document.querySelector('textarea, [contenteditable="true"]'),
-    preview: txt(document.querySelector('[data-testid="overview-preview"]')) || txt(document.querySelector('[data-testid="overview-preview-sheet"]')),
-    previewOpen: !!document.querySelector('[data-testid="overview-preview-panel"]'),
+    // 事项详情层已移除：右栏只放 AI 辅助区块，没有中间预览面板。
+    asideOpen: !!document.querySelector('[data-testid="overview-aside"]'),
+    previewLayers: document.querySelectorAll('[data-testid="overview-preview"], [data-testid="overview-preview-panel"], [data-testid="overview-preview-sheet"]').length,
     // 右栏 AI 辅助区块：未选中事项时显示，选中后让位给详情
     rail: q('[data-testid="overview-rail-block"]').map((el) => ({
       component: el.querySelector('[data-testid="overview-section"]')?.dataset.component || "",
@@ -350,38 +351,38 @@ assert(JSON.stringify(snaps.columns.sections.map((s) => s.component)) !== JSON.s
 assert(snaps.columns.twoColumnRows.length > 0, "columns theme keeps two half sections side by side: " + JSON.stringify(snaps.columns.twoColumnRows));
 
 // 右栏：有 AI 辅助区块时被利用，没有内容时整列收起（不再留虚线空框 + 提示语）
-assert(snaps.mixed.rail.length === 2 && snaps.mixed.previewOpen, "mixed: right column filled with AI blocks: " + JSON.stringify(snaps.mixed.rail.map((r) => r.component)));
+assert(snaps.mixed.rail.length === 2 && snaps.mixed.asideOpen, "mixed: right column filled with AI blocks: " + JSON.stringify(snaps.mixed.rail.map((r) => r.component)));
 assert(snaps.focus.rail.length === 2 && snaps.focus.rail[0].text.includes("告警"), "focus: right column shows reading order: " + JSON.stringify(snaps.focus.rail));
 assert(snaps.columns.rail.length === 1 && snaps.columns.rail[0].component === "attention_list", "columns: rail shows risk radar list");
 assert(snaps.dashboard.rail.length === 2 && snaps.dashboard.rail[0].component === "checkin_board", "dashboard: rail shows checkin board");
 for (const mode of ["clear", "generating", "outdated", "failed", "no_model", "invalid", "legacy"]) {
-  assert(snaps[mode].rail.length === 0 && snaps[mode].previewOpen === false, `${mode}: right column collapses without AI blocks`);
+  assert(snaps[mode].rail.length === 0 && snaps[mode].asideOpen === false, `${mode}: right column collapses without AI blocks`);
 }
 
 // --- 交互 ---
 await setMode("mixed");
 await setViewport(1280, 860);
 await open("/overview/demo-project");
-await evaluate(`document.querySelector('[data-key="pending_approval:pending:todo-1"]').click()`);
-await waitFor(`!!document.querySelector('[data-testid="overview-preview-title"]')`);
 let pv = await evaluate(snapshot);
-assert(pv.previewOpen && pv.preview.includes("等待你放行清理脚本"), "click entry opens preview with real title");
-// 选中事项后右栏让位给详情：AI 辅助区块不再显示
-assert(pv.rail.length === 0, "clicking an entry hands the right column to details: " + JSON.stringify(pv.rail.map((r) => r.component)));
-await shot("workbench-preview-desktop.png");
-
-await evaluate(`document.querySelector('[data-testid="overview-preview-open"]').click()`);
+assert(pv.previewLayers === 0, "workbench has no intermediate preview layer: " + pv.previewLayers);
+// 一次点击直达卡片：不再先弹详情、再点「打开卡片」。
+await evaluate(`document.querySelector('[data-key="pending_approval:pending:todo-1"]').click()`);
 await sleep(400);
 const cardURL = await evaluate(`location.pathname + location.search`);
-assert(cardURL.startsWith("/cards/demo-project/todo-1"), "todo entry opens card page: " + cardURL);
+assert(cardURL.startsWith("/cards/demo-project/todo-1"), "one click on todo entry opens card page: " + cardURL);
+assert(pv.rail.length === 2, "AI aside stays in place while entries are actionable: " + JSON.stringify(pv.rail.map((r) => r.component)));
 
 await open("/overview/demo-project");
 await evaluate(`document.querySelector('[data-key="message:discussion-1"]').click()`);
-await waitFor(`!!document.querySelector('[data-testid="overview-preview-message"]')`);
-await evaluate(`document.querySelector('[data-testid="overview-preview-message"]').click()`);
+await sleep(400);
+const rowUrl = await evaluate(`location.pathname + location.search`);
+assert(rowUrl.startsWith("/chat/demo-project/discussion-1") && !rowUrl.includes("event="), "row click opens card page without jumping to message: " + rowUrl);
+
+await open("/overview/demo-project");
+await evaluate(`document.querySelector('[data-testid="overview-entry-message"][data-key="message:discussion-1"]').click()`);
 await sleep(400);
 const msgUrl = await evaluate(`location.pathname + location.search`);
-assert(msgUrl.startsWith("/chat/demo-project/discussion-1") && msgUrl.includes("event=event-2"), "open message navigates with event anchor: " + msgUrl);
+assert(msgUrl.startsWith("/chat/demo-project/discussion-1") && msgUrl.includes("event=event-2"), "independent message button navigates with event anchor: " + msgUrl);
 
 await open("/overview/demo-project");
 await evaluate(`document.querySelector('[data-testid="overview-group"][data-group="checkin"]').click()`);
@@ -432,11 +433,11 @@ for (const mode of ["mixed", "focus", "clear", "warning", "multi", "generating",
       narrowRow.length === 2 && narrowRow[0].left === narrowRow[1].left && narrowRow[0].top < narrowRow[1].top,
       "narrow collapses two-column row into one column: " + JSON.stringify(narrowRow),
     );
+    assert((await evaluate(snapshot)).previewLayers === 0, "narrow workbench has no preview sheet layer");
     await evaluate(`document.querySelector('[data-key="pending_approval:pending:todo-1"]').click()`);
-    await waitFor(`!!document.querySelector('[data-testid="overview-preview-sheet"]')`);
-    const sheet = await evaluate(snapshot);
-    assert(sheet.preview.includes("等待你放行清理脚本"), "narrow sheet preview shows entry");
-    await shot("workbench-preview-narrow.png");
+    await sleep(400);
+    const narrowUrl = await evaluate(`location.pathname + location.search`);
+    assert(narrowUrl.startsWith("/cards/demo-project/todo-1"), "narrow one click opens card page: " + narrowUrl);
   }
 }
 

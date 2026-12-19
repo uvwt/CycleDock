@@ -1015,6 +1015,35 @@ function mockOverview(projectID) {
   };
 
   switch (overviewMode) {
+    case "no_target": {
+      // 没有卡片目标的事项：只做事实展示，点了不应该跳转（工作台一次点击直达卡的边界）。
+      const noTargetNote = {
+        key: "note:program-1",
+        kind: "routine",
+        status: "note",
+        title: "程序核实的例行结论（没有卡片目标）",
+        detail: "这条只是事实展示，点它不会跳转到任何卡片。",
+        updated_at: minutesAgo(20),
+        ai_refined: false,
+        actions: [],
+      };
+      return {
+        ...base,
+        summary: "有一条没有卡片目标的事实，用于验证点击不会乱跳。",
+        counts: { ...emptyCounts, checkin_total: 1, routine_healthy: 1 },
+        items: [],
+        routine: { healthy_ongoings: [{ card_id: "routine-1", title: "每天检查服务器健康" }], notes: [] },
+        layout: {
+          version: 1,
+          source: "ai",
+          sections: [
+            overviewSection("summary", "hero", "概要"),
+            overviewSection("routine_list", "compact", "例行正常", [routineHealthy, noTargetNote]),
+            overviewSection("stat_strip", "compact", "实时计数"),
+          ],
+        },
+      };
+    }
     case "clear": {
       const healthyCheckinA = { ...checkinHealthy, key: "checkin:routine-1", card_id: "routine-1", title: "每天检查服务器健康" };
       return {

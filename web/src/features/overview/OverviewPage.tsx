@@ -13,7 +13,6 @@ import {
   Activity,
   AlertCircle,
   AlertTriangle,
-  ArrowUpRight,
   BadgeCheck,
   CheckCircle2,
   ChevronRight,
@@ -34,12 +33,6 @@ import { APIError, api } from "../../shared/api/client";
 import { keys } from "../../app/query";
 import { useProject } from "../../app/project-context";
 import { Skeleton } from "../../shared/ui/components";
-import {
-  Sheet as SheetRoot,
-  SheetContent,
-  SheetHeader,
-  SheetTitle,
-} from "../../shared/ui/sheet";
 import {
   attemptStatusLabel,
   formatOverviewUpdatedAt,
@@ -172,22 +165,6 @@ function isGroupID(value: string): value is WorkbenchGroupId {
   return (WORKBENCH_GROUP_ORDER as string[]).includes(value) ? true : false;
 }
 
-function useWideLayout() {
-  const [wide, setWide] = useState(
-    () =>
-      typeof window !== "undefined" &&
-      window.matchMedia("(min-width: 1280px)").matches,
-  );
-  useEffect(() => {
-    const query = window.matchMedia("(min-width: 1280px)");
-    const onChange = () => setWide(query.matches);
-    onChange();
-    query.addEventListener("change", onChange);
-    return () => query.removeEventListener("change", onChange);
-  }, []);
-  return wide;
-}
-
 const COUNT_CHIPS: Array<{ key: keyof OverviewCounts; label: string; tone: string }> = [
   { key: "critical", label: "巡检异常", tone: "text-rose-600 dark:text-rose-300" },
   { key: "warning", label: "需留意", tone: "text-amber-600 dark:text-amber-300" },
@@ -211,7 +188,6 @@ export default function OverviewPage() {
   const { projectID: pathProjectID } = useParams();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
-  const wide = useWideLayout();
   const listRef = useRef<HTMLDivElement>(null);
 
   // 直达根路径或切换项目后，把当前项目写回地址栏，刷新/分享都落在同一项目的工作台。
@@ -225,7 +201,6 @@ export default function OverviewPage() {
   const groupParam = searchParams.get("group") || "all";
   const group: WorkbenchGroupId = isGroupID(groupParam) ? groupParam : "all";
   const query = searchParams.get("q") || "";
-  const focusKey = searchParams.get("focus") || "";
 
   const projectName = useMemo(
     () => projects.find((project) => project.id === projectID)?.name || "",
@@ -271,10 +246,6 @@ export default function OverviewPage() {
     }
     return rows;
   }, [visibleSections]);
-  const focusEntry = useMemo(
-    () => visibleEntries.find((entry) => entry.key === focusKey) || null,
-    [visibleEntries, focusKey],
-  );
   const hasAnyEntries = model.entries.length > 0;
   const hasData = Boolean(data);
 
@@ -338,17 +309,8 @@ export default function OverviewPage() {
   function selectGroup(nextGroup: WorkbenchGroupId) {
     updateParams({
       group: nextGroup === "all" ? undefined : nextGroup,
-      focus: undefined,
     });
     if (listRef.current) listRef.current.scrollTop = 0;
-  }
-
-  function selectEntry(entry: WorkbenchEntry) {
-    updateParams({ focus: entry.key });
-  }
-
-  function closeFocus() {
-    updateParams({ focus: undefined });
   }
 
   const openCard = useCallback(
@@ -578,7 +540,7 @@ export default function OverviewPage() {
 
       <div
         className={`grid min-h-0 flex-1 gap-4 px-3 pt-3 pb-3 sm:px-5 ${
-          focusEntry || model.aside.length > 0
+          model.aside.length > 0
             ? "xl:grid-cols-[196px_minmax(0,1fr)_330px]"
             : "xl:grid-cols-[196px_minmax(0,1fr)]"
         }`}
@@ -731,10 +693,9 @@ export default function OverviewPage() {
                       generatedLabel={generatedLabel}
                       factsLabel={factsLabel}
                       entries={section.entries}
-                      focusKey={focusKey}
                       t={t}
-                      onSelect={selectEntry}
                       onOpenCard={openCard}
+                      onOpenMessage={openMessage}
                     />
                   );
                 });
@@ -755,26 +716,13 @@ export default function OverviewPage() {
           </div>
         </div>
 
-        {/* 宽屏第三列：选中事项放详情，未选中放 AI 编排的辅助区块；两者都没有时整列收起。 */}
-        {(focusEntry || model.aside.length > 0) && (
+        {/* 宽屏第三列只放 AI 编排的辅助区块；没有辅助区块时整列收起，不留空占位。 */}
+        {model.aside.length > 0 && (
           <aside
-            data-testid="overview-preview-panel"
+            data-testid="overview-aside"
             className="hidden min-h-0 space-y-3 overflow-y-auto xl:block"
           >
-            {focusEntry ? (
-              <div
-                data-testid="overview-preview"
-                className="rounded-2xl border border-line/80 bg-surface p-4 shadow-2xs"
-              >
-                <PreviewContent
-                  entry={focusEntry}
-                  t={t}
-                  onClose={closeFocus}
-                  onOpenCard={openCard}
-                  onOpenMessage={openMessage}
-                />
-              </div>
-            ) : (
+            {
               model.aside.map((section, index) => {
                 const spec = isOverviewComponent(section.component)
                   ? COMPONENT_REGISTRY[section.component]
@@ -804,40 +752,16 @@ export default function OverviewPage() {
                       generatedLabel={generatedLabel}
                       factsLabel={factsLabel}
                       entries={section.entries}
-                      focusKey={focusKey}
                       t={t}
-                      onSelect={selectEntry}
                       onOpenCard={openCard}
+                      onOpenMessage={openMessage}
                     />
                   </div>
                 );
-              })
-            )}
+              })}
           </aside>
         )}
       </div>
-
-      {/* 窄屏：底部预览弹层。 */}
-      {!wide && focusEntry && (
-        <SheetRoot open onOpenChange={(open) => !open && closeFocus()}>
-          <SheetContent
-            side="bottom"
-            data-testid="overview-preview-sheet"
-            className="max-h-[78vh] overflow-y-auto rounded-t-2xl border-t border-line bg-surface px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom,0px))]"
-          >
-            <SheetHeader className="sr-only">
-              <SheetTitle>{focusEntry.title}</SheetTitle>
-            </SheetHeader>
-            <PreviewContent
-              entry={focusEntry}
-              t={t}
-              onClose={closeFocus}
-              onOpenCard={openCard}
-              onOpenMessage={openMessage}
-            />
-          </SheetContent>
-        </SheetRoot>
-      )}
     </main>
   );
 }
@@ -863,10 +787,9 @@ function SectionBlock(props: {
   generatedLabel: string;
   factsLabel: string;
   entries: WorkbenchEntry[];
-  focusKey: string;
   t: Translate;
-  onSelect: (entry: WorkbenchEntry) => void;
   onOpenCard: (entry: WorkbenchEntry) => void;
+  onOpenMessage: (entry: WorkbenchEntry) => void;
 }) {
   const {
     component,
@@ -887,9 +810,9 @@ function SectionBlock(props: {
     generatedLabel,
     factsLabel,
     entries,
-    focusKey,
     t,
-    onSelect,
+    onOpenCard,
+    onOpenMessage,
   } = props;
 
   if (component === "summary") {
@@ -1135,9 +1058,9 @@ function SectionBlock(props: {
             key={entry.key}
             entry={entry}
             compact={compact}
-            active={focusKey === entry.key}
             timeline={component === "timeline"}
-            onSelect={onSelect}
+            onOpenCard={onOpenCard}
+            onOpenMessage={onOpenMessage}
             t={t}
           />
         ))}
@@ -1243,16 +1166,16 @@ function MarkdownInlineView({ spans }: { spans: MarkdownInline[] }) {
 function EntryCard({
   entry,
   compact,
-  active,
   timeline = false,
-  onSelect,
+  onOpenCard,
+  onOpenMessage,
   t,
 }: {
   entry: WorkbenchEntry;
   compact: boolean;
-  active: boolean;
   timeline?: boolean;
-  onSelect: (entry: WorkbenchEntry) => void;
+  onOpenCard: (entry: WorkbenchEntry) => void;
+  onOpenMessage: (entry: WorkbenchEntry) => void;
   t: Translate;
 }) {
   const meta = overviewStatusMeta(entry.status);
@@ -1260,25 +1183,28 @@ function EntryCard({
   const updated = formatOverviewUpdatedAt(entry.updatedAt, t);
   const checked = formatOverviewUpdatedAt(entry.checkinAt, t);
   const execution = attemptStatusLabel(entry.executionStatus);
-  return (
-    <button
-      type="button"
-      data-testid="overview-entry"
-      data-key={entry.key}
-      data-status={entry.status}
-      data-bucket={entry.bucket}
-      data-timeline={timeline ? "true" : undefined}
-      data-component={entry.component}
-      aria-current={active ? "true" : undefined}
-      onClick={() => onSelect(entry)}
-      className={`group flex w-full items-start gap-2.5 rounded-xl border text-left transition ${
-        compact ? "px-2.5 py-2" : "px-2.5 py-2.5 sm:px-3"
-      } ${
-        active
-          ? "border-primary/60 bg-primary/6 shadow-2xs"
-          : "border-line/70 bg-surface hover:border-primary/40 hover:bg-muted/50"
-      }`}
-    >
+  // 事项本身就是「打开卡片」入口：单击、轻触或键盘激活直接导航到卡片，
+  // 不再先弹一层详情再点一次。没有卡片目标的事项保持纯展示，点了不乱跳。
+  const openable = Boolean(entry.cardID && entry.cardKind);
+  const messageAnchor = Boolean(openable && entry.messageEventID);
+  const rowClass = `group flex min-w-0 items-start gap-2.5 rounded-xl border text-left transition ${
+    compact ? "px-2.5 py-2" : "px-2.5 py-2.5 sm:px-3"
+  } ${
+    openable
+      ? "border-line/70 bg-surface hover:border-primary/40 hover:bg-muted/50"
+      : "border-line/50 bg-surface"
+  }`;
+  const rowProps = {
+    "data-testid": "overview-entry",
+    "data-key": entry.key,
+    "data-status": entry.status,
+    "data-bucket": entry.bucket,
+    "data-timeline": timeline ? "true" : undefined,
+    "data-component": entry.component,
+    "data-openable": openable ? "true" : undefined,
+  };
+  const content = (
+    <>
       <span
         className={`mt-0.5 grid size-6 shrink-0 place-items-center rounded-lg ${statusStyle(
           entry.status,
@@ -1332,145 +1258,46 @@ function EntryCard({
         </span>
       </span>
       <ChevronRight className="mt-1 size-4 shrink-0 text-muted-foreground/50 transition group-hover:translate-x-0.5 group-hover:text-foreground" />
+    </>
+  );
+
+  if (!openable) {
+    return (
+      <div {...rowProps} className={rowClass}>
+        {content}
+      </div>
+    );
+  }
+
+  const cardButton = (
+    <button
+      type="button"
+      {...rowProps}
+      onClick={() => onOpenCard(entry)}
+      className={`${rowClass} ${messageAnchor ? "flex-1" : ""}`}
+    >
+      {content}
     </button>
   );
-}
+  if (!messageAnchor) return cardButton;
 
-function PreviewContent({
-  entry,
-  t,
-  onClose,
-  onOpenCard,
-  onOpenMessage,
-}: {
-  entry: WorkbenchEntry;
-  t: Translate;
-  onClose: () => void;
-  onOpenCard: (entry: WorkbenchEntry) => void;
-  onOpenMessage: (entry: WorkbenchEntry) => void;
-}) {
-  const meta = overviewStatusMeta(entry.status);
-  const StatusIcon = STATUS_ICON[entry.status] || AlertCircle;
-  const updated = formatOverviewUpdatedAt(entry.updatedAt, t);
-  const checked = formatOverviewUpdatedAt(entry.checkinAt, t);
-  const execution = attemptStatusLabel(entry.executionStatus);
-  const canOpenCard = entry.actions.includes("open_card") && Boolean(entry.cardID);
-  const canOpenMessage =
-    entry.actions.includes("open_message") && Boolean(entry.messageEventID);
+  // 「回到原消息」是独立操作：单独成键，且不冒泡进整行的卡片导航。
   return (
-    <div className="space-y-3">
-      <div className="flex items-start gap-2">
-        <span
-          className={`mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg ${statusStyle(
-            entry.status,
-          )}`}
-        >
-          <StatusIcon className="size-4" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <h3
-            data-testid="overview-preview-title"
-            className="text-sm font-semibold text-heading"
-          >
-            {entry.title}
-          </h3>
-          <div className="mt-1 flex flex-wrap items-center gap-1.5">
-            <span
-              data-testid="overview-preview-status"
-              className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${statusStyle(
-                entry.status,
-              )}`}
-            >
-              {t(meta.label)}
-            </span>
-            {entry.cardKind && (
-              <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
-                {t(overviewKindKey(entry.cardKind))}
-              </span>
-            )}
-            {entry.aiRefined && (
-              <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
-                {t("AI 调整文案")}
-              </span>
-            )}
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label={t("关闭预览")}
-          className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-        >
-          <X className="size-3.5" />
-        </button>
-      </div>
-
-      {entry.detail && (
-        <p className="rounded-xl bg-muted/60 px-3 py-2 text-xs leading-relaxed text-heading">
-          {entry.detail}
-        </p>
-      )}
-
-      <dl className="space-y-1.5 text-[11px] text-muted-foreground">
-        <div className="flex justify-between gap-3">
-          <dt>{t("所在区块")}</dt>
-          <dd className="truncate text-heading">
-            {entry.sectionTitle}
-            <span className="ml-1 text-muted-foreground">
-              ({entry.sectionIndex + 1})
-            </span>
-          </dd>
-        </div>
-        {checked && (
-          <div className="flex justify-between gap-3">
-            <dt>{t("最近巡检")}</dt>
-            <dd className="text-heading">{checked}</dd>
-          </div>
-        )}
-        {entry.checkinDisabled && (
-          <div className="flex justify-between gap-3">
-            <dt>{t("巡检状态")}</dt>
-            <dd className="text-heading">{t("已关闭，不展示旧结论")}</dd>
-          </div>
-        )}
-        {entry.executionStatus && (
-          <div className="flex justify-between gap-3">
-            <dt>{t("当前执行")}</dt>
-            <dd className="text-heading">{t(execution || entry.executionStatus)}</dd>
-          </div>
-        )}
-        {updated && !checked && (
-          <div className="flex justify-between gap-3">
-            <dt>{t("最近更新")}</dt>
-            <dd className="text-heading">{updated}</dd>
-          </div>
-        )}
-      </dl>
-
-      <div className="flex flex-wrap gap-2">
-        {canOpenCard && (
-          <button
-            type="button"
-            data-testid="overview-preview-open"
-            onClick={() => onOpenCard(entry)}
-            className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground transition hover:opacity-90"
-          >
-            {t("打开卡片")}
-            <ArrowUpRight className="size-3.5" />
-          </button>
-        )}
-        {canOpenMessage && (
-          <button
-            type="button"
-            data-testid="overview-preview-message"
-            onClick={() => onOpenMessage(entry)}
-            className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-heading transition hover:bg-muted"
-          >
-            {t("回到原消息")}
-            <MessageCircle className="size-3.5" />
-          </button>
-        )}
-      </div>
+    <div className="flex min-w-0 items-stretch gap-1">
+      {cardButton}
+      <button
+        type="button"
+        data-testid="overview-entry-message"
+        data-key={entry.key}
+        aria-label={t("回到原消息")}
+        onClick={(event) => {
+          event.stopPropagation();
+          onOpenMessage(entry);
+        }}
+        className="shrink-0 rounded-xl border border-line/70 bg-surface px-2 text-muted-foreground transition hover:border-primary/40 hover:text-foreground"
+      >
+        <MessageCircle className="size-3.5" />
+      </button>
     </div>
   );
 }
