@@ -1,6 +1,6 @@
 import { Suspense, lazy, useId, useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Link2, ListChecks, Calendar, Activity, Bell, BellOff, Bot, BotOff, Check, CheckCircle2, Clock, AlertCircle, X, ChevronDown, ChevronUp } from "lucide-react";
+import { Link2, ListChecks, Calendar, Activity, Bell, BellOff, Bot, BotOff, Check, Settings2, CheckCircle2, Clock, AlertCircle, X, ChevronDown, ChevronUp } from "lucide-react";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
@@ -174,6 +174,132 @@ const statusLabels: Record<string, string> = {
   failed: "未通过",
 };
 
+function CardSettings({ card }: { card: Card }) {
+  const { t } = useTranslation();
+  const panelID = useId();
+  // 同卡重渲染保持展开；卡片切换时复位为折叠。
+  const [expanded, setExpanded] = useState(false);
+  const [settingsCardID, setSettingsCardID] = useState(card.id);
+  if (settingsCardID !== card.id) {
+    setSettingsCardID(card.id);
+    setExpanded(false);
+  }
+  const agentStatus = useAgentStatus();
+  const toggleBuiltInAgent = useCardBuiltInAgentToggle(card);
+  const globalBuiltInDisabled =
+    agentStatus.data?.builtin_agent_enabled === false;
+  const cardBuiltInEnabled = card.builtin_agent_enabled !== false;
+
+  // 全局禁用优先解释原因，开关仍反映单卡偏好。
+  let status = "";
+  if (globalBuiltInDisabled) {
+    status = agentStatus.data?.builtin_agent_runtime_enabled === false
+      ? t("服务端已关闭内置 Agent")
+      : t("工作区已关闭内置 Agent");
+  } else if (!cardBuiltInEnabled) {
+    status = t("内置 Cycle Agent 已关闭");
+  }
+
+  return (
+    <div
+      data-testid="card-detail-settings"
+      className="rounded-lg border border-line/50 bg-canvas/50"
+    >
+      <button
+        type="button"
+        data-testid="card-detail-settings-toggle"
+        aria-expanded={expanded}
+        aria-controls={panelID}
+        onClick={() => setExpanded((open) => !open)}
+        className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <Settings2 className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="shrink-0">{t("卡片设置")}</span>
+        {!expanded && status && (
+          <span
+            data-testid="card-detail-builtin-agent-status"
+            className="text-[11px] font-normal text-secondary-foreground"
+          >
+            {status}
+          </span>
+        )}
+        <ChevronDown
+          className={`ml-auto size-3.5 shrink-0 text-muted-foreground ${expanded ? "rotate-180" : ""}`}
+        />
+      </button>
+      <div id={panelID} hidden={!expanded}>
+        {expanded && (
+          <div
+            data-testid="card-detail-builtin-agent-row"
+            className="flex items-center justify-between gap-3 border-t border-line/40 px-3 py-2.5"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              {globalBuiltInDisabled ? (
+                <BotOff className="size-3.5 shrink-0 text-muted-foreground" />
+              ) : cardBuiltInEnabled ? (
+                <Bot className="size-3.5 shrink-0 text-primary" />
+              ) : (
+                <BotOff className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+              )}
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-foreground">
+                  {t("内置 Cycle Agent")}
+                </div>
+                <div className="text-[11px] leading-snug text-muted-foreground">
+                  {globalBuiltInDisabled
+                    ? t("工作区或服务端已关闭内置 Cycle Agent")
+                    : cardBuiltInEnabled
+                      ? t("自动认领本卡待处理任务")
+                      : t("已关闭，待处理队列留给外部 MCP 客户端")}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              data-testid="card-detail-builtin-agent-switch"
+              aria-checked={cardBuiltInEnabled}
+              aria-label={t("内置 Cycle Agent")}
+              title={
+                globalBuiltInDisabled
+                  ? t("工作区或服务端已关闭内置 Cycle Agent")
+                  : cardBuiltInEnabled
+                    ? t("关闭本卡内置 Cycle Agent")
+                    : t("开启本卡内置 Cycle Agent")
+              }
+              disabled={globalBuiltInDisabled || toggleBuiltInAgent.isPending}
+              onClick={() =>
+                toggleBuiltInAgent.mutate({
+                  id: card.id,
+                  enabled: !cardBuiltInEnabled,
+                  projectID: card.project_id,
+                })
+              }
+              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors focus:outline-none focus:ring-2 focus:ring-ring ${
+                globalBuiltInDisabled
+                  ? "cursor-not-allowed opacity-50"
+                  : "cursor-pointer disabled:opacity-50"
+              } ${
+                cardBuiltInEnabled
+                  ? globalBuiltInDisabled
+                    ? "border-line bg-muted-foreground/40"
+                    : "border-primary/80 bg-primary"
+                  : "border-line bg-muted"
+              }`}
+            >
+              <span
+                className={`pointer-events-none inline-block size-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                  cardBuiltInEnabled ? "translate-x-4.5" : "translate-x-0.5"
+                }`}
+              />
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function CardHeaderInfoCard({
   card,
   detail,
@@ -262,11 +388,6 @@ export function CardHeaderInfoCard({
   );
   const toggleMute = useCardNotificationMute(card);
   const isMuted = Boolean(card.notifications_muted);
-  const agentStatus = useAgentStatus();
-  const toggleBuiltInAgent = useCardBuiltInAgentToggle(card);
-  const globalBuiltInDisabled =
-    agentStatus.data?.builtin_agent_enabled === false;
-  const cardBuiltInEnabled = card.builtin_agent_enabled !== false;
   // 卡片详情若已拿到 current_attempt 快照，以其实时状态为准，避免流式结束后残留旧认领信息。
   const claim = detail
     ? detail.current_attempt?.status === "running"
@@ -426,80 +547,7 @@ export function CardHeaderInfoCard({
         </button>
       </div>
 
-      {/* 卡片级内置 Cycle Agent 开关：所有卡片统一提供；工作区/服务端全局关闭时置灰禁用但保留单卡偏好值 */}
-      <div
-        data-testid="card-detail-builtin-agent-row"
-        className={`rounded-lg border px-3 py-2 transition-colors ${
-          globalBuiltInDisabled
-            ? "border-line/50 bg-muted/40"
-            : !cardBuiltInEnabled
-              ? "border-amber-500/30 bg-amber-500/5"
-              : "border-line/50 bg-canvas/50"
-        }`}
-      >
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-2">
-            {globalBuiltInDisabled ? (
-              <BotOff className="size-3.5 shrink-0 text-muted-foreground" />
-            ) : cardBuiltInEnabled ? (
-              <Bot className="size-3.5 shrink-0 text-primary" />
-            ) : (
-              <BotOff className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-            )}
-            <div className="min-w-0">
-              <div className="text-xs font-medium text-foreground">
-                {t("内置 Cycle Agent")}
-              </div>
-              <div className="text-[11px] leading-snug text-muted-foreground">
-                {globalBuiltInDisabled
-                  ? t("工作区或服务端已关闭内置 Cycle Agent")
-                  : cardBuiltInEnabled
-                    ? t("自动认领本卡待处理任务")
-                    : t("已关闭，待处理队列留给外部 MCP 客户端")}
-              </div>
-            </div>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            data-testid="card-detail-builtin-agent-switch"
-            aria-checked={cardBuiltInEnabled}
-            aria-label={t("内置 Cycle Agent")}
-            title={
-              globalBuiltInDisabled
-                ? t("工作区或服务端已关闭内置 Cycle Agent")
-                : cardBuiltInEnabled
-                  ? t("关闭本卡内置 Cycle Agent")
-                  : t("开启本卡内置 Cycle Agent")
-            }
-            disabled={globalBuiltInDisabled || toggleBuiltInAgent.isPending}
-            onClick={() =>
-              toggleBuiltInAgent.mutate({
-                id: card.id,
-                enabled: !cardBuiltInEnabled,
-                projectID: card.project_id,
-              })
-            }
-            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors focus:outline-none focus:ring-2 focus:ring-ring ${
-              globalBuiltInDisabled
-                ? "cursor-not-allowed opacity-50"
-                : "cursor-pointer disabled:opacity-50"
-            } ${
-              cardBuiltInEnabled
-                ? globalBuiltInDisabled
-                  ? "border-line bg-muted-foreground/40"
-                  : "border-primary/80 bg-primary"
-                : "border-line bg-muted"
-            }`}
-          >
-            <span
-              className={`pointer-events-none inline-block size-3.5 rounded-full bg-white shadow-xs transition-transform ${
-                cardBuiltInEnabled ? "translate-x-4.5" : "translate-x-0.5"
-              }`}
-            />
-          </button>
-        </div>
-      </div>
+      <CardSettings card={card} />
 
       {card.kind === "ongoing" && !checkinDisabled && detail?.last_checkin && (
         <div className="space-y-1.5 rounded-lg border border-line/50 bg-canvas/50 p-2.5 text-xs">

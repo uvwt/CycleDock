@@ -2503,6 +2503,13 @@ class CycleDockSmoke(unittest.TestCase):
             self.page.keyboard.press("Escape")
             self.card_details_button().click()
             expect(self.page.get_by_test_id("card-header-builtin-agent-control")).to_have_count(0)
+            # 卡片设置默认折叠，推送通知保持原样独立展示；展开后开关才出现。
+            settings_toggle = self.page.get_by_test_id("card-detail-settings-toggle")
+            expect(settings_toggle).to_have_attribute("aria-expanded", "false")
+            expect(self.page.get_by_test_id("card-detail-builtin-agent-switch")).to_have_count(0)
+            expect(self.page.get_by_role("switch", name="静音通知")).to_be_visible()
+            settings_toggle.click()
+            expect(settings_toggle).to_have_attribute("aria-expanded", "true")
             detail_switch = self.page.get_by_test_id("card-detail-builtin-agent-switch")
             expect(detail_switch).to_have_attribute("aria-checked", "true")
             expect(detail_switch).to_be_enabled()
@@ -2538,8 +2545,10 @@ class CycleDockSmoke(unittest.TestCase):
             self.page.get_by_text("外部 MCP 客户端请认领这条消息", exact=True).first.wait_for()
             self.page.unroute("**/api/v1/agent/status")
 
-            # 4. 切回开启，然后模拟工作区全局关闭：单卡开关置灰禁用、给出明确提示，且保留单卡偏好（aria-checked="true"）
+            # 4. 切回开启，然后模拟工作区全局关闭：折叠态给出原因，展开后单卡开关置灰禁用且保留单卡偏好（aria-checked="true"）
             self.card_details_button().click()
+            expect(settings_toggle).to_have_attribute("aria-expanded", "false")
+            settings_toggle.click()
             with self.page.expect_response(f"**/api/v1/cards/{card_id}/builtin-agent"):
                 detail_switch.click()
             expect(detail_switch).to_have_attribute("aria-checked", "true")
@@ -2556,6 +2565,12 @@ class CycleDockSmoke(unittest.TestCase):
             )
             self.page.reload()
             self.card_details_button().click()
+            status_line = self.page.get_by_test_id("card-detail-builtin-agent-status")
+            expect(status_line).to_have_text("工作区已关闭内置 Agent")
+            expect(self.page.get_by_test_id("card-detail-builtin-agent-switch")).to_have_count(0)
+            settings_toggle = self.page.get_by_test_id("card-detail-settings-toggle")
+            settings_toggle.click()
+            detail_switch = self.page.get_by_test_id("card-detail-builtin-agent-switch")
             expect(detail_switch).to_be_disabled()
             expect(detail_switch).to_have_attribute("aria-checked", "true")
             self.page.get_by_test_id("card-detail-builtin-agent-row").get_by_text(
@@ -2565,6 +2580,94 @@ class CycleDockSmoke(unittest.TestCase):
             self.page.unroute("**/api/v1/agent/status")
             self.page.request.delete(BASE + f"/api/v1/cards/{card_id}")
 
+
+    def test_card_detail_settings_keyboard_reset_and_status(self):
+        # 卡片设置折叠入口：键盘可展开/收起、实时更新不折回、切卡复位、关闭态保留一行提示，手机抽屉一致。
+        created_ids = []
+
+        def create_card(title):
+            created = self.page.request.post(
+                BASE + "/api/v1/projects/demo-project/todos",
+                data={"title": title, "description": "折叠卡片设置验证", "auto_start": False},
+            )
+            self.assertTrue(created.ok, f"create todo failed: {created.status}")
+            card_id = created.json()["id"]
+            created_ids.append(card_id)
+            return card_id
+
+        card_a = create_card("折叠入口验证卡 A")
+        card_b = create_card("折叠入口验证卡 B")
+        try:
+            self.page.goto(BASE + f"/cards/demo-project/{card_a}")
+            self.card_details_button().click()
+            toggle = self.page.get_by_test_id("card-detail-settings-toggle")
+            expect(toggle).to_have_attribute("aria-expanded", "false")
+            expect(self.page.get_by_test_id("card-detail-builtin-agent-switch")).to_have_count(0)
+            controls_id = toggle.get_attribute("aria-controls")
+            self.assertTrue(controls_id, "toggle 缺少 aria-controls")
+            expect(self.page.locator(f'[id="{controls_id}"]')).to_have_count(1)
+
+            # 键盘：Space 展开、Enter 收起，焦点留在折叠入口。
+            toggle.focus()
+            self.page.keyboard.press("Space")
+            expect(toggle).to_have_attribute("aria-expanded", "true")
+            detail_switch = self.page.get_by_test_id("card-detail-builtin-agent-switch")
+            expect(detail_switch).to_be_visible()
+            expect(detail_switch).to_have_attribute("aria-checked", "true")
+            self.page.keyboard.press("Tab")
+            expect(detail_switch).to_be_focused()
+            self.assertEqual(detail_switch.get_attribute("aria-label"), "内置 Cycle Agent")
+            self.assertEqual(detail_switch.get_attribute("role"), "switch")
+            self.assertTrue(detail_switch.get_attribute("title"))
+            toggle.focus()
+            self.page.keyboard.press("Enter")
+            expect(toggle).to_have_attribute("aria-expanded", "false")
+            expect(self.page.get_by_test_id("card-detail-builtin-agent-switch")).to_have_count(0)
+
+            # 展开后触发卡片数据刷新（切换开关会重取详情），已展开状态不被折回。
+            toggle.click()
+            with self.page.expect_response(f"**/api/v1/cards/{card_a}/builtin-agent"):
+                detail_switch.click()
+            expect(detail_switch).to_have_attribute("aria-checked", "false")
+            expect(toggle).to_have_attribute("aria-expanded", "true")
+            expect(detail_switch).to_be_enabled()
+
+            # 收起后显示一行卡级关闭提示；切到另一张卡后重新默认折叠。
+            toggle.click()
+            expect(self.page.get_by_test_id("card-detail-builtin-agent-status")).to_have_text(
+                "内置 Cycle Agent 已关闭"
+            )
+            expect(self.page.get_by_test_id("card-detail-builtin-agent-switch")).to_have_count(0)
+            toggle.click()
+            expect(toggle).to_have_attribute("aria-expanded", "true")
+            self.page.get_by_text("折叠入口验证卡 B", exact=True).first.click()
+            expect(self.page).to_have_url(BASE + f"/cards/demo-project/{card_b}")
+            expect(self.card_details_button()).to_contain_text("折叠入口验证卡 B")
+            if not toggle.is_visible():
+                self.card_details_button().click()
+            expect(toggle).to_have_attribute("aria-expanded", "false")
+            expect(detail_switch).to_have_count(0)
+
+            # 手机 390 抽屉：默认折叠，展开后可切换。
+            self.page.set_viewport_size({"width": 390, "height": 844})
+            self.page.goto(BASE + f"/cards/demo-project/{card_a}")
+            self.card_details_button().click()
+            toggle = self.page.get_by_test_id("card-detail-settings-toggle")
+            expect(toggle).to_have_attribute("aria-expanded", "false")
+            expect(self.page.get_by_test_id("card-detail-builtin-agent-status")).to_have_text(
+                "内置 Cycle Agent 已关闭"
+            )
+            toggle.click()
+            detail_switch = self.page.get_by_test_id("card-detail-builtin-agent-switch")
+            expect(detail_switch).to_be_enabled()
+            expect(detail_switch).to_have_attribute("aria-checked", "false")
+            with self.page.expect_response(f"**/api/v1/cards/{card_a}/builtin-agent"):
+                detail_switch.click()
+            expect(detail_switch).to_have_attribute("aria-checked", "true")
+        finally:
+            self.page.set_viewport_size({"width": 1280, "height": 860})
+            for card_id in created_ids:
+                self.page.request.delete(BASE + f"/api/v1/cards/{card_id}")
 
     def test_card_header_markers_moved_next_to_title(self):
         # 右上角独立「任务详情」按钮已移除，状态标记改挂在标题胶囊上。
