@@ -1877,14 +1877,9 @@ export function ConversationView({
     }
   }
 
-  const scrollToBottom = (smooth = false) => {
+  const scrollToBottom = () => {
     const element = list.current;
-    if (!element) return;
-    if (smooth) {
-      element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
-    } else {
-      element.scrollTop = element.scrollHeight;
-    }
+    if (element) element.scrollTo({ top: element.scrollHeight, behavior: "instant" });
   };
 
   // 未读区间入口（分隔符）是否已经落在可视区域内：用来判断用户是否已经自己滚到了未读起点。
@@ -1916,8 +1911,10 @@ export function ConversationView({
 
   useEffect(() => {
     if (stick.current) {
-      scrollToBottom(false);
-      const raf = requestAnimationFrame(() => scrollToBottom(false));
+      scrollToBottom();
+      const raf = requestAnimationFrame(() => {
+        if (stick.current) scrollToBottom();
+      });
       return () => cancelAnimationFrame(raf);
     }
   }, [contentSignature]);
@@ -1928,7 +1925,7 @@ export function ConversationView({
     if (!element || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
       if (stick.current) {
-        scrollToBottom(false);
+        scrollToBottom();
       }
     });
     observer.observe(element);
@@ -1950,10 +1947,10 @@ export function ConversationView({
 
   // 首次挂载或会话切换时，等待富文本和字体渲染稳定后再次对齐底部，防止末尾消息被遮挡
   useEffect(() => {
-    scrollToBottom(false);
+    scrollToBottom();
     const timer = window.setTimeout(() => {
       if (stick.current) {
-        scrollToBottom(false);
+        scrollToBottom();
       }
     }, 60);
     return () => window.clearTimeout(timer);
@@ -2254,13 +2251,14 @@ export function ConversationView({
     void handleJumpToEvent(placement.targetEventID);
   };
 
-  // 贴底圆形入口一次直达最新一条（不是第一条未读），同一个位置同时恢复底部跟随。
-  // 直接定位而不是平滑滚动：长会话滚到中途时位置仍不在底部，入口可能在到位前重建或与未读入口交替出现。
+  // 直接到末条，避免长距离滚动途中提前切换成未读回看，或被尚未完成的历史定位拉走。
   const handleJumpToLatest = () => {
-    const element = list.current;
-    if (!element) return;
+    ++jumpRequestRef.current;
     stick.current = true;
     scrollToBottom();
+    if (showUnreadPill && isUnreadStartVisible()) {
+      setSeenUnreadAnchor(unreadDividerAfterSequence ?? null);
+    }
     setShowLatest(false);
     onNearBottomChangeRef.current?.(true);
   };
@@ -2673,7 +2671,6 @@ export function ConversationView({
       {showLatestJump && (
         <div
           style={floatingBottomStyle}
-          data-testid="latest-jump-fab-row"
           className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center ${floatingBottomClass}`}
         >
           <button
