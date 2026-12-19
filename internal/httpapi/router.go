@@ -24,6 +24,7 @@ import (
 	"github.com/uvwt/CycleDock/internal/realtime"
 	"github.com/uvwt/CycleDock/internal/sqldb"
 	"github.com/uvwt/CycleDock/internal/store"
+	"github.com/uvwt/CycleDock/internal/websearch"
 )
 
 type Config struct {
@@ -41,6 +42,7 @@ type Config struct {
 	Live                *realtime.Hub
 	Push                pushSender
 	ChannelManager      *channels.Manager
+	WebSearch           *websearch.Service
 	DisableBuiltInAgent bool
 }
 
@@ -56,6 +58,7 @@ type API struct {
 	live                *realtime.Hub
 	push                pushSender
 	channelManager      *channels.Manager
+	webSearch           *websearch.Service
 	updatesCache        *cardUpdatesCache
 	handler             http.Handler
 	fallbackWeixinAuth  *channels.WeixinLoginStore
@@ -86,6 +89,7 @@ func New(pool *sqldb.DB, dataStore *store.Store, authService *auth.Service, conf
 		oauth: config.OAuth, modelAuth: config.ModelAuth, model: model, nexusDock: config.NexusDock,
 		attachments:         config.Attachments,
 		channelManager:      config.ChannelManager,
+		webSearch:           config.WebSearch,
 		updatesCache:        newCardUpdatesCache(),
 		publicBaseURL:       strings.TrimRight(strings.TrimSpace(config.PublicURL), "/"),
 		secureCookie:        config.SecureCookie,

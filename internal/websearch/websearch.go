@@ -1,7 +1,8 @@
 // Package websearch 提供内置 Cycle Agent 的统一联网搜索能力。
 //
-// 对模型只暴露一个 web_search 工具；对内按配置顺序尝试已配置凭据的搜索服务商。
-// 凭据只从运行时环境变量读取并保留在进程内存，绝不写入日志、返回值或错误文本。
+// 对模型只暴露一个 web_search 工具；对内按工作区配置的服务商顺序尝试。
+// 配置、加密凭据、优先级与启停都由工作区所有者在设置中管理，由可信的
+// workspace_id（认证上下文 / 任务归属）解析；绝不回落进程环境变量或其他工作区密钥。
 package websearch
 
 import (
@@ -10,18 +11,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
-)
 
-// 配置项只写环境变量名，不写任何凭据值。
-const (
-	EnvEnabled   = "CYCLEDOCK_WEB_SEARCH_ENABLED"
-	EnvProviders = "CYCLEDOCK_WEB_SEARCH_PROVIDERS"
+	"github.com/google/uuid"
 )
 
 const (
@@ -72,7 +67,39 @@ type Response struct {
 	Notice   string   `json:"notice"`
 }
 
+// Settings 是一个工作区解析后的有效联网搜索配置，包含仅限进程内存使用的解密密钥。
+type Settings struct {
+	Enabled bool
+	Order   []string
+	Keys    map[string]string
+}
+
+// SettingsLoader 按可信工作区归属读取该工作区的联网搜索配置。
+// 实现必须只查询传入的 workspaceID，不得回落任何全站或环境变量凭据。
+type SettingsLoader func(ctx context.Context, workspaceID uuid.UUID) (Settings, error)
+
+// ConnectionTestResult 是一次服务商连通性测试的结论；只含固定分类与短语，不含上游正文或密钥。
+type ConnectionTestResult struct {
+	OK       bool   `json:"ok"`
+	Provider string `json:"provider"`
+	Status   string `json:"status"`
+	Message  string `json:"message"`
+}
+
 type searchFunc func(ctx context.Context, client *http.Client, endpoint, apiKey string, query Query) ([]Result, error)
+
+type providerDefinition struct {
+	endpoint string
+	search   searchFunc
+}
+
+var providerDefinitions = map[string]providerDefinition{
+	"tavily":    {endpoint: tavilyEndpoint, search: searchTavily},
+	"exa":       {endpoint: exaEndpoint, search: searchExa},
+	"firecrawl": {endpoint: firecrawlEndpoint, search: searchFirecrawl},
+}
+
+var defaultProviderOrder = []string{"tavily", "exa", "firecrawl"}
 
 type configuredProvider struct {
 	name     string
@@ -104,6 +131,21 @@ func (k failureKind) label() string {
 		return "请求被上游拒绝"
 	default:
 		return "暂时不可用"
+	}
+}
+
+func (k failureKind) status() string {
+	switch k {
+	case failureRateLimited:
+		return "rate_limited"
+	case failureQuota:
+		return "quota_exhausted"
+	case failureAuth:
+		return "auth_failed"
+	case failureRejected:
+		return "rejected"
+	default:
+		return "temporarily_unavailable"
 	}
 }
 
@@ -179,10 +221,12 @@ type cooldown struct {
 	reason failureKind
 }
 
-// Service 持有当前进程启用的服务商列表、冷却状态与共享 HTTP 客户端。
-// 冷却状态保存在内存中，按进程生效；多副本部署时每个副本各自冷却。
+// Service 持有工作区配置加载器、HTTP 客户端与按工作区隔离的冷却状态。
+// 配置不缓存：每次调用都从可信存储读取，保存后立即对后续调用生效；
+// 冷却状态保存在进程内存，键为 workspace_id + provider，跨工作区互不影响。
 type Service struct {
-	providers       []configuredProvider
+	load            SettingsLoader
+	endpoints       map[string]string
 	client          *http.Client
 	now             func() time.Time
 	providerTimeout time.Duration
@@ -191,81 +235,39 @@ type Service struct {
 	cooldowns map[string]cooldown
 }
 
-// NewFromEnv 根据部署环境变量构建搜索服务。
-// 未配置凭据的提供商自动禁用；凭据值仅保留在进程内，不会出现在日志或返回值中。
-func NewFromEnv() (*Service, error) {
-	enabled := true
-	if raw := strings.TrimSpace(os.Getenv(EnvEnabled)); raw != "" {
-		parsed, err := strconv.ParseBool(raw)
-		if err != nil {
-			return nil, fmt.Errorf("%s 必须是布尔值", EnvEnabled)
-		}
-		enabled = parsed
-	}
-	if !enabled {
-		return newService(nil, nil, nil), nil
-	}
-
-	order := defaultProviderOrder
-	if raw := strings.TrimSpace(os.Getenv(EnvProviders)); raw != "" {
-		parsed, err := parseProviderOrder(raw)
-		if err != nil {
-			return nil, err
-		}
-		order = parsed
-	}
-
-	providers := make([]configuredProvider, 0, len(order))
-	for _, name := range order {
-		definition := providerDefinitions[name]
-		apiKey := strings.TrimSpace(os.Getenv(definition.envVar))
-		if apiKey == "" {
-			// 没有凭据的提供商直接禁用，不参与路由，也不出现在报告里。
-			continue
-		}
-		providers = append(providers, configuredProvider{
-			name:     name,
-			endpoint: definition.endpoint,
-			apiKey:   apiKey,
-			search:   definition.search,
-		})
-	}
-	return newService(providers, nil, nil), nil
-}
-
-func parseProviderOrder(raw string) ([]string, error) {
-	parts := strings.Split(raw, ",")
-	order := make([]string, 0, len(parts))
-	seen := map[string]bool{}
-	for _, part := range parts {
-		name := strings.ToLower(strings.TrimSpace(part))
-		if name == "" {
-			continue
-		}
+// NewService 构建按工作区加载配置的联网搜索服务。
+// endpoints 可为空：空值时使用各服务商官方端点；部署或隔离测试可显式传入替代端点（只允许 http/https）。
+func NewService(load SettingsLoader, endpoints map[string]string) (*Service, error) {
+	service := newService(load, nil, nil)
+	for provider, endpoint := range endpoints {
+		name := strings.ToLower(strings.TrimSpace(provider))
 		if _, ok := providerDefinitions[name]; !ok {
-			return nil, fmt.Errorf("%s 包含未知提供商 %q（支持：tavily、exa、firecrawl）", EnvProviders, name)
+			return nil, fmt.Errorf("unsupported web search provider %q", provider)
 		}
-		if seen[name] {
-			continue
+		trimmed := strings.TrimSpace(endpoint)
+		parsed, err := url.Parse(trimmed)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return nil, fmt.Errorf("invalid web search endpoint for %s", name)
 		}
-		seen[name] = true
-		order = append(order, name)
+		service.endpoints[name] = trimmed
 	}
-	if len(order) == 0 {
-		return nil, fmt.Errorf("%s 已设置但没有有效提供商", EnvProviders)
-	}
-	return order, nil
+	return service, nil
 }
 
-func newService(providers []configuredProvider, client *http.Client, now func() time.Time) *Service {
+func newService(load SettingsLoader, client *http.Client, now func() time.Time) *Service {
 	if client == nil {
 		client = defaultHTTPClient()
 	}
 	if now == nil {
 		now = time.Now
 	}
+	endpoints := make(map[string]string, len(providerDefinitions))
+	for name, definition := range providerDefinitions {
+		endpoints[name] = definition.endpoint
+	}
 	return &Service{
-		providers:       providers,
+		load:            load,
+		endpoints:       endpoints,
 		client:          client,
 		now:             now,
 		providerTimeout: defaultProviderTimeout,
@@ -291,26 +293,104 @@ func defaultHTTPClient() *http.Client {
 	}
 }
 
-// Available 表示当前进程是否启用了至少一个搜索服务商。
-func (s *Service) Available() bool {
-	return s != nil && len(s.providers) > 0
+func (s *Service) loadSettings(ctx context.Context, workspaceID uuid.UUID) (Settings, error) {
+	if s == nil || s.load == nil {
+		return Settings{}, errors.New("联网搜索未启用：工作区未配置联网搜索服务。请工作区所有者在 设置 → 联网搜索 中启用并保存服务密钥。")
+	}
+	if workspaceID == uuid.Nil {
+		return Settings{}, errors.New("联网搜索未启用：缺少可信的工作区归属。")
+	}
+	settings, err := s.load(ctx, workspaceID)
+	if err != nil {
+		return Settings{}, errors.New("联网搜索配置读取失败，请稍后重试；若持续失败请工作区所有者检查联网搜索设置。")
+	}
+	return settings, nil
 }
 
-// ProviderNames 只返回已启用服务商的名称，不包含凭据或凭据长度等信息。
-func (s *Service) ProviderNames() []string {
+func (s *Service) providersFor(settings Settings) []configuredProvider {
+	order := settings.Order
+	if len(order) == 0 {
+		order = defaultProviderOrder
+	}
+	providers := make([]configuredProvider, 0, len(order))
+	for _, name := range order {
+		definition, ok := providerDefinitions[name]
+		if !ok {
+			continue
+		}
+		apiKey := strings.TrimSpace(settings.Keys[name])
+		if apiKey == "" {
+			// 未配置密钥的服务商自动禁用：不参与路由，也不出现在失败摘要里。
+			continue
+		}
+		endpoint := definition.endpoint
+		if custom, ok := s.endpoints[name]; ok && custom != "" {
+			endpoint = custom
+		}
+		providers = append(providers, configuredProvider{
+			name:     name,
+			endpoint: endpoint,
+			apiKey:   apiKey,
+			search:   definition.search,
+		})
+	}
+	return providers
+}
+
+// Available 表示该工作区当前是否启用了联网搜索且至少配置了一个服务商密钥。
+// 读取失败、关闭或没有任何密钥时都返回 false，不回落任何其他配置。
+func (s *Service) Available(ctx context.Context, workspaceID uuid.UUID) bool {
+	if s == nil {
+		return false
+	}
+	settings, err := s.loadSettings(ctx, workspaceID)
+	if err != nil || !settings.Enabled {
+		return false
+	}
+	return len(s.providersFor(settings)) > 0
+}
+
+// ProviderNames 返回指定工作区当前有效（启用且已配置密钥）的服务商名称，按优先级排序；
+// 不包含凭据内容或长度。
+func (s *Service) ProviderNames(ctx context.Context, workspaceID uuid.UUID) []string {
 	if s == nil {
 		return nil
 	}
-	names := make([]string, 0, len(s.providers))
-	for _, provider := range s.providers {
+	settings, err := s.loadSettings(ctx, workspaceID)
+	if err != nil || !settings.Enabled {
+		return nil
+	}
+	providers := s.providersFor(settings)
+	names := make([]string, 0, len(providers))
+	for _, provider := range providers {
 		names = append(names, provider.name)
 	}
 	return names
 }
 
-// Search 按配置顺序尝试服务商：成功即返回统一结果；失败按类型冷却并切换下一家。
+func cooldownKey(workspaceID uuid.UUID, provider string) string {
+	return workspaceID.String() + "|" + provider
+}
+
+// ResetWorkspace 清除该工作区的全部冷却状态；保存、替换或清除密钥后调用，
+// 让新配置立即对后续调用生效。
+func (s *Service) ResetWorkspace(workspaceID uuid.UUID) {
+	if s == nil {
+		return
+	}
+	prefix := workspaceID.String() + "|"
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for key := range s.cooldowns {
+		if strings.HasPrefix(key, prefix) {
+			delete(s.cooldowns, key)
+		}
+	}
+}
+
+// Search 按工作区配置顺序尝试服务商：成功即返回统一结果；失败按类型冷却并切换下一家。
 // 单次调用对每家最多请求一次，已处于冷却中的服务商不会再次发起网络请求。
-func (s *Service) Search(ctx context.Context, text string, maxResults int) (Response, error) {
+func (s *Service) Search(ctx context.Context, workspaceID uuid.UUID, text string, maxResults int) (Response, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return Response{}, errors.New("搜索词不能为空")
@@ -324,15 +404,23 @@ func (s *Service) Search(ctx context.Context, text string, maxResults int) (Resp
 	if maxResults > MaxResultsLimit {
 		maxResults = MaxResultsLimit
 	}
-	if !s.Available() {
-		return Response{}, errors.New("联网搜索未启用：部署环境未配置可用的搜索服务凭据（TAVILY_API_KEY / EXA_API_KEY / FIRECRAWL_API_KEY 任一即可）")
+	settings, err := s.loadSettings(ctx, workspaceID)
+	if err != nil {
+		return Response{}, err
+	}
+	if !settings.Enabled {
+		return Response{}, errors.New("当前工作区未启用联网搜索。请工作区所有者在 设置 → 联网搜索 中开启。")
+	}
+	providers := s.providersFor(settings)
+	if len(providers) == 0 {
+		return Response{}, errors.New("当前工作区尚未配置任何联网搜索服务密钥。请工作区所有者在 设置 → 联网搜索 中保存至少一个服务商密钥。")
 	}
 
 	query := Query{Text: text, MaxResults: maxResults}
-	failures := make([]string, 0, len(s.providers))
-	for _, provider := range s.providers {
+	failures := make([]string, 0, len(providers))
+	for _, provider := range providers {
 		now := s.now()
-		if message, cooling := s.coolingDown(provider.name, now); cooling {
+		if message, cooling := s.coolingDown(workspaceID, provider.name, now); cooling {
 			failures = append(failures, message)
 			continue
 		}
@@ -350,10 +438,53 @@ func (s *Service) Search(ctx context.Context, text string, maxResults int) (Resp
 			return Response{}, ctx.Err()
 		}
 		failure := asProviderFailure(err)
-		s.recordCooldown(provider.name, failure, now)
+		s.recordCooldown(workspaceID, provider.name, failure, now)
 		failures = append(failures, failure.summary(provider.name, now))
 	}
-	return Response{}, fmt.Errorf("联网搜索暂时不可用：%s。请稍后再试或请管理员检查部署侧搜索服务配置。", strings.Join(failures, "；"))
+	return Response{}, fmt.Errorf("当前工作区联网搜索暂时不可用：%s。请稍后再试；若持续失败请工作区所有者检查联网搜索设置。", strings.Join(failures, "；"))
+}
+
+// TestProvider 对指定服务商与候选密钥做一次最小连通性测试。
+// 不读写工作区冷却状态，不落库，也不在结果中包含密钥或上游响应正文。
+func (s *Service) TestProvider(ctx context.Context, provider, apiKey string) ConnectionTestResult {
+	name := strings.ToLower(strings.TrimSpace(provider))
+	result := ConnectionTestResult{Provider: name, Status: "invalid_request"}
+	if s == nil {
+		result.Status = "unavailable"
+		result.Message = "联网搜索服务未初始化。"
+		return result
+	}
+	definition, ok := providerDefinitions[name]
+	if !ok {
+		result.Message = "不支持的服务商，仅支持 tavily、exa、firecrawl。"
+		return result
+	}
+	apiKey = strings.TrimSpace(apiKey)
+	if apiKey == "" || len(apiKey) > 8192 || strings.ContainsAny(apiKey, "\r\n") {
+		result.Message = "请先填写有效的 API 密钥。"
+		return result
+	}
+	endpoint := definition.endpoint
+	if custom, ok := s.endpoints[name]; ok && custom != "" {
+		endpoint = custom
+	}
+	query := Query{Text: "CycleDock connection test", MaxResults: 1}
+	providerConfig := configuredProvider{name: name, endpoint: endpoint, apiKey: apiKey, search: definition.search}
+	timeout := s.providerTimeout
+	if timeout <= 0 || timeout > defaultProviderTimeout {
+		timeout = defaultProviderTimeout
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	_, err := providerConfig.search(reqCtx, s.client, providerConfig.endpoint, providerConfig.apiKey, query)
+	if err == nil {
+		return ConnectionTestResult{OK: true, Provider: name, Status: "ok", Message: "连接成功。"}
+	}
+	if ctx.Err() != nil {
+		return ConnectionTestResult{Provider: name, Status: "cancelled", Message: "测试请求已取消。"}
+	}
+	failure := asProviderFailure(err)
+	return ConnectionTestResult{Provider: name, Status: failure.kind.status(), Message: "连接失败：" + failure.Error()}
 }
 
 func (s *Service) callProvider(ctx context.Context, provider configuredProvider, query Query) ([]Result, error) {
@@ -376,27 +507,29 @@ func (s *Service) callProvider(ctx context.Context, provider configuredProvider,
 	return nil, err
 }
 
-func (s *Service) coolingDown(provider string, now time.Time) (string, bool) {
+func (s *Service) coolingDown(workspaceID uuid.UUID, provider string, now time.Time) (string, bool) {
+	key := cooldownKey(workspaceID, provider)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	state, ok := s.cooldowns[provider]
+	state, ok := s.cooldowns[key]
 	if !ok {
 		return "", false
 	}
 	if !now.Before(state.until) {
-		delete(s.cooldowns, provider)
+		delete(s.cooldowns, key)
 		return "", false
 	}
 	return fmt.Sprintf("%s 冷却中（%s），约 %s后可重试", provider, state.reason.label(), formatWait(state.until.Sub(now))), true
 }
 
-func (s *Service) recordCooldown(provider string, failure *providerFailure, now time.Time) {
+func (s *Service) recordCooldown(workspaceID uuid.UUID, provider string, failure *providerFailure, now time.Time) {
+	key := cooldownKey(workspaceID, provider)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.cooldowns == nil {
 		s.cooldowns = map[string]cooldown{}
 	}
-	s.cooldowns[provider] = cooldown{
+	s.cooldowns[key] = cooldown{
 		until:  now.Add(failure.cooldown(now)),
 		reason: failure.kind,
 	}

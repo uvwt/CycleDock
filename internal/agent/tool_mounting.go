@@ -29,6 +29,8 @@ var builtInProactiveToolNames = map[string]bool{
 	"cycledock_list_triggers":  true,
 	"search_mcp_tools":         true,
 	"call_mcp_tool":            true,
+	// 联网搜索是只读能力：主动轮次同样使用所在工作区保存的服务商配置。
+	"web_search": true,
 }
 
 // workCardOnlyUnmountedTools 是只归属 Discussion 的全局视角工具。

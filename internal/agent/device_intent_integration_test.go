@@ -60,7 +60,7 @@ func TestDeviceIntentRecordedAndStrippedBeforeUpstream(t *testing.T) {
 		purpose string
 	}
 	var records []recorded
-	tools, err := buildADKTools(attemptToolRuntime{
+	tools, err := buildADKTools(context.Background(), attemptToolRuntime{
 		mcpSessions: sessions,
 		recordCommand: func(_ context.Context, receipt *mcpclient.CommandReceipt, purpose string) {
 			mu.Lock()

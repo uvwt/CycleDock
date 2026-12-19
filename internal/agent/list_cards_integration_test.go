@@ -16,7 +16,7 @@ import (
 func TestBuildADKTools_ListCards权限边界(t *testing.T) {
 	hasTool := func(t *testing.T, ctx store.AgentCardContext, name string) bool {
 		t.Helper()
-		tools, err := buildADKTools(attemptToolRuntime{context: ctx})
+		tools, err := buildADKTools(t.Context(), attemptToolRuntime{context: ctx})
 		if err != nil {
 			t.Fatal(err)
 		}

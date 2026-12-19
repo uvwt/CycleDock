@@ -90,7 +90,7 @@ type replyState struct {
 	previewIDs map[string]string
 }
 
-func buildADKTools(runtime attemptToolRuntime) ([]tool.Tool, error) {
+func buildADKTools(ctx context.Context, runtime attemptToolRuntime) ([]tool.Tool, error) {
 	definitions := internalToolDefinitions()
 	// 卡种与轮次决定模型能看见的内置工具；具体读写权限仍由各工具 handler 与 Domain 校验，挂载面只收窄可见范围。
 	filtered := make([]modelclient.ToolDefinition, 0, len(definitions))
@@ -99,9 +99,9 @@ func buildADKTools(runtime attemptToolRuntime) ([]tool.Tool, error) {
 		if !toolMountedForTurn(runtime.context, name) {
 			continue
 		}
-		// 联网搜索必须由部署侧配置了至少一个搜索服务商才挂载；
-		// 未配置时直接对模型隐藏，避免诱导无效调用或向用户展示空能力。
-		if name == "web_search" && !runtime.webSearch.Available() {
+		// 联网搜索按所在工作区配置决定是否挂载：关闭、未保存密钥或读取失败时
+		// 直接对模型隐藏，绝不回落其他工作区或进程环境中的服务凭据。
+		if name == "web_search" && !runtime.webSearch.Available(ctx, runtime.context.WorkspaceID) {
 			continue
 		}
 		filtered = append(filtered, definition)
@@ -1213,9 +1213,10 @@ func int64Arg(args map[string]any, key string) int64 {
 
 func (r attemptToolRuntime) webSearchTool(ctx adkagent.Context, args map[string]any) (map[string]any, error) {
 	if r.webSearch == nil {
-		return map[string]any{"error": "联网搜索未启用：部署环境未配置搜索服务凭据，请联系管理员。"}, nil
+		return map[string]any{"error": "联网搜索未启用：当前工作区未配置联网搜索服务。请工作区所有者在 设置 → 联网搜索 中配置。"}, nil
 	}
-	response, err := r.webSearch.Search(ctx, stringArg(args, "query"), intArg(args, "max_results"))
+	// 工作区归属只取当前 Attempt 的可信上下文，绝不采用模型参数。
+	response, err := r.webSearch.Search(ctx, r.context.WorkspaceID, stringArg(args, "query"), intArg(args, "max_results"))
 	if err != nil {
 		// 输入错误与上游失败都作为工具结果交回模型向用户解释，
 		// 既不中断整轮执行，也不伪造搜索结果。

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"sort"
 	"strings"
 	"testing"
@@ -9,14 +10,13 @@ import (
 
 	"github.com/uvwt/CycleDock/internal/domain"
 	"github.com/uvwt/CycleDock/internal/store"
-	"github.com/uvwt/CycleDock/internal/websearch"
 )
 
 // builtInToolsFor 返回某类卡种 / 轮次实际挂载的内置工具名（不含按服务可用性附加的
 // 历史、附件、产物与设备 / MCP 原生工具），按名称排序便于比较与打印。
 func builtInToolsFor(t *testing.T, ctx store.AgentCardContext) []string {
 	t.Helper()
-	tools, err := buildADKTools(attemptToolRuntime{context: ctx})
+	tools, err := buildADKTools(context.Background(), attemptToolRuntime{context: ctx})
 	if err != nil {
 		t.Fatalf("build tools: %v", err)
 	}
@@ -150,22 +150,19 @@ func TestToolMountingMatrix(t *testing.T) {
 // TestToolMountingCoversEveryDefinition 保证矩阵对每个内置工具给出明确归属：
 // 任何工具在四类卡里至少有一类能挂载，也不存在声明了却永远挂不上、或跨卡泄漏的遗漏。
 func TestToolMountingCoversEveryDefinition(t *testing.T) {
-	// web_search 是否挂载取决于部署侧是否配置了搜索服务商，
-	// 矩阵用已配置的运行时验证它在常规卡种上有明确归属。
-	t.Setenv("TAVILY_API_KEY", "fixture-"+uuid.NewString())
-	t.Setenv("EXA_API_KEY", "")
-	t.Setenv("FIRECRAWL_API_KEY", "")
-	t.Setenv(websearch.EnvEnabled, "")
-	t.Setenv(websearch.EnvProviders, "")
-	configured, err := websearch.NewFromEnv()
-	if err != nil {
-		t.Fatalf("build web search service: %v", err)
-	}
+	// web_search 是否挂载取决于所在工作区是否启用了联网搜索并保存了服务商密钥，
+	// 矩阵用已配置的工作区验证它在常规卡种与定时轮次上有明确归属。
+	workspaceID := uuid.MustParse("12121212-1212-4212-8212-121212121212")
+	configured := testWorkspaceWebSearchService(workspaceID, true, "fixture-"+uuid.NewString(), nil)
 	seen := map[string]bool{}
-	for _, kind := range []domain.CardKind{
-		domain.CardKindDiscussion, domain.CardKindTodo, domain.CardKindOngoing,
-	} {
-		for _, name := range builtInToolNamesWithWebSearch(t, store.AgentCardContext{CardKind: kind}, configured) {
+	cardContexts := []store.AgentCardContext{
+		{WorkspaceID: workspaceID, CardKind: domain.CardKindDiscussion},
+		{WorkspaceID: workspaceID, CardKind: domain.CardKindTodo},
+		{WorkspaceID: workspaceID, CardKind: domain.CardKindOngoing},
+		{WorkspaceID: workspaceID, CardKind: domain.CardKindDiscussion, IsMainDiscussion: true, IsBuiltInProactive: true},
+	}
+	for _, cardContext := range cardContexts {
+		for _, name := range builtInToolNamesWithWebSearch(t, cardContext, configured) {
 			seen[name] = true
 		}
 	}

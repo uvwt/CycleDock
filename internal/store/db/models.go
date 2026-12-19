@@ -758,3 +758,14 @@ type WorkspaceTrigger struct {
 	CreatedAt         sqldb.Timestamptz `json:"created_at"`
 	UpdatedAt         sqldb.Timestamptz `json:"updated_at"`
 }
+
+type WorkspaceWebSearchSetting struct {
+	WorkspaceID            uuid.UUID         `json:"workspace_id"`
+	Enabled                bool              `json:"enabled"`
+	ProviderOrder          string            `json:"provider_order"`
+	TavilyKeyCiphertext    []byte            `json:"tavily_key_ciphertext"`
+	ExaKeyCiphertext       []byte            `json:"exa_key_ciphertext"`
+	FirecrawlKeyCiphertext []byte            `json:"firecrawl_key_ciphertext"`
+	CreatedAt              sqldb.Timestamptz `json:"created_at"`
+	UpdatedAt              sqldb.Timestamptz `json:"updated_at"`
+}

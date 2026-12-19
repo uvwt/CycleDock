@@ -20,7 +20,7 @@ import (
 
 func TestInspectCardSessionTool(t *testing.T) {
 	// 验证 buildADKTools 仅对 Discussion 卡片挂载 cycledock_inspect_card_session
-	discTools, err := buildADKTools(attemptToolRuntime{
+	discTools, err := buildADKTools(t.Context(), attemptToolRuntime{
 		context: store.AgentCardContext{CardKind: domain.CardKindDiscussion},
 	})
 	if err != nil {
@@ -38,7 +38,7 @@ func TestInspectCardSessionTool(t *testing.T) {
 	}
 
 	// 验证 Todo / Ongoing 卡片不挂载 cycledock_inspect_card_session
-	todoTools, err := buildADKTools(attemptToolRuntime{
+	todoTools, err := buildADKTools(t.Context(), attemptToolRuntime{
 		context: store.AgentCardContext{CardKind: domain.CardKindTodo},
 	})
 	if err != nil {
@@ -50,7 +50,7 @@ func TestInspectCardSessionTool(t *testing.T) {
 		}
 	}
 
-	ongoingTools, err := buildADKTools(attemptToolRuntime{
+	ongoingTools, err := buildADKTools(t.Context(), attemptToolRuntime{
 		context: store.AgentCardContext{CardKind: domain.CardKindOngoing},
 	})
 	if err != nil {

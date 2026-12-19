@@ -237,8 +237,9 @@ func main() {
 	}
 
 	sessionService := agentsession.NewPostgresService(pool)
-	// 联网搜索只读取部署侧注入的凭据环境变量；未配置时自动禁用且不挂载工具。
-	webSearchService, err := websearch.NewFromEnv()
+	// 联网搜索按工作区设置解析服务商与加密凭据，由工作区所有者在设置中启停与换钥；
+	// 启动阶段不读取任何环境变量密钥，也不预置全站默认凭据。
+	webSearchService, err := websearch.NewService(websearch.SettingsFromStore(dataStore), nil)
 	if err != nil {
 		logger.Error("configure web search", "error", err)
 		os.Exit(1)
@@ -273,6 +274,7 @@ func main() {
 		Live:                live,
 		Push:                pushSender,
 		ChannelManager:      channelManager,
+		WebSearch:           webSearchService,
 		DisableBuiltInAgent: !builtInAgentEnabled,
 	})
 
@@ -337,7 +339,7 @@ func main() {
 	logger.Info("cycledock server starting", "addr", server.Addr, "db_dialect", pool.Dialect(),
 		"builtin_agent_enabled", builtInAgentEnabled,
 		"agent_max_concurrent", maxConcurrent, "agent_max_concurrent_per_workspace", maxPerWorkspace,
-		"web_search_providers", strings.Join(webSearchService.ProviderNames(), ","))
+		"web_search_config", "per_workspace")
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		logger.Error("server failed", "error", err)
 		os.Exit(1)

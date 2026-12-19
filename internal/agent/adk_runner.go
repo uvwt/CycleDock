@@ -180,7 +180,7 @@ func (r *Runner) RunAttempt(ctx context.Context, claim store.AttemptClaim) (runE
 		activeModel:        llm.ActiveModel,
 		webSearch:          r.webSearch,
 	}
-	tools, err := buildADKTools(toolRuntime)
+	tools, err := buildADKTools(ctx, toolRuntime)
 	if err != nil {
 		return err
 	}

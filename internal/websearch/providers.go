@@ -13,31 +13,12 @@ import (
 	"time"
 )
 
-// 首批接入的服务商与凭据环境变量名。端点固定为各家官方地址，凭据只来自部署侧注入。
+// 首批接入的服务商及官方端点。端点固定；凭据按工作区加密保存并在服务端解密使用。
 const (
 	tavilyEndpoint    = "https://api.tavily.com/search"
 	exaEndpoint       = "https://api.exa.ai/search"
 	firecrawlEndpoint = "https://api.firecrawl.dev/v2/search"
-
-	tavilyKeyEnv    = "TAVILY_API_KEY"
-	exaKeyEnv       = "EXA_API_KEY"
-	firecrawlKeyEnv = "FIRECRAWL_API_KEY"
 )
-
-// 默认优先级；管理员可用 CYCLEDOCK_WEB_SEARCH_PROVIDERS 覆盖并收窄为单个服务商。
-var defaultProviderOrder = []string{"tavily", "exa", "firecrawl"}
-
-type providerDefinition struct {
-	envVar   string
-	endpoint string
-	search   searchFunc
-}
-
-var providerDefinitions = map[string]providerDefinition{
-	"tavily":    {envVar: tavilyKeyEnv, endpoint: tavilyEndpoint, search: searchTavily},
-	"exa":       {envVar: exaKeyEnv, endpoint: exaEndpoint, search: searchExa},
-	"firecrawl": {envVar: firecrawlKeyEnv, endpoint: firecrawlEndpoint, search: searchFirecrawl},
-}
 
 // postJSON 只发送本次搜索必需的 JSON 负载与认证头；
 // 响应体只用于解析结果或识别错误类别，绝不拼进错误文本、日志或返回值。

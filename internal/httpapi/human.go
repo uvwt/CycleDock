@@ -121,6 +121,9 @@ func (api *API) mountHumanRoutes(r chi.Router) {
 
 	r.Get("/agent/status", api.getAgentStatus)
 	r.Get("/agent/settings", api.getAgentSettings)
+	r.Get("/agent/web-search", api.getWebSearchSettings)
+	r.Put("/agent/web-search", api.saveWebSearchSettings)
+	r.Post("/agent/web-search/test", api.testWebSearchProvider)
 	r.Put("/agent/settings", api.saveAgentSettings)
 	r.Put("/agent/builtin-agent", api.setBuiltInAgentEnabled)
 	r.Get("/agent/tool-guard", api.getToolGuardSettings)

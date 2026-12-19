@@ -7,6 +7,7 @@ import {
   MessageSquare,
   Plug,
   Settings,
+  Search,
   ShieldAlert,
   Webhook,
 } from "lucide-react";
@@ -31,6 +32,7 @@ import {
 import { clearPushSubscription } from "../../shared/realtime/notifications";
 import { NotificationSettings } from "./NotificationSettings";
 import { ModelsSettings } from "./ModelsSettings";
+import { WebSearchSettings } from "./WebSearchSettings";
 import { ToolGuardSettings } from "./ToolGuardSettings";
 import { MCPSettings } from "./ConnectionsSettings";
 import { TriggersSettings } from "./TriggersSettings";
@@ -46,6 +48,7 @@ const menus = [
     group: "AI 配置",
     items: [
       { id: "models", title: "模型服务", icon: BrainCircuit },
+      { id: "web-search", title: "联网搜索", icon: Search },
       { id: "tool-guard", title: "工具守卫", icon: ShieldAlert },
     ],
   },
@@ -202,7 +205,7 @@ export default function SettingsPage({ role }: { role: string }) {
             </>
           )}
 
-          {["models", "tool-guard", "channels", "mcp"].includes(tab) && !isOwner && (
+          {["models", "web-search", "tool-guard", "channels", "mcp"].includes(tab) && !isOwner && (
             <Section title={t("需要所有者权限")}>
               <p className="text-sm text-muted-foreground">
                 {t("这些设置只允许 Workspace owner 修改。")}
@@ -210,6 +213,9 @@ export default function SettingsPage({ role }: { role: string }) {
             </Section>
           )}
           {tab === "models" && isOwner && <ModelsSettings />}
+          {tab === "web-search" && isOwner && me.data && (
+            <WebSearchSettings key={me.data.workspace.id} workspace={me.data.workspace.id} />
+          )}
           {tab === "tool-guard" && isOwner && <ToolGuardSettings />}
           {tab === "triggers" && <TriggersSettings />}
           {tab === "channels" && isOwner && <RemoteChannelsSettings />}

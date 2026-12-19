@@ -37,7 +37,7 @@ func TestTriggerTools_ToolGuardClassification(t *testing.T) {
 
 func TestTriggerTools_CardKindMountingBoundaries(t *testing.T) {
 	hasTool := func(kind domain.CardKind, toolName string) bool {
-		tools, err := buildADKTools(attemptToolRuntime{
+		tools, err := buildADKTools(t.Context(), attemptToolRuntime{
 			context: store.AgentCardContext{
 				CardKind: kind,
 			},
