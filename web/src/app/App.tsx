@@ -29,6 +29,7 @@ import {
   loadCardPage,
   loadChatHome,
   loadNexusDockPage,
+  loadOverviewPage,
   loadPlanPage,
   loadSettingsPage,
   preloadRouteForPathname,
@@ -47,6 +48,7 @@ const ActivityPage = lazy(loadActivityPage);
 const CardPage = lazy(loadCardPage);
 const SettingsPage = lazy(loadSettingsPage);
 const NexusDockPage = lazy(loadNexusDockPage);
+const OverviewPage = lazy(loadOverviewPage);
 
 if (typeof window !== "undefined") {
   preloadRouteForPathname(window.location.pathname);
@@ -234,6 +236,8 @@ function Authenticated() {
                 <RootRoute ready={pendingNavigationChecked} />
               }
             />
+            <Route path="/overview" element={<OverviewPage />} />
+            <Route path="/overview/:projectID" element={<OverviewPage />} />
             <Route path="/chat" element={<ChatHome />} />
             <Route path="/chat/:projectID/:cardID" element={<CardPage />} />
             <Route path="/board" element={<BoardPage />} />
@@ -287,7 +291,7 @@ function RootRoute({ ready }: { ready: boolean }) {
       </main>
     );
   }
-  return <Navigate to="/chat" replace />;
+  return <Navigate to="/overview" replace />;
 }
 function LegacyCardRedirect() {
   const location = useLocation();

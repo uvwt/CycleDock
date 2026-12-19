@@ -8,6 +8,7 @@ import {
   BriefcaseBusiness,
   CalendarClock,
   Cpu,
+  LayoutDashboard,
   MessageCircle,
   Pin,
   Settings,
@@ -30,6 +31,10 @@ function MobileSidebarHeader() {
 
   function switchProject(nextProjectID: string) {
     setProjectID(nextProjectID);
+    if (location.pathname.startsWith("/overview")) {
+      navigate(`/overview/${encodeURIComponent(nextProjectID)}`);
+      return;
+    }
     if (location.pathname.startsWith("/chat")) {
       navigate(`/chat?project=${encodeURIComponent(nextProjectID)}`);
       return;
@@ -131,6 +136,14 @@ function MobileSidebarFooter() {
   }[] = [
     {
       to: projectID
+        ? `/overview/${encodeURIComponent(projectID)}`
+        : "/overview",
+      activePath: "/overview",
+      label: t("工作台"),
+      icon: LayoutDashboard,
+    },
+    {
+      to: projectID
         ? `/chat?project=${encodeURIComponent(projectID)}`
         : "/chat",
       activePath: "/chat",
@@ -167,6 +180,9 @@ function MobileSidebarFooter() {
   ];
 
   function isNavActive(activePath: string) {
+    if (activePath === "/overview") {
+      return location.pathname.startsWith("/overview");
+    }
     if (activePath === "/board") {
       return (
         location.pathname.startsWith("/board") ||
@@ -186,7 +202,7 @@ function MobileSidebarFooter() {
     <div className="shrink-0 px-2.5 pt-1.5 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] md:hidden">
       <nav
         aria-label={t("工作区导航")}
-        className="grid grid-cols-4 gap-1 rounded-2xl border border-line/70 bg-muted/60 p-1 shadow-2xs"
+        className="grid grid-cols-5 gap-1 rounded-2xl border border-line/70 bg-muted/60 p-1 shadow-2xs"
       >
         {primaryNav.map((item) => {
           const active = isNavActive(item.activePath);
