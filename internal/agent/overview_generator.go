@@ -138,7 +138,7 @@ func (d *Dispatcher) refreshProjectOverview(
 			}
 			return err
 		}
-		if err := session.SaveResult(ctx, fingerprint, stored.Summary, stored.Items, stored.RoutineNotes); err != nil {
+		if err := session.SaveResult(ctx, fingerprint, stored.Summary, stored.Items, stored.RoutineNotes, stored.Sections); err != nil {
 			return fmt.Errorf("save overview snapshot: %w", err)
 		}
 		return nil

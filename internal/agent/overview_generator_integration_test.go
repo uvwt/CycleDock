@@ -96,30 +96,72 @@ func newOverviewModelServer(t *testing.T, probe *overviewModelProbe) *httptest.S
 
 func overviewStructuredAnswer(input overview.ModelInput) string {
 	items := make([]map[string]any, 0)
-	factCards := make(map[string]bool)
-	for _, fact := range input.Facts {
-		factCards[fact.CardID] = true
-		items = append(items, map[string]any{
-			"fact_id":   fact.FactID,
-			"title":     "请处理：" + fact.CardTitle,
-			"next_step": "下一步：" + fact.CardTitle,
-		})
-	}
-	seenMessageCards := make(map[string]bool)
-	for _, message := range input.ContextMessages {
-		if factCards[message.CardID] || seenMessageCards[message.CardID] {
-			continue
+	attentionIDs := make([]string, 0)
+	messageIDs := make([]string, 0)
+	runningIDs := make([]string, 0)
+	factCount := 0
+	for _, item := range input.Items {
+		switch item.Kind {
+		case "fact":
+			factCount++
+			attentionIDs = append(attentionIDs, item.ItemID)
+			items = append(items, map[string]any{
+				"item_id":   item.ItemID,
+				"title":     "请处理：" + item.CardTitle,
+				"next_step": "下一步：" + item.CardTitle,
+			})
+		case "message":
+			messageIDs = append(messageIDs, item.ItemID)
+			items = append(items, map[string]any{
+				"item_id":   item.ItemID,
+				"title":     "等你回复：" + item.CardTitle,
+				"next_step": "回到原消息查看",
+			})
+		case "running":
+			runningIDs = append(runningIDs, item.ItemID)
 		}
-		seenMessageCards[message.CardID] = true
-		items = append(items, map[string]any{
-			"message_card_id": message.CardID,
-			"title":           "等你回复：" + message.CardTitle,
-			"next_step":       "回到原消息查看",
-		})
 	}
+	section := func(component, emphasis, title string, ids, actions []string) map[string]any {
+		if ids == nil {
+			ids = []string{}
+		}
+		if actions == nil {
+			actions = []string{}
+		}
+		return map[string]any{
+			"component": component, "emphasis": emphasis, "title": title, "hint": "",
+			"item_ids": ids, "actions": actions,
+		}
+	}
+	sections := make([]map[string]any, 0)
+	if len(attentionIDs) > 0 {
+		sections = append(sections, section("attention_list", "primary", "请优先处理", attentionIDs, []string{"open_card"}))
+	}
+	if len(messageIDs) > 0 {
+		sections = append(sections, section("attention_list", "secondary", "等你回复", messageIDs, []string{"open_card", "open_message"}))
+	}
+	if len(runningIDs) > 0 {
+		sections = append(sections, section("running_list", "secondary", "正在运行", runningIDs, []string{"open_card"}))
+	}
+	checkinIDs := make([]string, 0)
+	for _, checkin := range input.Checkins {
+		checkinIDs = append(checkinIDs, checkin.ItemID)
+	}
+	if len(checkinIDs) > 0 {
+		sections = append(sections, section("checkin_board", "compact", "巡检状态", checkinIDs, []string{"open_card"}))
+	}
+	routineIDs := make([]string, 0)
+	for _, routine := range input.Routine {
+		routineIDs = append(routineIDs, routine.ItemID)
+	}
+	if len(routineIDs) > 0 {
+		sections = append(sections, section("routine_list", "compact", "例行正常", routineIDs, []string{"open_card"}))
+	}
+	sections = append(sections, section("stat_strip", "compact", "实时计数", []string{}, []string{}))
 	payload, _ := json.Marshal(map[string]any{
-		"summary":       fmt.Sprintf("AI 概要：%d 项需要你处理", len(input.Facts)),
+		"summary":       fmt.Sprintf("AI 概要：%d 项需要你处理", factCount),
 		"items":         items,
+		"sections":      sections,
 		"routine_notes": []any{},
 	})
 	return string(payload)
@@ -273,8 +315,8 @@ func TestOverviewRefresh_BackgroundPipelineAndFallbacks(t *testing.T) {
 	if len(view.Routine.HealthyOngoings) != 1 || view.Routine.HealthyOngoings[0].CardID != healthyCard.ID.String() {
 		t.Fatalf("healthy ongoing should be folded: %+v", view.Routine)
 	}
-	if probe.lastInput().PreviousOpenItems != nil {
-		t.Fatalf("first generation should have no previous open items: %+v", probe.lastInput())
+	if probe.lastInput().PreviousSummary != "" || len(probe.lastInput().PreviousSections) != 0 {
+		t.Fatalf("first generation should have no previous layout context: %+v", probe.lastInput())
 	}
 
 	// 2. 无变化再次刷新 → 不调用模型。
@@ -311,8 +353,11 @@ func TestOverviewRefresh_BackgroundPipelineAndFallbacks(t *testing.T) {
 	if view.State != overview.StateOutdated || view.ErrorCode != "model_error" || view.Refreshing {
 		t.Fatalf("expected outdated+model_error after upstream failure: %+v", view)
 	}
-	if view.SummarySource != "ai" || len(view.Items) != 3 {
-		t.Fatalf("failure must fall back to previous summary with live facts: %+v", view)
+	if view.SummarySource == "ai" || view.Layout.Source != "program" || len(view.Items) != 3 {
+		t.Fatalf("failure must fall back to program facts and layout: %+v", view)
+	}
+	if view.Counts.PendingApprovals != 1 || view.Counts.Review != 1 || view.Counts.NewReplies != 1 {
+		t.Fatalf("failure fallback counts wrong: %+v", view.Counts)
 	}
 
 	// 5. 退避窗口内再次刷新 → 不重复打模型。
@@ -381,10 +426,14 @@ func TestOverviewRefresh_BackgroundPipelineAndFallbacks(t *testing.T) {
 	if !foundMessage {
 		t.Fatalf("discussion message item missing after update: %+v", view.Items)
 	}
-	// 上一轮未解决事项作为上下文传给模型，避免丢失。
-	previousOpen := strings.Join(probe.lastInput().PreviousOpenItems, "|")
-	if !strings.Contains(previousOpen, "部署服务") || !strings.Contains(previousOpen, "验收首页概要") {
-		t.Fatalf("previous open items should be provided to model, got %q", previousOpen)
+	// 上一轮编排作为上下文传给模型，保持布局稳定、避免丢失已有关注点。
+	previous := probe.lastInput()
+	previousText := previous.PreviousSummary
+	for _, section := range previous.PreviousSections {
+		previousText += "|" + section.Component + ":" + section.Title
+	}
+	if !strings.Contains(previousText, "AI 概要") || !strings.Contains(previousText, "请优先处理") {
+		t.Fatalf("previous layout/summary should be provided to model, got %q", previousText)
 	}
 
 	// 8. 概要刷新只写快照表：不产生任何新 Event / 卡片状态 / 未读变化。
@@ -427,7 +476,10 @@ func TestOverviewRefresh_BackgroundPipelineAndFallbacks(t *testing.T) {
 		t.Fatal(err)
 	}
 	otherView := renderOverviewForTest(t, dataStore, otherWorkspace.ID, otherProject.ID)
-	if len(otherView.Items) != 0 || otherView.Summary != "" {
-		t.Fatalf("other workspace project must not inherit summaries or items: %+v", otherView)
+	if len(otherView.Items) != 0 || otherView.SummarySource != overview.SummarySourceProgram || otherView.Layout.Source != overview.LayoutSourceProgram || otherView.GeneratedAt != nil {
+		t.Fatalf("other workspace project must not inherit AI summaries/layout: %+v", otherView)
+	}
+	if otherView.Counts.AttentionTotal != 0 || otherView.Counts.CheckinTotal != 0 || strings.Contains(otherView.Summary, "AI 概要") {
+		t.Fatalf("other workspace project counts or summary leaked: %+v", otherView)
 	}
 }

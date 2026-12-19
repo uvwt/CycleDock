@@ -892,18 +892,14 @@ export type QRConnectSession = {
   updated_at: string;
 };
 
-// 首页「概要」：程序核实的待处理事实 + 最近一次可信的 AI 短摘要。
+// 首页「概要」：程序核实的当前事实 + AI 受控编排（只在事实指纹一致时生效）。
 export type OverviewState =
   | "ready"
   | "outdated"
   | "generating"
   | "failed"
   | "no_model";
-export type OverviewItemCategory =
-  | "alert"
-  | "approval"
-  | "review"
-  | "message";
+export type OverviewItemCategory = "alert" | "approval" | "review" | "message" | "activity";
 export type OverviewItemStatus =
   | "critical"
   | "warning"
@@ -911,6 +907,69 @@ export type OverviewItemStatus =
   | "review"
   | "new_reply";
 export type OverviewItemUrgency = "critical" | "high" | "normal" | "low";
+/** 受控组件 ID：由后端注册表定义，前端只认识这些组件；未知值不渲染。 */
+export type OverviewComponentID =
+  | "summary"
+  | "stat_strip"
+  | "attention_list"
+  | "checkin_board"
+  | "running_list"
+  | "routine_list";
+export type OverviewEmphasis = "hero" | "primary" | "secondary" | "compact";
+export type OverviewActionID = "open_card" | "open_message";
+/** 后端按当前数据实时解析出的状态：关闭巡检不返回旧 health，已确认归为 acknowledged。 */
+export type OverviewResolvedStatus =
+  | "critical"
+  | "warning"
+  | "acknowledged"
+  | "pending"
+  | "review"
+  | "new_reply"
+  | "running"
+  | "queued"
+  | "healthy"
+  | "disabled"
+  | "unknown"
+  | "note";
+export type OverviewSectionItem = {
+  key: string;
+  kind: "attention" | "checkin" | "running" | "routine";
+  category?: OverviewItemCategory;
+  status: OverviewResolvedStatus | string;
+  urgency?: OverviewItemUrgency | string;
+  title: string;
+  detail?: string;
+  card_id?: string;
+  card_kind?: CardKind;
+  message_event_id?: string;
+  updated_at?: string;
+  execution_status?: string;
+  execution_started_at?: string;
+  checkin_at?: string;
+  checkin_disabled?: boolean;
+  ai_refined?: boolean;
+  actions: OverviewActionID[];
+};
+export type OverviewSection = {
+  component: OverviewComponentID;
+  emphasis: OverviewEmphasis;
+  title: string;
+  hint?: string;
+  ai_sourced: boolean;
+  items: OverviewSectionItem[];
+};
+export type OverviewCounts = {
+  critical: number;
+  warning: number;
+  pending_approvals: number;
+  review: number;
+  new_replies: number;
+  running: number;
+  checkin_total: number;
+  checkin_alerts: number;
+  routine_healthy: number;
+  attention_total: number;
+};
 export type ProjectOverviewItem = {
   key: string;
   category: OverviewItemCategory;
@@ -928,9 +987,16 @@ export type ProjectOverview = {
   state: OverviewState;
   error_code?: string;
   summary: string;
-  summary_source: "ai" | "fallback";
+  summary_source: "ai" | "program";
   generated_at?: string;
+  facts_as_of?: string;
   refreshing: boolean;
+  layout: {
+    version: number;
+    source: "ai" | "program";
+    sections: OverviewSection[];
+  };
+  counts: OverviewCounts;
   items: ProjectOverviewItem[];
   routine: {
     healthy_ongoings: Array<{ card_id: string; title: string }>;

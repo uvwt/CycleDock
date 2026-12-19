@@ -6,25 +6,24 @@ import {
   useState,
   type ComponentType,
 } from "react";
-import {
-  useLocation,
-  useNavigate,
-  useParams,
-  useSearchParams,
-} from "react-router-dom";
+import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
+  Activity,
   AlertCircle,
   AlertTriangle,
   ArrowUpRight,
+  BadgeCheck,
   CheckCircle2,
   ChevronRight,
   ClipboardCheck,
+  Gauge,
   LayoutGrid,
   LoaderCircle,
   MessageCircle,
   MessageSquare,
+  PowerOff,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -42,90 +41,122 @@ import {
   SheetTitle,
 } from "../../shared/ui/sheet";
 import {
+  attemptStatusLabel,
   formatOverviewUpdatedAt,
   overviewCardPath,
   overviewKindKey,
   overviewMessagePath,
   overviewStateNotice,
+  overviewStatusMeta,
   overviewSummaryText,
 } from "../../shared/lib/home-overview";
-import type { Card, ProjectOverview } from "../../shared/api/types";
+import type {
+  OverviewCounts,
+  ProjectOverview,
+} from "../../shared/api/types";
 import {
-  attemptStatusLabel,
-  buildWorkbenchEntries,
+  COMPONENT_REGISTRY,
   filterWorkbenchEntries,
-  WORKBENCH_ITEM_GROUPS,
+  filterWorkbenchSections,
+  isOverviewComponent,
+  resolveWorkbench,
+  WORKBENCH_BUCKET_LABEL,
+  WORKBENCH_GROUP_ORDER,
   workbenchGroupCounts,
   type WorkbenchEntry,
   type WorkbenchGroupId,
 } from "./overview-workbench";
 
 type GroupMeta = {
-  labelKey: string;
   icon: ComponentType<{ className?: string }>;
   iconWrap: string;
   chip: string;
 };
 
-const GROUP_META: Record<WorkbenchGroupId, GroupMeta> = {
+const BUCKET_META: Record<WorkbenchGroupId, GroupMeta> = {
   all: {
-    labelKey: "需要我处理",
     icon: LayoutGrid,
     iconWrap: "bg-muted text-muted-foreground",
     chip: "bg-muted text-muted-foreground",
   },
   critical: {
-    labelKey: "异常",
     icon: AlertCircle,
     iconWrap: "bg-rose-500/12 text-rose-600 dark:text-rose-300",
     chip: "bg-rose-500/10 text-rose-700 dark:text-rose-300",
   },
+  warning: {
+    icon: AlertTriangle,
+    iconWrap: "bg-amber-500/12 text-amber-600 dark:text-amber-300",
+    chip: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  },
   pending: {
-    labelKey: "待确认",
     icon: ShieldAlert,
     iconWrap: "bg-orange-500/12 text-orange-600 dark:text-orange-300",
     chip: "bg-orange-500/10 text-orange-700 dark:text-orange-300",
   },
   review: {
-    labelKey: "待验收",
     icon: ClipboardCheck,
     iconWrap: "bg-amber-500/12 text-amber-600 dark:text-amber-300",
     chip: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
   },
-  warning: {
-    labelKey: "需留意",
-    icon: AlertTriangle,
-    iconWrap: "bg-amber-500/12 text-amber-600 dark:text-amber-300",
-    chip: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
-  },
   new_reply: {
-    labelKey: "新回复",
     icon: MessageSquare,
     iconWrap: "bg-sky-500/12 text-sky-600 dark:text-sky-300",
     chip: "bg-sky-500/10 text-sky-700 dark:text-sky-300",
   },
+  checkin: {
+    icon: Gauge,
+    iconWrap: "bg-violet-500/12 text-violet-600 dark:text-violet-300",
+    chip: "bg-violet-500/10 text-violet-700 dark:text-violet-300",
+  },
+  running: {
+    icon: Activity,
+    iconWrap: "bg-indigo-500/12 text-indigo-600 dark:text-indigo-300",
+    chip: "bg-indigo-500/10 text-indigo-700 dark:text-indigo-300",
+  },
   routine: {
-    labelKey: "例行正常",
     icon: CheckCircle2,
     iconWrap: "bg-emerald-500/12 text-emerald-600 dark:text-emerald-300",
     chip: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
   },
 };
 
-const GROUP_ORDER: WorkbenchGroupId[] = [
-  "all",
-  ...WORKBENCH_ITEM_GROUPS,
-  "routine",
-];
+const STATUS_STYLE: Record<string, string> = {
+  critical: "bg-rose-500/10 text-rose-700 dark:text-rose-300",
+  warning: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  acknowledged: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+  pending: "bg-orange-500/10 text-orange-700 dark:text-orange-300",
+  review: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  new_reply: "bg-sky-500/10 text-sky-700 dark:text-sky-300",
+  running: "bg-indigo-500/10 text-indigo-700 dark:text-indigo-300",
+  queued: "bg-indigo-500/10 text-indigo-700 dark:text-indigo-300",
+  healthy: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+  disabled: "bg-muted text-muted-foreground",
+  unknown: "bg-muted text-muted-foreground",
+  note: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+};
 
-const HEALTH_LABEL: Record<string, string> = {
-  healthy: "巡检正常",
-  abnormal: "巡检异常",
-  unknown: "巡检状态未知",
+function statusStyle(status: string): string {
+  return STATUS_STYLE[status] || "bg-muted text-muted-foreground";
+}
+
+const STATUS_ICON: Record<string, ComponentType<{ className?: string }>> = {
+  critical: AlertCircle,
+  warning: AlertTriangle,
+  acknowledged: BadgeCheck,
+  pending: ShieldAlert,
+  review: ClipboardCheck,
+  new_reply: MessageSquare,
+  running: Activity,
+  queued: Activity,
+  healthy: CheckCircle2,
+  disabled: PowerOff,
+  unknown: Gauge,
+  note: CheckCircle2,
 };
 
 function isGroupID(value: string): value is WorkbenchGroupId {
-  return (GROUP_ORDER as string[]).includes(value);
+  return (WORKBENCH_GROUP_ORDER as string[]).includes(value) ? true : false;
 }
 
 function useWideLayout() {
@@ -144,20 +175,20 @@ function useWideLayout() {
   return wide;
 }
 
-function entryMeta(entry: WorkbenchEntry): GroupMeta & { labelOverride?: string } {
-  if (entry.group === "routine") {
-    if (!entry.note) return { ...GROUP_META.routine, labelOverride: "巡检正常" };
-    return { ...GROUP_META.routine, labelOverride: "进展" };
-  }
-  return GROUP_META[entry.group];
-}
+const COUNT_CHIPS: Array<{ key: keyof OverviewCounts; label: string; tone: string }> = [
+  { key: "critical", label: "巡检异常", tone: "text-rose-600 dark:text-rose-300" },
+  { key: "warning", label: "需留意", tone: "text-amber-600 dark:text-amber-300" },
+  { key: "pending_approvals", label: "待审批", tone: "text-orange-600 dark:text-orange-300" },
+  { key: "review", label: "待验收", tone: "text-amber-600 dark:text-amber-300" },
+  { key: "new_replies", label: "新回复", tone: "text-sky-600 dark:text-sky-300" },
+  { key: "running", label: "运行中", tone: "text-indigo-600 dark:text-indigo-300" },
+  { key: "checkin_total", label: "巡检任务", tone: "text-violet-600 dark:text-violet-300" },
+  { key: "routine_healthy", label: "例行正常", tone: "text-emerald-600 dark:text-emerald-300" },
+];
 
-function entryLabelKey(entry: WorkbenchEntry): string {
-  return entryMeta(entry).labelOverride || entryMeta(entry).labelKey;
-}
-
-function entryStatus(entry: WorkbenchEntry): string {
-  return entry.group === "routine" ? "routine" : entry.group;
+function countValue(counts: OverviewCounts, key: keyof OverviewCounts): number {
+  const value = counts[key];
+  return Number.isFinite(value) ? value : 0;
 }
 
 export default function OverviewPage() {
@@ -173,10 +204,9 @@ export default function OverviewPage() {
   // 直达根路径或切换项目后，把当前项目写回地址栏，刷新/分享都落在同一项目的工作台。
   useEffect(() => {
     if (!projectID || pathProjectID === projectID) return;
-    navigate(
-      `/overview/${encodeURIComponent(projectID)}${location.search}`,
-      { replace: true },
-    );
+    navigate(`/overview/${encodeURIComponent(projectID)}${location.search}`, {
+      replace: true,
+    });
   }, [projectID, pathProjectID, navigate, location.search]);
 
   const groupParam = searchParams.get("group") || "all";
@@ -201,42 +231,44 @@ export default function OverviewPage() {
       return 20_000;
     },
   });
-  const cards = useQuery({
-    queryKey: keys.cards(projectID),
-    queryFn: () => api.cards(projectID),
-    enabled: Boolean(projectID),
-  });
 
-  const data = overview.data;
-  const entries = useMemo(
-    () => buildWorkbenchEntries(data, cards.data as Card[] | undefined),
-    [data, cards.data],
+  const data = overview.data as ProjectOverview | undefined;
+  const model = useMemo(() => resolveWorkbench(data), [data]);
+  const groupCounts = useMemo(() => workbenchGroupCounts(model.entries), [model.entries]);
+  const visibleEntries = useMemo(
+    () => filterWorkbenchEntries(model.entries, group, query),
+    [model.entries, group, query],
   );
-  const counts = useMemo(() => workbenchGroupCounts(entries), [entries]);
-  const visible = useMemo(
-    () => filterWorkbenchEntries(entries, group, query),
-    [entries, group, query],
+  const visibleSections = useMemo(
+    () => filterWorkbenchSections(model.sections, visibleEntries),
+    [model.sections, visibleEntries],
   );
   const focusEntry = useMemo(
-    () => visible.find((entry) => entry.key === focusKey) || null,
-    [visible, focusKey],
+    () => visibleEntries.find((entry) => entry.key === focusKey) || null,
+    [visibleEntries, focusKey],
   );
-  const previewEntry = focusEntry || (wide ? visible[0] || null : null);
+  const hasAnyEntries = model.entries.length > 0;
+  const hasData = Boolean(data);
 
   const updateParams = useCallback(
     (patch: Record<string, string | undefined>) => {
-      const next = new URLSearchParams(searchParams);
-      for (const [key, value] of Object.entries(patch)) {
-        if (value) next.set(key, value);
-        else next.delete(key);
-      }
-      setSearchParams(next, { replace: true });
+      // 用函数式更新基于最新参数合并，连续切换分组/输入搜索时不会互相覆盖。
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          for (const [key, value] of Object.entries(patch)) {
+            if (value) next.set(key, value);
+            else next.delete(key);
+          }
+          return next;
+        },
+        { replace: true },
+      );
     },
-    [searchParams, setSearchParams],
+    [setSearchParams],
   );
 
   function selectGroup(nextGroup: WorkbenchGroupId) {
-    // 切换分组时清掉不属于新分组的高亮，列表回到顶部。
     updateParams({
       group: nextGroup === "all" ? undefined : nextGroup,
       focus: undefined,
@@ -254,13 +286,14 @@ export default function OverviewPage() {
 
   const openCard = useCallback(
     (entry: WorkbenchEntry) => {
+      if (!entry.cardID || !entry.cardKind) return;
       navigate(overviewCardPath(projectID, entry.cardID, entry.cardKind));
     },
     [navigate, projectID],
   );
   const openMessage = useCallback(
     (entry: WorkbenchEntry) => {
-      if (!entry.messageEventID) return;
+      if (!entry.messageEventID || !entry.cardID || !entry.cardKind) return;
       navigate(
         overviewMessagePath(
           projectID,
@@ -294,7 +327,7 @@ export default function OverviewPage() {
     };
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => el.removeEventListener("scroll", onScroll);
-  }, [projectID, Boolean(data), Boolean(cards.data), group]);
+  }, [projectID, hasData, group]);
 
   if (overview.isPending) {
     return (
@@ -304,7 +337,7 @@ export default function OverviewPage() {
       >
         <div className="mx-auto w-full max-w-6xl space-y-4 px-4 py-6">
           <Skeleton className="h-7 w-32" />
-          <Skeleton className="h-20 w-full rounded-2xl" />
+          <Skeleton className="h-24 w-full rounded-2xl" />
           <div className="space-y-2">
             <Skeleton className="h-14 w-full rounded-xl" />
             <Skeleton className="h-14 w-full rounded-xl" />
@@ -315,67 +348,77 @@ export default function OverviewPage() {
     );
   }
 
-  const notice = data ? overviewStateNotice(data) : null;
-  const updatedText = formatOverviewUpdatedAt(data?.generated_at, t);
-  const summaryText = data
-    ? overviewSummaryText(data, t)
-    : t("暂时取不到概要数据。");
-  const summarySource = data?.summary_source === "ai" ? "ai" : "fallback";
-  const refreshing = overview.isFetching || Boolean(data?.refreshing);
+  if (overview.isError || !data) {
+    return (
+      <main
+        data-testid="overview-workbench"
+        data-state="error"
+        className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-canvas"
+      >
+        <div className="mx-auto flex w-full max-w-4xl flex-col items-center gap-3 px-4 py-16 text-center">
+          <AlertCircle className="size-6 text-rose-500" />
+          <p className="text-sm text-muted-foreground">
+            {t("工作台加载失败，请稍后重试。")}
+          </p>
+          <button
+            type="button"
+            onClick={() => overview.refetch()}
+            className="rounded-lg border border-line bg-surface px-3 py-1.5 text-xs font-medium text-heading hover:bg-muted"
+          >
+            {t("重试")}
+          </button>
+        </div>
+      </main>
+    );
+  }
+
+  const notice = overviewStateNotice(data);
+  const summaryText = overviewSummaryText(data, t);
+  const generatedLabel = formatOverviewUpdatedAt(data.generated_at, t);
+  const factsLabel = formatOverviewUpdatedAt(data.facts_as_of, t);
+  const layoutSource = data.layout?.source === "ai" && model.source === "ai" ? "ai" : "program";
 
   return (
     <main
       data-testid="overview-workbench"
-      data-state={data?.state || "loading"}
+      data-state={data.state}
+      data-layout-source={layoutSource}
+      data-degraded={model.degraded ? "true" : "false"}
       className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-canvas"
     >
       <div className="shrink-0 px-3 pt-3 sm:px-5 sm:pt-4">
         <div className="flex items-start justify-between gap-3">
-          <div className="hidden min-w-0 sm:block">
+          <div className="min-w-0">
             <h1 className="flex items-center gap-2 text-lg font-semibold tracking-tight text-heading">
-              <Sparkles className="size-4 text-primary" />
-              {t("工作台")}
+              <Sparkles className="size-4 shrink-0 text-primary" />
+              <span>{t("工作台")}</span>
             </h1>
-            {projectName && (
-              <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                {projectName}
-              </p>
-            )}
+            <p className="mt-0.5 truncate text-xs text-muted-foreground">
+              {projectName || t("当前项目")}
+              <span className="mx-1.5 opacity-40">·</span>
+              {layoutSource === "ai" ? t("AI 编排布局") : t("程序默认布局")}
+              <span className="mx-1.5 opacity-40">·</span>
+              <span data-testid="overview-updated">
+                {data.generated_at && data.summary_source === "ai"
+                  ? t("更新于 {{time}}", { time: generatedLabel })
+                  : factsLabel
+                    ? t("事实截至 {{time}}", { time: factsLabel })
+                    : ""}
+              </span>
+            </p>
           </div>
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
-            {updatedText && (
-              <span
-                data-testid="overview-updated"
-                className="hidden text-[11px] text-muted-foreground sm:inline"
-              >
-                {t("更新于 {{time}}", { time: updatedText })}
-              </span>
-            )}
             <button
               type="button"
-              data-testid="overview-refresh"
-              onClick={() => {
-                void overview.refetch();
-                void cards.refetch();
-              }}
-              title={t("刷新")}
-              aria-label={t("刷新")}
+              onClick={() => overview.refetch()}
+              aria-label={t("刷新工作台")}
               className="inline-flex size-8 items-center justify-center rounded-lg border border-line bg-surface text-muted-foreground shadow-xs transition hover:bg-muted hover:text-foreground"
             >
-              <RefreshCw
-                className={`size-4 ${refreshing ? "animate-spin" : ""}`}
-              />
+              <RefreshCw className={`size-4 ${overview.isFetching ? "animate-spin" : ""}`} />
             </button>
             <button
               type="button"
-              data-testid="overview-open-chat"
-              onClick={() =>
-                navigate(
-                  projectID
-                    ? `/chat?project=${encodeURIComponent(projectID)}`
-                    : "/chat",
-                )
-              }
+              onClick={() => navigate(`/chat?project=${encodeURIComponent(projectID)}`)}
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-xs font-medium text-muted-foreground shadow-xs transition hover:bg-muted hover:text-foreground lg:hidden"
             >
               <MessageCircle className="size-3.5" />
@@ -384,13 +427,316 @@ export default function OverviewPage() {
           </div>
         </div>
 
-        <div
-          data-testid="overview-summary"
-          data-source={summarySource}
-          className="mt-3 flex items-start gap-2.5 rounded-2xl border border-line/80 bg-surface px-3.5 py-3 shadow-2xs"
+        {model.degraded && (
+          <div
+            data-testid="overview-degraded"
+            className="mt-2 flex items-center gap-1.5 text-[11px] text-amber-700 dark:text-amber-300"
+          >
+            <AlertTriangle className="size-3.5" />
+            {t("布局中有无效内容，已按受控组件规则校正或回退到程序布局。")}
+          </div>
+        )}
+
+        {notice && (
+          <div
+            data-testid="overview-status"
+            className={`mt-3 flex items-start gap-2.5 rounded-2xl border px-3.5 py-2.5 text-xs ${
+              notice.tone === "warn"
+                ? "border-amber-500/30 bg-amber-500/8 text-amber-800 dark:text-amber-200"
+                : "border-line/80 bg-surface text-muted-foreground"
+            }`}
+          >
+            {notice.spin ? (
+              <LoaderCircle className="mt-0.5 size-3.5 shrink-0 animate-spin" />
+            ) : (
+              <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
+            )}
+            <span className="min-w-0 flex-1 font-medium">{notice.key}</span>
+          </div>
+        )}
+
+        {/* 窄屏分组筛选（触屏可用）。 */}
+        <div className="mt-3 flex shrink-0 gap-1.5 overflow-x-auto px-0 pb-1 sm:px-0 lg:hidden">
+          {WORKBENCH_GROUP_ORDER.map((id) => {
+            const meta = BUCKET_META[id];
+            const count = groupCounts[id];
+            if (id !== "all" && count === 0) return null;
+            return (
+              <button
+                key={id}
+                type="button"
+                data-testid="overview-group-chip"
+                data-group={id}
+                aria-current={group === id ? "true" : undefined}
+                onClick={() => selectGroup(id)}
+                className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition ${
+                  group === id
+                    ? "border-primary/60 bg-primary/10 text-heading"
+                    : "border-line bg-surface text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <meta.icon className="size-3.5" />
+                <span>{t(WORKBENCH_BUCKET_LABEL[id])}</span>
+                <span className="tabular-nums opacity-70">{count}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="grid min-h-0 flex-1 gap-4 px-3 pt-3 pb-3 sm:px-5 xl:grid-cols-[196px_minmax(0,1fr)_330px]">
+        {/* 桌面左侧分组导航。 */}
+        <nav
+          aria-label={t("工作台分组")}
+          className="hidden min-h-0 flex-col gap-0.5 overflow-y-auto xl:flex"
         >
+          {WORKBENCH_GROUP_ORDER.map((id) => {
+            const meta = BUCKET_META[id];
+            const count = groupCounts[id];
+            return (
+              <button
+                key={id}
+                type="button"
+                data-testid="overview-group"
+                data-group={id}
+                aria-current={group === id ? "true" : undefined}
+                onClick={() => selectGroup(id)}
+                className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] transition ${
+                  group === id
+                    ? "bg-primary/10 font-medium text-heading"
+                    : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                }`}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <meta.icon className="size-3.5 shrink-0" />
+                  <span className="truncate">{t(WORKBENCH_BUCKET_LABEL[id])}</span>
+                </span>
+                <span className="shrink-0 text-[11px] tabular-nums opacity-70">{count}</span>
+              </button>
+            );
+          })}
+          <div className="mt-auto rounded-xl border border-line/70 bg-surface p-2.5 text-[11px] leading-relaxed text-muted-foreground">
+            {layoutSource === "ai"
+              ? t("模块与顺序由 AI 从受控组件中挑选，状态与数量始终按当前事实解析。")
+              : t("当前使用程序默认布局；事实与数量始终按当前事实解析。")}
+          </div>
+        </nav>
+
+        {/* 中央：按其编排顺序渲染受控组件。 */}
+        <div className="flex min-h-0 min-w-0 flex-col">
+          <div className="flex shrink-0 items-center gap-2 pb-2">
+            <label className="relative flex min-w-0 flex-1 items-center">
+              <Search className="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground" />
+              <input
+                data-testid="overview-search"
+                value={query}
+                onChange={(event) =>
+                  updateParams({ q: event.target.value || undefined })
+                }
+                placeholder={t("搜索事项、提示或来源")}
+                className="h-8 w-full rounded-lg border border-line bg-surface pr-7 pl-8 text-xs text-heading placeholder:text-muted-foreground focus:border-primary/50 focus:outline-none"
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => updateParams({ q: undefined })}
+                  aria-label={t("清空搜索")}
+                  className="absolute right-2 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="size-3.5" />
+                </button>
+              )}
+            </label>
+            <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+              {visibleEntries.length}
+            </span>
+          </div>
+
+          <div
+            ref={listRef}
+            className="scrollbar-thin min-h-0 flex-1 space-y-3 overflow-y-auto pr-0.5"
+          >
+            {!hasAnyEntries ? (
+              <div
+                data-testid="overview-empty"
+                className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-line px-4 py-10 text-center"
+              >
+                <CheckCircle2 className="size-5 text-emerald-500" />
+                <p className="text-sm text-muted-foreground">
+                  {t("当前没有需要你处理的异常或确认事项。")}
+                </p>
+                <div className="flex flex-wrap justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => overview.refetch()}
+                    className="rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+                  >
+                    {t("刷新")}
+                  </button>
+                </div>
+              </div>
+            ) : visibleEntries.length === 0 ? (
+              <div
+                data-testid="overview-empty"
+                className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-line px-4 py-10 text-center"
+              >
+                <p className="text-sm text-muted-foreground">
+                  {t("这个分组暂时没有事项。")}
+                </p>
+                <div className="flex flex-wrap justify-center gap-2">
+                  {groupCounts.routine > 0 && group !== "routine" && (
+                    <button
+                      type="button"
+                      onClick={() => selectGroup("routine")}
+                      className="rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+                    >
+                      {t("看例行正常 ({{count}})", { count: groupCounts.routine })}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => selectGroup("all")}
+                    className="rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+                  >
+                    {t("看全部 ({{count}})", { count: groupCounts.all })}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              visibleSections.map((section, index) => {
+                const spec = isOverviewComponent(section.component)
+                  ? COMPONENT_REGISTRY[section.component]
+                  : null;
+                if (!spec) return null;
+                return (
+                  <SectionBlock
+                    key={`${section.component}-${index}`}
+                    component={section.component}
+                    emphasis={section.emphasis}
+                    title={section.title}
+                    hint={section.hint}
+                    aiSourced={section.aiSourced}
+                    counts={model.counts}
+                    summaryText={summaryText}
+                    summarySource={data.summary_source}
+                    generatedLabel={generatedLabel}
+                    factsLabel={factsLabel}
+                    entries={section.entries}
+                    focusKey={focusKey}
+                    t={t}
+                    onSelect={selectEntry}
+                    onOpenCard={openCard}
+                  />
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        {/* 宽屏：就地预览。 */}
+        <aside
+          data-testid="overview-preview-panel"
+          className="hidden min-h-0 overflow-y-auto xl:block"
+        >
+          {focusEntry ? (
+            <div
+              data-testid="overview-preview"
+              className="rounded-2xl border border-line/80 bg-surface p-4 shadow-2xs"
+            >
+              <PreviewContent
+                entry={focusEntry}
+                t={t}
+                onClose={closeFocus}
+                onOpenCard={openCard}
+                onOpenMessage={openMessage}
+              />
+            </div>
+          ) : (
+            <div className="flex h-full flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-line px-4 py-10 text-center">
+              <p className="text-xs text-muted-foreground">
+                {t("点选一条事项即可在此查看上下文与来源。")}
+              </p>
+            </div>
+          )}
+        </aside>
+      </div>
+
+      {/* 窄屏：底部预览弹层。 */}
+      {!wide && focusEntry && (
+        <SheetRoot open onOpenChange={(open) => !open && closeFocus()}>
+          <SheetContent
+            side="bottom"
+            data-testid="overview-preview-sheet"
+            className="max-h-[78vh] overflow-y-auto rounded-t-2xl border-t border-line bg-surface px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom,0px))]"
+          >
+            <SheetHeader className="sr-only">
+              <SheetTitle>{focusEntry.title}</SheetTitle>
+            </SheetHeader>
+            <PreviewContent
+              entry={focusEntry}
+              t={t}
+              onClose={closeFocus}
+              onOpenCard={openCard}
+              onOpenMessage={openMessage}
+            />
+          </SheetContent>
+        </SheetRoot>
+      )}
+    </main>
+  );
+}
+
+type Translate = ReturnType<typeof useTranslation>["t"];
+
+function SectionBlock(props: {
+  component: keyof typeof COMPONENT_REGISTRY;
+  emphasis: string;
+  title: string;
+  hint: string;
+  aiSourced: boolean;
+  counts: OverviewCounts;
+  summaryText: string;
+  summarySource: "ai" | "program";
+  generatedLabel: string;
+  factsLabel: string;
+  entries: WorkbenchEntry[];
+  focusKey: string;
+  t: Translate;
+  onSelect: (entry: WorkbenchEntry) => void;
+  onOpenCard: (entry: WorkbenchEntry) => void;
+}) {
+  const {
+    component,
+    emphasis,
+    title,
+    hint,
+    aiSourced,
+    counts,
+    summaryText,
+    summarySource,
+    generatedLabel,
+    factsLabel,
+    entries,
+    focusKey,
+    t,
+    onSelect,
+  } = props;
+
+  if (component === "summary") {
+    return (
+      <section
+        data-testid="overview-section"
+        data-component="summary"
+        data-emphasis={emphasis}
+        data-source={aiSourced ? "ai" : "program"}
+        className="rounded-2xl border border-line/80 bg-surface px-4 py-3.5 shadow-2xs"
+      >
+        <div className="flex items-start gap-2.5">
           <Sparkles className="mt-0.5 size-4 shrink-0 text-primary" />
-          <p className="min-w-0 flex-1 text-sm leading-relaxed font-medium text-heading">
+          <p
+            data-testid="overview-summary"
+            className="min-w-0 flex-1 text-[15px] leading-relaxed font-medium text-heading"
+          >
             {summaryText}
           </p>
           <span
@@ -400,387 +746,335 @@ export default function OverviewPage() {
                 : "bg-muted text-muted-foreground"
             }`}
           >
-            {summarySource === "ai" ? t("AI 摘要") : t("程序核实")}
+            {summarySource === "ai" ? t("AI 结论") : t("程序事实")}
           </span>
         </div>
+        <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
+          {summarySource === "ai" && generatedLabel && (
+            <span>{t("AI 编排于 {{time}}", { time: generatedLabel })}</span>
+          )}
+          {factsLabel && <span>{t("事实截至 {{time}}", { time: factsLabel })}</span>}
+        </p>
+      </section>
+    );
+  }
 
-        {notice && (
-          <div
-            data-testid="overview-status"
-            data-tone={notice.tone}
-            className={`mt-2 flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] ${
-              notice.tone === "warn"
-                ? "bg-amber-500/10 text-amber-700 dark:text-amber-300"
-                : "bg-muted/70 text-muted-foreground"
-            }`}
-          >
-            {notice.spin && <LoaderCircle className="size-3 animate-spin" />}
-            {t(notice.key)}
-          </div>
-        )}
-      </div>
-
-      <div
-        data-testid="overview-group-chips"
-        className="mt-3 flex shrink-0 gap-1.5 overflow-x-auto px-3 pb-1 sm:px-5 lg:hidden"
+  if (component === "stat_strip") {
+    return (
+      <section
+        data-testid="overview-section"
+        data-component="stat_strip"
+        data-emphasis={emphasis}
+        data-source={aiSourced ? "ai" : "program"}
+        className="rounded-2xl border border-line/70 bg-surface/70 px-3 py-2.5"
       >
-        {GROUP_ORDER.map((id) => {
-          const meta = GROUP_META[id];
-          const active = group === id;
-          return (
-            <button
-              key={id}
-              type="button"
-              data-testid="overview-group-chip"
-              data-group={id}
-              aria-pressed={active}
-              onClick={() => selectGroup(id)}
-              className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition ${
-                active
-                  ? "border-primary/40 bg-primary/10 text-primary"
-                  : "border-line bg-surface text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <meta.icon className="size-3.5" />
-              {t(meta.labelKey)}
-              <span className="tabular-nums opacity-70">{counts[id]}</span>
-            </button>
-          );
-        })}
-      </div>
-
-      <div className="grid min-h-0 flex-1 gap-4 px-3 pt-3 pb-3 sm:px-5 xl:grid-cols-[196px_minmax(0,1fr)_330px]">
-        <nav
-          aria-label={t("工作台分组")}
-          className="hidden min-h-0 flex-col gap-0.5 overflow-y-auto xl:flex"
-        >
-          {GROUP_ORDER.map((id) => {
-            const meta = GROUP_META[id];
-            const active = group === id;
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          <span className="text-[11px] font-medium text-muted-foreground">
+            {title}
+          </span>
+          {COUNT_CHIPS.map((chip) => {
+            const value = countValue(counts, chip.key);
             return (
-              <button
-                key={id}
-                type="button"
-                data-testid="overview-group"
-                data-group={id}
-                aria-current={active ? "true" : undefined}
-                onClick={() => selectGroup(id)}
-                className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] transition ${
-                  active
-                    ? "bg-primary/10 font-semibold text-primary"
-                    : "text-muted-foreground hover:bg-muted/70 hover:text-foreground"
+              <span
+                key={chip.key}
+                data-testid="overview-count"
+                data-count={chip.key}
+                className={`inline-flex items-baseline gap-1 text-[11px] ${
+                  value > 0 ? chip.tone : "text-muted-foreground/70"
                 }`}
               >
-                <span className="flex min-w-0 items-center gap-2">
-                  <meta.icon className="size-3.5 shrink-0" />
-                  <span className="truncate">{t(meta.labelKey)}</span>
-                </span>
-                <span className="shrink-0 text-[11px] tabular-nums opacity-70">
-                  {counts[id]}
-                </span>
-              </button>
+                <span className="font-semibold tabular-nums">{value}</span>
+                <span>{t(chip.label)}</span>
+              </span>
             );
           })}
-        </nav>
+        </div>
+      </section>
+    );
+  }
 
-        <section
-          aria-label={t("事项列表")}
-          className="flex min-h-0 min-w-0 flex-col"
+  const compact = emphasis === "compact";
+  const grid =
+    emphasis === "primary"
+      ? "grid gap-2 sm:grid-cols-2"
+      : "flex flex-col gap-1";
+
+  return (
+    <section
+      data-testid="overview-section"
+      data-component={component}
+      data-emphasis={emphasis}
+      data-source={aiSourced ? "ai" : "program"}
+      className={`rounded-2xl border px-3 py-3 ${
+        emphasis === "primary"
+          ? "border-line bg-surface shadow-2xs"
+          : "border-line/70 bg-surface/60"
+      }`}
+    >
+      <div className="mb-2 flex items-center gap-2">
+        <h2
+          className={`min-w-0 truncate font-semibold text-heading ${
+            emphasis === "primary" ? "text-sm" : "text-xs"
+          }`}
         >
-          <div className="flex shrink-0 items-center gap-2 pb-2">
-            <label className="relative flex min-w-0 flex-1 items-center">
-              <Search className="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground" />
-              <input
-                type="search"
-                data-testid="overview-search"
-                value={query}
-                onChange={(event) =>
-                  updateParams({ q: event.target.value || undefined })
-                }
-                placeholder={t("筛选标题或下一步")}
-                className="h-8 w-full rounded-lg border border-line bg-surface pr-7 pl-8 text-xs text-heading placeholder:text-muted-foreground focus:border-primary/50 focus:outline-none"
-              />
-              {query && (
-                <button
-                  type="button"
-                  aria-label={t("清空搜索")}
-                  onClick={() => updateParams({ q: undefined })}
-                  className="absolute right-2 text-muted-foreground hover:text-foreground"
-                >
-                  <X className="size-3.5" />
-                </button>
-              )}
-            </label>
-            <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
-              {t("{{count}} 项", { count: visible.length })}
-            </span>
-          </div>
-
-          <div
-            ref={listRef}
-            data-testid="overview-list"
-            className="scrollbar-thin min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5"
-          >
-            {visible.length === 0 && (
-              <div
-                data-testid="overview-empty"
-                className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-line px-4 py-10 text-center"
-              >
-                <p className="text-sm text-muted-foreground">
-                  {query
-                    ? t("没有匹配「{{query}}」的事项。", { query })
-                    : group === "all"
-                      ? t("现在没有需要你处理的事项。")
-                      : group === "routine"
-                        ? t("暂时没有例行正常或进展记录。")
-                        : t("这一组暂时没有事项。")}
-                </p>
-                {query ? (
-                  <button
-                    type="button"
-                    onClick={() => updateParams({ q: undefined })}
-                    className="rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground"
-                  >
-                    {t("清空搜索")}
-                  </button>
-                ) : group !== "routine" && counts.routine > 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => selectGroup("routine")}
-                    className="rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground"
-                  >
-                    {t("看例行正常 ({{count}})", { count: counts.routine })}
-                  </button>
-                ) : null}
-              </div>
-            )}
-            {visible.map((entry) => {
-              const meta = entryMeta(entry);
-              const active = previewEntry?.key === entry.key;
-              const updated = formatOverviewUpdatedAt(entry.updatedAt, t);
-              const attempt = attemptStatusLabel(entry.attemptStatus);
-              return (
-                <button
-                  key={entry.key}
-                  type="button"
-                  data-testid="overview-entry"
-                  data-key={entry.key}
-                  data-group={entry.group}
-                  data-status={entryStatus(entry)}
-                  aria-current={active ? "true" : undefined}
-                  onClick={() => selectEntry(entry)}
-                  className={`group flex w-full items-start gap-2.5 rounded-xl border px-2.5 py-2.5 text-left transition sm:px-3 ${
-                    active
-                      ? "border-primary/35 bg-primary/5 shadow-2xs"
-                      : "border-line/60 bg-surface hover:border-line hover:bg-muted/40"
-                  }`}
-                >
-                  <span
-                    className={`mt-0.5 grid size-6 shrink-0 place-items-center rounded-lg ${meta.iconWrap}`}
-                  >
-                    <meta.icon className="size-3.5" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium text-heading">
-                      {entry.title}
-                    </span>
-                    <span className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] text-muted-foreground">
-                      <span
-                        className={`rounded-full px-1.5 py-px text-[10px] font-medium ${meta.chip}`}
-                      >
-                        {t(entryLabelKey(entry))}
-                      </span>
-                      <span>{t(overviewKindKey(entry.cardKind))}</span>
-                      {updated && (
-                        <>
-                          <span className="opacity-40">·</span>
-                          <span>{updated}</span>
-                        </>
-                      )}
-                      {attempt && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/10 px-1.5 py-px text-[10px] font-medium text-indigo-600 dark:text-indigo-300">
-                          <LoaderCircle className="size-2.5 animate-spin" />
-                          {t(attempt)}
-                        </span>
-                      )}
-                      {entry.pendingApprovals > 0 && (
-                        <span className="rounded-full bg-orange-500/10 px-1.5 py-px text-[10px] font-medium text-orange-700 dark:text-orange-300">
-                          {t("{{count}} 待人工确认", {
-                            count: entry.pendingApprovals,
-                          })}
-                        </span>
-                      )}
-                    </span>
-                  </span>
-                  <ChevronRight className="mt-1 size-4 shrink-0 text-muted-foreground/50 transition group-hover:translate-x-0.5 group-hover:text-foreground" />
-                </button>
-              );
-            })}
-          </div>
-        </section>
-
-        {wide && (
-          <aside
-            aria-label={t("事项预览")}
-            className="hidden min-h-0 overflow-y-auto xl:block"
-          >
-            <div className="rounded-2xl border border-line/80 bg-surface p-4 shadow-2xs">
-              {previewEntry ? (
-                <PreviewContent
-                  entry={previewEntry}
-                  onOpenCard={openCard}
-                  onOpenMessage={openMessage}
-                />
-              ) : (
-                <p className="py-10 text-center text-xs text-muted-foreground">
-                  {t("选一项查看详情")}
-                </p>
-              )}
-            </div>
-          </aside>
+          {title}
+        </h2>
+        {hint && (
+          <span className="min-w-0 truncate text-[11px] text-muted-foreground">
+            {hint}
+          </span>
         )}
-      </div>
-
-      {!wide && (
-        <SheetRoot
-          open={Boolean(focusEntry)}
-          onOpenChange={(open) => {
-            if (!open) closeFocus();
-          }}
+        <span
+          className={`ml-auto shrink-0 rounded-full px-1.5 py-px text-[10px] font-medium ${
+            aiSourced
+              ? "bg-primary/8 text-primary"
+              : "bg-muted text-muted-foreground"
+          }`}
         >
-          <SheetContent
-            side="bottom"
-            data-testid="overview-preview-sheet"
-            className="max-h-[78vh] overflow-y-auto rounded-t-2xl border-t border-line bg-surface px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom,0px))]"
+          {aiSourced ? t("AI 选排") : t("程序补全")}
+        </span>
+      </div>
+      <div className={grid}>
+        {entries.map((entry) => (
+          <EntryCard
+            key={entry.key}
+            entry={entry}
+            compact={compact}
+            active={focusKey === entry.key}
+            onSelect={onSelect}
+            t={t}
+          />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function EntryCard({
+  entry,
+  compact,
+  active,
+  onSelect,
+  t,
+}: {
+  entry: WorkbenchEntry;
+  compact: boolean;
+  active: boolean;
+  onSelect: (entry: WorkbenchEntry) => void;
+  t: Translate;
+}) {
+  const meta = overviewStatusMeta(entry.status);
+  const StatusIcon = STATUS_ICON[entry.status] || AlertCircle;
+  const updated = formatOverviewUpdatedAt(entry.updatedAt, t);
+  const checked = formatOverviewUpdatedAt(entry.checkinAt, t);
+  const execution = attemptStatusLabel(entry.executionStatus);
+  return (
+    <button
+      type="button"
+      data-testid="overview-entry"
+      data-key={entry.key}
+      data-status={entry.status}
+      data-bucket={entry.bucket}
+      data-component={entry.component}
+      aria-current={active ? "true" : undefined}
+      onClick={() => onSelect(entry)}
+      className={`group flex w-full items-start gap-2.5 rounded-xl border text-left transition ${
+        compact ? "px-2.5 py-2" : "px-2.5 py-2.5 sm:px-3"
+      } ${
+        active
+          ? "border-primary/60 bg-primary/6 shadow-2xs"
+          : "border-line/70 bg-surface hover:border-primary/40 hover:bg-muted/50"
+      }`}
+    >
+      <span
+        className={`mt-0.5 grid size-6 shrink-0 place-items-center rounded-lg ${statusStyle(
+          entry.status,
+        )}`}
+      >
+        <StatusIcon className="size-3.5" />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-medium text-heading">
+          {entry.title}
+        </span>
+        {entry.detail && !compact && (
+          <span className="mt-1 block text-[11px] leading-relaxed text-muted-foreground">
+            {entry.detail}
+          </span>
+        )}
+        <span className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] text-muted-foreground">
+          <span
+            className={`rounded-full px-1.5 py-px text-[10px] font-medium ${statusStyle(
+              entry.status,
+            )}`}
           >
-            <SheetHeader className="sr-only">
-              <SheetTitle>{t("事项预览")}</SheetTitle>
-            </SheetHeader>
-            {focusEntry && (
-              <PreviewContent
-                entry={focusEntry}
-                onOpenCard={openCard}
-                onOpenMessage={openMessage}
-              />
-            )}
-          </SheetContent>
-        </SheetRoot>
-      )}
-    </main>
+            {t(meta.label)}
+          </span>
+          {entry.cardKind && (
+            <span>{t(overviewKindKey(entry.cardKind))}</span>
+          )}
+          {checked && (
+            <>
+              <span className="opacity-40">·</span>
+              <span>{t("巡检于 {{time}}", { time: checked })}</span>
+            </>
+          )}
+          {updated && !checked && (
+            <>
+              <span className="opacity-40">·</span>
+              <span>{updated}</span>
+            </>
+          )}
+          {execution && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/10 px-1.5 py-px text-[10px] font-medium text-indigo-600 dark:text-indigo-300">
+              <LoaderCircle className="size-2.5 animate-spin" />
+              {t(execution)}
+            </span>
+          )}
+          {entry.aiRefined && (
+            <span className="rounded-full bg-primary/8 px-1.5 py-px text-[10px] font-medium text-primary">
+              {t("AI 调整文案")}
+            </span>
+          )}
+        </span>
+      </span>
+      <ChevronRight className="mt-1 size-4 shrink-0 text-muted-foreground/50 transition group-hover:translate-x-0.5 group-hover:text-foreground" />
+    </button>
   );
 }
 
 function PreviewContent({
   entry,
+  t,
+  onClose,
   onOpenCard,
   onOpenMessage,
 }: {
   entry: WorkbenchEntry;
+  t: Translate;
+  onClose: () => void;
   onOpenCard: (entry: WorkbenchEntry) => void;
   onOpenMessage: (entry: WorkbenchEntry) => void;
 }) {
-  const { t } = useTranslation();
-  const meta = entryMeta(entry);
+  const meta = overviewStatusMeta(entry.status);
+  const StatusIcon = STATUS_ICON[entry.status] || AlertCircle;
   const updated = formatOverviewUpdatedAt(entry.updatedAt, t);
-  const attempt = attemptStatusLabel(entry.attemptStatus);
-  const started = formatOverviewUpdatedAt(entry.attemptStartedAt, t);
-  const health = HEALTH_LABEL[entry.health] || "";
-  const hasMeta =
-    Boolean(updated) || Boolean(attempt) || entry.pendingApprovals > 0 || Boolean(health);
-
+  const checked = formatOverviewUpdatedAt(entry.checkinAt, t);
+  const execution = attemptStatusLabel(entry.executionStatus);
+  const canOpenCard = entry.actions.includes("open_card") && Boolean(entry.cardID);
+  const canOpenMessage =
+    entry.actions.includes("open_message") && Boolean(entry.messageEventID);
   return (
-    <div data-testid="overview-preview" data-key={entry.key}>
-      <div className="flex flex-wrap items-center gap-1.5">
+    <div className="space-y-3">
+      <div className="flex items-start gap-2">
         <span
-          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${meta.chip}`}
+          className={`mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg ${statusStyle(
+            entry.status,
+          )}`}
         >
-          <meta.icon className="size-3" />
-          {t(entryLabelKey(entry))}
+          <StatusIcon className="size-4" />
         </span>
-        <span className="text-[11px] text-muted-foreground">
-          {t(overviewKindKey(entry.cardKind))}
-        </span>
-        <span className="ml-auto rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-          {entry.aiRefined ? t("AI 整理") : t("程序核实")}
-        </span>
+        <div className="min-w-0 flex-1">
+          <h3
+            data-testid="overview-preview-title"
+            className="text-sm font-semibold text-heading"
+          >
+            {entry.title}
+          </h3>
+          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+            <span
+              data-testid="overview-preview-status"
+              className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${statusStyle(
+                entry.status,
+              )}`}
+            >
+              {t(meta.label)}
+            </span>
+            {entry.cardKind && (
+              <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
+                {t(overviewKindKey(entry.cardKind))}
+              </span>
+            )}
+            {entry.aiRefined && (
+              <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+                {t("AI 调整文案")}
+              </span>
+            )}
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label={t("关闭预览")}
+          className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+        >
+          <X className="size-3.5" />
+        </button>
       </div>
 
-      <h2
-        data-testid="overview-preview-title"
-        className="mt-2.5 text-[15px] leading-snug font-semibold text-heading"
-      >
-        {entry.title}
-      </h2>
-
-      {(entry.nextStep || entry.note) && (
-        <p
-          data-testid="overview-preview-next"
-          className="mt-1.5 text-[13px] leading-relaxed text-muted-foreground"
-        >
-          {entry.nextStep || entry.note}
+      {entry.detail && (
+        <p className="rounded-xl bg-muted/60 px-3 py-2 text-xs leading-relaxed text-heading">
+          {entry.detail}
         </p>
       )}
 
-      {hasMeta && (
-        <dl className="mt-3 grid grid-cols-2 gap-2 text-[11px]">
-          {updated && (
-            <div className="rounded-lg bg-muted/60 px-2.5 py-1.5">
-              <dt className="text-muted-foreground">{t("最近更新")}</dt>
-              <dd className="mt-0.5 font-medium text-heading">{updated}</dd>
-            </div>
-          )}
-          {attempt && (
-            <div className="rounded-lg bg-indigo-500/10 px-2.5 py-1.5">
-              <dt className="text-indigo-600/80 dark:text-indigo-300/80">
-                {t("当前执行")}
-              </dt>
-              <dd className="mt-0.5 font-medium text-indigo-700 dark:text-indigo-300">
-                {t(attempt)}
-                {started ? ` · ${t("{{time}} 开始", { time: started })}` : ""}
-              </dd>
-            </div>
-          )}
-          {entry.pendingApprovals > 0 && (
-            <div className="rounded-lg bg-orange-500/10 px-2.5 py-1.5">
-              <dt className="text-orange-700/80 dark:text-orange-300/80">
-                {t("待人工确认")}
-              </dt>
-              <dd className="mt-0.5 font-medium text-orange-700 dark:text-orange-300">
-                {t("{{count}} 个工具调用", { count: entry.pendingApprovals })}
-              </dd>
-            </div>
-          )}
-          {health && (
-            <div className="rounded-lg bg-emerald-500/10 px-2.5 py-1.5">
-              <dt className="text-emerald-700/80 dark:text-emerald-300/80">
-                {t("最近巡检")}
-              </dt>
-              <dd className="mt-0.5 font-medium text-emerald-700 dark:text-emerald-300">
-                {t(health)}
-              </dd>
-            </div>
-          )}
-        </dl>
-      )}
+      <dl className="space-y-1.5 text-[11px] text-muted-foreground">
+        <div className="flex justify-between gap-3">
+          <dt>{t("所在区块")}</dt>
+          <dd className="truncate text-heading">
+            {entry.sectionTitle}
+            <span className="ml-1 text-muted-foreground">
+              ({entry.sectionIndex + 1})
+            </span>
+          </dd>
+        </div>
+        {checked && (
+          <div className="flex justify-between gap-3">
+            <dt>{t("最近巡检")}</dt>
+            <dd className="text-heading">{checked}</dd>
+          </div>
+        )}
+        {entry.checkinDisabled && (
+          <div className="flex justify-between gap-3">
+            <dt>{t("巡检状态")}</dt>
+            <dd className="text-heading">{t("已关闭，不展示旧结论")}</dd>
+          </div>
+        )}
+        {entry.executionStatus && (
+          <div className="flex justify-between gap-3">
+            <dt>{t("当前执行")}</dt>
+            <dd className="text-heading">{t(execution || entry.executionStatus)}</dd>
+          </div>
+        )}
+        {updated && !checked && (
+          <div className="flex justify-between gap-3">
+            <dt>{t("最近更新")}</dt>
+            <dd className="text-heading">{updated}</dd>
+          </div>
+        )}
+      </dl>
 
-      <div className="mt-3.5 flex flex-wrap gap-2">
-        <button
-          type="button"
-          data-testid="overview-preview-open"
-          onClick={() => onOpenCard(entry)}
-          className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground shadow-xs transition hover:opacity-90"
-        >
-          {t("打开卡片")}
-          <ArrowUpRight className="size-3.5" />
-        </button>
-        {entry.messageEventID && (
+      <div className="flex flex-wrap gap-2">
+        {canOpenCard && (
+          <button
+            type="button"
+            data-testid="overview-preview-open"
+            onClick={() => onOpenCard(entry)}
+            className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground transition hover:opacity-90"
+          >
+            {t("打开卡片")}
+            <ArrowUpRight className="size-3.5" />
+          </button>
+        )}
+        {canOpenMessage && (
           <button
             type="button"
             data-testid="overview-preview-message"
             onClick={() => onOpenMessage(entry)}
-            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-xs font-medium text-heading transition hover:bg-muted"
+            className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-medium text-heading transition hover:bg-muted"
           >
-            {t("定位来源消息")}
+            {t("回到原消息")}
+            <MessageCircle className="size-3.5" />
           </button>
         )}
       </div>
