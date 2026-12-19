@@ -796,8 +796,8 @@ func TestBuildModelInputBoundariesAndPromptInjectionContainment(t *testing.T) {
 		Sections: []LayoutSection{{Component: ComponentAttentionList, Emphasis: EmphasisPrimary, Title: "上次异常", ItemIDs: []string{facts[0].Key}}},
 	}, now)
 
-	if len(input.Components) != 5 {
-		t.Fatalf("model must only see selectable components, got %+v", input.Components)
+	if len(input.Components) != 10 {
+		t.Fatalf("model must only see selectable components, got %d", len(input.Components))
 	}
 	for _, spec := range input.Components {
 		if !spec.AIEnabled || spec.ID == ComponentSummary {

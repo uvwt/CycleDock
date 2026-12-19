@@ -3,9 +3,13 @@ import type {
   OverviewComponentID,
   OverviewCounts,
   OverviewEmphasis,
+  OverviewHeight,
+  OverviewMetric,
+  OverviewProgress,
   OverviewResolvedStatus,
   OverviewSection,
   OverviewSectionItem,
+  OverviewWidth,
   ProjectOverview,
 } from "../../shared/api/types";
 
@@ -14,51 +18,126 @@ import type {
  * 首页只渲染注册表里的组件；模型/历史快照里出现未知组件或未知强调级别时直接忽略，
  * 绝不按字符串动态渲染 HTML 或样式。
  */
+export type EntryKind = OverviewSectionItem["kind"];
+/** "any" 表示时间线这类可以引用任意真实来源条目的组件（对应后端 item_kind=any）。 */
+export type ComponentItemKind = EntryKind | "any";
+
 export type ComponentSpec = {
   title: string;
-  itemKind: OverviewSectionItem["kind"] | null;
+  itemKind: ComponentItemKind | null;
   emphases: OverviewEmphasis[];
+  widths: OverviewWidth[];
+  heights: OverviewHeight[];
   actions: OverviewActionID[];
+  /** 正文是否为受限 Markdown（仅文本块与要点列表）。 */
+  markdown?: boolean;
 };
+
+const FULL_HALF_WIDTHS: OverviewWidth[] = ["full", "half"];
+const ALL_HEIGHTS: OverviewHeight[] = ["short", "normal", "tall"];
+const SHORT_NORMAL_HEIGHTS: OverviewHeight[] = ["short", "normal"];
 
 export const COMPONENT_REGISTRY: Record<OverviewComponentID, ComponentSpec> = {
   summary: {
     title: "概要",
     itemKind: null,
     emphases: ["hero"],
+    widths: ["full"],
+    heights: ["normal"],
     actions: [],
   },
   stat_strip: {
     title: "实时计数",
     itemKind: null,
     emphases: ["primary", "secondary", "compact"],
+    widths: FULL_HALF_WIDTHS,
+    heights: SHORT_NORMAL_HEIGHTS,
     actions: [],
   },
   attention_list: {
     title: "需要处理",
     itemKind: "attention",
     emphases: ["primary", "secondary", "compact"],
+    widths: FULL_HALF_WIDTHS,
+    heights: ALL_HEIGHTS,
     actions: ["open_card", "open_message"],
   },
   checkin_board: {
     title: "巡检状态",
     itemKind: "checkin",
     emphases: ["primary", "secondary", "compact"],
+    widths: FULL_HALF_WIDTHS,
+    heights: ALL_HEIGHTS,
     actions: ["open_card"],
   },
   running_list: {
     title: "正在运行",
     itemKind: "running",
     emphases: ["primary", "secondary", "compact"],
+    widths: FULL_HALF_WIDTHS,
+    heights: ALL_HEIGHTS,
     actions: ["open_card"],
   },
   routine_list: {
     title: "例行正常",
     itemKind: "routine",
     emphases: ["secondary", "compact"],
+    widths: FULL_HALF_WIDTHS,
+    heights: ALL_HEIGHTS,
     actions: ["open_card"],
   },
+  text_block: {
+    title: "说明",
+    itemKind: null,
+    emphases: ["primary", "secondary", "compact"],
+    widths: FULL_HALF_WIDTHS,
+    heights: ALL_HEIGHTS,
+    actions: [],
+    markdown: true,
+  },
+  bullet_list: {
+    title: "要点",
+    itemKind: null,
+    emphases: ["primary", "secondary", "compact"],
+    widths: FULL_HALF_WIDTHS,
+    heights: ALL_HEIGHTS,
+    actions: [],
+    markdown: true,
+  },
+  timeline: {
+    title: "近期动态",
+    itemKind: "any",
+    emphases: ["primary", "secondary", "compact"],
+    widths: FULL_HALF_WIDTHS,
+    heights: ALL_HEIGHTS,
+    actions: ["open_card", "open_message"],
+  },
+  metric_card: {
+    title: "关键数字",
+    itemKind: null,
+    emphases: ["primary", "secondary", "compact"],
+    widths: FULL_HALF_WIDTHS,
+    heights: SHORT_NORMAL_HEIGHTS,
+    actions: [],
+  },
+  progress_card: {
+    title: "进度",
+    itemKind: null,
+    emphases: ["primary", "secondary", "compact"],
+    widths: FULL_HALF_WIDTHS,
+    heights: SHORT_NORMAL_HEIGHTS,
+    actions: [],
+  },
 };
+
+const ENTRY_ITEM_KINDS: ComponentItemKind[] = ["attention", "checkin", "running", "routine", "any"];
+
+/** 该组件是否渲染真实条目列表（文本/数字/进度/计数组件不带条目）。 */
+export function componentListsEntries(spec: ComponentSpec): boolean {
+  return spec.itemKind !== null && ENTRY_ITEM_KINDS.includes(spec.itemKind);
+}
+
+export const MAX_WORKBENCH_BULLETS = 6;
 
 export function isOverviewComponent(value: string): value is OverviewComponentID {
   return Object.prototype.hasOwnProperty.call(COMPONENT_REGISTRY, value);
@@ -135,14 +214,21 @@ export type WorkbenchEntry = {
 export type WorkbenchSection = {
   component: OverviewComponentID;
   emphasis: OverviewEmphasis;
+  width: OverviewWidth;
+  height: OverviewHeight;
   title: string;
   hint: string;
+  body: string;
+  bullets: string[];
+  metric: OverviewMetric | null;
+  progress: OverviewProgress | null;
   aiSourced: boolean;
   entries: WorkbenchEntry[];
 };
 
 export type WorkbenchModel = {
   source: "ai" | "program";
+  intro: string;
   sections: WorkbenchSection[];
   entries: WorkbenchEntry[];
   counts: OverviewCounts;
@@ -201,7 +287,8 @@ function toEntry(
   if (!item || typeof item !== "object") return null;
   const key = cleanText(item.key);
   if (!key) return null;
-  if (!spec.itemKind || item.kind !== spec.itemKind) return null;
+  if (!spec.itemKind) return null;
+  if (spec.itemKind !== "any" && item.kind !== spec.itemKind) return null;
   if (!isResolvedStatus(item.status)) return null;
   const allowed = new Set<OverviewActionID>(spec.actions);
   const requested = Array.isArray(item.actions) ? item.actions : [];
@@ -254,7 +341,7 @@ function toEntry(
 export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchModel {
   const counts = { ...EMPTY_COUNTS, ...((data && data.counts) || {}) };
   if (!data) {
-    return { source: "program", sections: [], entries: [], counts, degraded: false };
+    return { source: "program", intro: "", sections: [], entries: [], counts, degraded: false };
   }
   const rawSections = Array.isArray(data.layout?.sections)
     ? data.layout.sections
@@ -266,6 +353,7 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
   const sections: WorkbenchSection[] = [];
   const entries: WorkbenchEntry[] = [];
   const seenKeys = new Set<string>();
+  const intro = cleanText(data.layout?.intro);
 
   const pushSection = (raw: OverviewSection, index: number, aiSourced: boolean) => {
     if (!raw || typeof raw !== "object") {
@@ -285,8 +373,71 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
     }
     const title = cleanText(raw.title) || spec.title;
     const hint = cleanText(raw.hint);
+    // 宽高是受控枚举：省略或越界时回落到 full/normal（并标记已校正），绝不透传任意样式。
+    let width: OverviewWidth = "full";
+    if (raw.width === undefined || raw.width === null || cleanText(raw.width) === "") {
+      width = "full";
+    } else if (spec.widths.includes(raw.width as OverviewWidth)) {
+      width = raw.width as OverviewWidth;
+    } else {
+      dropped = true;
+    }
+    let height: OverviewHeight = "normal";
+    if (raw.height === undefined || raw.height === null || cleanText(raw.height) === "") {
+      height = "normal";
+    } else if (spec.heights.includes(raw.height as OverviewHeight)) {
+      height = raw.height as OverviewHeight;
+    } else {
+      dropped = true;
+    }
+    const body = spec.markdown ? cleanText(raw.body) : "";
+    const bullets: string[] = [];
+    if (spec.markdown && Array.isArray(raw.bullets)) {
+      if (raw.bullets.length > MAX_WORKBENCH_BULLETS) dropped = true;
+      for (const bullet of raw.bullets.slice(0, MAX_WORKBENCH_BULLETS)) {
+        const text = cleanText(bullet);
+        if (text) bullets.push(text);
+      }
+    }
+    const metric: OverviewMetric | null =
+      raw.metric && typeof raw.metric === "object" && cleanText(raw.metric.key)
+        ? {
+            key: cleanText(raw.metric.key),
+            value: Number.isFinite(raw.metric.value) ? Number(raw.metric.value) : 0,
+            tone: cleanText(raw.metric.tone) || "neutral",
+          }
+        : null;
+    const progress: OverviewProgress | null =
+      raw.progress && typeof raw.progress === "object" && cleanText(raw.progress.key)
+        ? {
+            key: cleanText(raw.progress.key),
+            kind: cleanText(raw.progress.kind) || "ratio",
+            percent:
+              typeof raw.progress.percent === "number" && Number.isFinite(raw.progress.percent)
+                ? Math.max(0, Math.min(100, raw.progress.percent))
+                : undefined,
+            value: cleanText(raw.progress.value),
+            total: cleanText(raw.progress.total),
+          }
+        : null;
+    if (component === "text_block" && !body) {
+      dropped = true;
+      return;
+    }
+    if (component === "bullet_list" && bullets.length === 0) {
+      dropped = true;
+      return;
+    }
+    if (component === "metric_card" && !metric) {
+      dropped = true;
+      return;
+    }
+    if (component === "progress_card" && !progress) {
+      dropped = true;
+      return;
+    }
     const sectionEntries: WorkbenchEntry[] = [];
-    if (spec.itemKind) {
+    if (componentListsEntries(spec)) {
       const items = Array.isArray(raw.items) ? raw.items : [];
       if (items.length > MAX_SECTION_ITEMS) dropped = true;
       for (const item of items.slice(0, MAX_SECTION_ITEMS)) {
@@ -310,8 +461,14 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
     sections.push({
       component,
       emphasis: chosenEmphasis,
+      width,
+      height,
       title,
       hint,
+      body,
+      bullets,
+      metric,
+      progress,
       aiSourced,
       entries: sectionEntries,
     });
@@ -322,8 +479,8 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
     pushSection(raw, index, Boolean(raw && (raw as OverviewSection).ai_sourced)),
   );
 
-  const hasItemSection = sections.some(
-    (section) => COMPONENT_REGISTRY[section.component].itemKind !== null,
+  const hasItemSection = sections.some((section) =>
+    componentListsEntries(COMPONENT_REGISTRY[section.component]),
   );
   const hasStatStrip = sections.some((section) => section.component === "stat_strip");
   if (!hasItemSection) {
@@ -332,33 +489,37 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
     dropped = dropped || rawSections.length > 0;
     appendProgramSections(sections, entries, seenKeys, data);
     if (!hasStatStrip && !sections.some((s) => s.component === "stat_strip")) {
-      sections.push({
-        component: "stat_strip",
-        emphasis: "compact",
-        title: COMPONENT_REGISTRY.stat_strip.title,
-        hint: "",
-        aiSourced: false,
-        entries: [],
-      });
+      sections.push(programStatStrip());
     }
   } else if (!hasStatStrip) {
-    sections.push({
-      component: "stat_strip",
-      emphasis: "compact",
-      title: COMPONENT_REGISTRY.stat_strip.title,
-      hint: "",
-      aiSourced: false,
-      entries: [],
-    });
+    sections.push(programStatStrip());
     dropped = true;
   }
 
   return {
     source: layoutSource,
+    intro,
     sections,
     entries,
     counts,
     degraded: dropped,
+  };
+}
+
+function programStatStrip(): WorkbenchSection {
+  return {
+    component: "stat_strip",
+    emphasis: "compact",
+    width: "full",
+    height: "short",
+    title: COMPONENT_REGISTRY.stat_strip.title,
+    hint: "",
+    body: "",
+    bullets: [],
+    metric: null,
+    progress: null,
+    aiSourced: false,
+    entries: [],
   };
 }
 
@@ -390,8 +551,14 @@ function appendProgramSections(
     sections.push({
       component,
       emphasis,
+      width: "full",
+      height: "normal",
       title,
       hint: "",
+      body: "",
+      bullets: [],
+      metric: null,
+      progress: null,
       aiSourced: false,
       entries: sectionEntries,
     });
@@ -494,7 +661,7 @@ export function filterWorkbenchSections(
   const out: WorkbenchSection[] = [];
   for (const section of sections) {
     const spec = COMPONENT_REGISTRY[section.component];
-    if (!spec.itemKind) {
+    if (!componentListsEntries(spec)) {
       out.push(section);
       continue;
     }

@@ -19,6 +19,10 @@ const {
   overviewSummaryText,
 } = await server.ssrLoadModule("/src/shared/lib/home-overview.ts");
 
+const { isAllowedSiteHref, parseMarkdown, parseMarkdownInline } = await server.ssrLoadModule(
+  "/src/features/overview/overview-markdown.ts",
+);
+
 const {
   COMPONENT_REGISTRY,
   filterWorkbenchEntries,
@@ -179,7 +183,19 @@ test("时间与入口路径", () => {
 test("注册表只认识受控组件，解析后顺序/强调与后端布局一致", () => {
   assert.deepEqual(
     Object.keys(COMPONENT_REGISTRY).sort(),
-    ["attention_list", "checkin_board", "routine_list", "running_list", "stat_strip", "summary"],
+    [
+      "attention_list",
+      "bullet_list",
+      "checkin_board",
+      "metric_card",
+      "progress_card",
+      "routine_list",
+      "running_list",
+      "stat_strip",
+      "summary",
+      "text_block",
+      "timeline",
+    ],
   );
   const model = resolveWorkbench(makeOverview());
   assert.equal(model.source, "ai");
@@ -382,4 +398,179 @@ test("分组筛选按真实桶互不重复计数，并保留筛选后的区块�
   assert.equal(keyword.length, 1);
   const none = filterWorkbenchEntries(model.entries, "review", "");
   assert.equal(none.length, 0);
+});
+
+test("新组件：自由文本、要点、时间线、数字卡与进度卡按受控字段解析", () => {
+  const overview = makeOverview({
+    layout: {
+      version: 2,
+      source: "ai",
+      intro: "**优先**看巡检告警与待确认。",
+      sections: [
+        section("summary", "hero", "概要"),
+        section("metric_card", "primary", "异常数", [], {
+          width: "half",
+          height: "short",
+          metric: { key: "critical", value: 1, tone: "critical" },
+        }),
+        section("progress_card", "secondary", "巡检健康", [], {
+          width: "half",
+          progress: { key: "checkin_healthy", kind: "ratio", percent: 50, value: "1", total: "2" },
+        }),
+        section("text_block", "secondary", "说明", [], {
+          body: "## 本周\n- **先**处理告警",
+        }),
+        section("bullet_list", "compact", "要点", [], {
+          bullets: ["一条要点", "**第二条**"],
+        }),
+        section("stat_strip", "compact", "实时计数"),
+        section("timeline", "secondary", "近期动态", [
+          entryItem("fact:critical", "attention", "critical"),
+          entryItem("checkin:ongoing-2", "checkin", "healthy", { actions: ["open_card"] }),
+          entryItem("routine:ongoing-2", "routine", "healthy"),
+        ]),
+      ],
+    },
+  });
+  const model = resolveWorkbench(overview);
+  assert.equal(model.intro, "**优先**看巡检告警与待确认。");
+  assert.equal(model.degraded, false);
+  assert.deepEqual(
+    model.sections.map((s) => `${s.component}:${s.width}:${s.height}`),
+    [
+      "summary:full:normal",
+      "metric_card:half:short",
+      "progress_card:half:normal",
+      "text_block:full:normal",
+      "bullet_list:full:normal",
+      "stat_strip:full:normal",
+      "timeline:full:normal",
+    ],
+  );
+  const metric = model.sections.find((s) => s.component === "metric_card");
+  assert.deepEqual(metric.metric, { key: "critical", value: 1, tone: "critical" });
+  const progress = model.sections.find((s) => s.component === "progress_card");
+  assert.equal(progress.progress.percent, 50);
+  assert.equal(progress.progress.value, "1");
+  const text = model.sections.find((s) => s.component === "text_block");
+  assert.match(text.body, /继续|本周/);
+  const bullets = model.sections.find((s) => s.component === "bullet_list");
+  assert.deepEqual(bullets.bullets, ["一条要点", "**第二条**"]);
+  // 时间线接受任意真实来源条目（attention/checkin/routine），其条目仍按受控动作收敛。
+  const timeline = model.sections.find((s) => s.component === "timeline");
+  assert.deepEqual(timeline.entries.map((e) => e.kind), ["attention", "checkin", "routine"]);
+  assert.deepEqual(model.entries.filter((e) => e.component === "timeline").map((e) => e.key), [
+    "fact:critical",
+    "checkin:ongoing-2",
+    "routine:ongoing-2",
+  ]);
+});
+
+test("非法宽高、缺失正文/指标的新组件被丢弃并回落到默认摆放", () => {
+  const model = resolveWorkbench(
+    makeOverview({
+      layout: {
+        version: 2,
+        source: "ai",
+        sections: [
+          section("summary", "hero", "概要"),
+          section("attention_list", "primary", "要处理", [entryItem("fact:critical", "attention", "critical")], {
+            width: "half",
+            height: "extra-tall",
+          }),
+          section("text_block", "secondary", "空文本", [], { body: "   " }),
+          section("bullet_list", "secondary", "空要点", [], { bullets: [] }),
+          section("metric_card", "secondary", "缺指标"),
+          section("progress_card", "secondary", "缺进度"),
+          section("stat_strip", "compact", "实时计数", [], { width: "half" }),
+        ],
+      },
+    }),
+  );
+  const components = model.sections.filter((s) => s.aiSourced).map((s) => s.component);
+  assert.deepEqual(components, ["summary", "attention_list", "stat_strip"]);
+  const attention = model.sections.find((s) => s.component === "attention_list");
+  assert.equal(attention.width, "half");
+  assert.equal(attention.height, "normal");
+  assert.equal(model.degraded, true);
+  // 没被提及的真实事项仍由程序补全，不会消失。
+  assert.ok(model.entries.some((e) => e.key === "fact:critical"));
+});
+
+test("受限 Markdown 白名单：只放行标题/列表/加粗/行内代码/站内链接，其余按文本", () => {
+  const otherProject = "44444444-4444-4444-4444-444444444444";
+  const project = "11111111-1111-1111-1111-111111111111";
+  const card = "22222222-2222-2222-2222-222222222222";
+  const event = "33333333-3333-3333-3333-333333333333";
+  const blocks = parseMarkdown(
+    `# 标题一\n## 标题二\n### 标题三\n\n- **加粗**与 \`代码\`\n1. 第一步 [看会话](/chat/${project}/${card})\n\n普通段落 <b>x</b>`,
+  );
+  assert.deepEqual(
+    blocks.map((b) => b.type),
+    ["heading", "heading", "heading", "list", "list", "paragraph"],
+  );
+  assert.equal(blocks[0].level, 1);
+  assert.equal(blocks[2].level, 3);
+  assert.equal(blocks[3].ordered, false);
+  assert.equal(blocks[4].ordered, true);
+  // 加粗 / 行内代码 / 站内链接映射为受控行内 AST
+  const firstListSpans = blocks[3].items[0];
+  assert.deepEqual(
+    firstListSpans.map((s) => s.type),
+    ["bold", "text", "code"],
+  );
+  const linkSpans = blocks[4].items[0];
+  const link = linkSpans.find((s) => s.type === "link");
+  assert.equal(link.href, `/chat/${project}/${card}`);
+  // 原始 HTML 只能作为纯文本出现，解析结果里没有任何 HTML 节点类型
+  const paragraphText = blocks[5].spans.map((s) => s.text).join("");
+  assert.equal(paragraphText, "普通段落 <b>x</b>");
+
+  // HTML 注入标签、脚本链接一律文本化
+  const injected = parseMarkdownInline('<img src=x onerror="alert(1)"> <script>alert(2)</script>');
+  assert.ok(injected.every((s) => s.type === "text"));
+
+  // 外部 URL / 协议相对 / javascript: 链接降级成纯文字
+  for (const href of [
+    "https://evil.example/x",
+    "//evil.example/x",
+    "javascript:alert(1)",
+    `/chat/${project}/${card}/../../admin`,
+    `/unknown/${project}/${card}`,
+  ]) {
+    assert.equal(isAllowedSiteHref(href), false, href);
+    const spans = parseMarkdownInline(`点[这里](${href})`);
+    assert.ok(spans.every((s) => s.type === "text"), href);
+    assert.equal(spans.map((s) => s.text).join(""), "点这里");
+  }
+  assert.equal(isAllowedSiteHref(`/cards/${project}/${card}?event=${event}`), true);
+  assert.equal(isAllowedSiteHref(`/plans/${project}/${card}`), true);
+  assert.equal(isAllowedSiteHref(`/chat/${project}/${card}?event=not-a-uuid`), false);
+  // 路径结构合法但项目/卡片不存在的链接由后端解析层剔除；前端只按结构白名单渲染。
+  assert.equal(isAllowedSiteHref(`/chat/${otherProject}/${card}`), true);
+
+  // 同一行混排：外链/协议链接降级为文字，只有合法站内链接保留为链接（括号配对不吞掉后续链接）
+  const mixedSpans = parseMarkdownInline(
+    `**粗体** <img src=x onerror="x()"> 与 [外链](https://evil.example/x)、[脚本](javascript:alert(1))、[站内](/chat/${project}/${card}) 混排`,
+  );
+  assert.deepEqual(
+    mixedSpans.filter((sp) => sp.type === "link").map((sp) => sp.href),
+    [`/chat/${project}/${card}`],
+  );
+  const mixedText = mixedSpans.map((sp) => (sp.type === "link" ? sp.label : sp.type === "bold" ? "" : sp.text ?? "")).join("");
+  assert.ok(mixedText.includes("外链") && mixedText.includes("脚本") && mixedText.includes("混排"), mixedText);
+
+  // 未闭合的加粗/代码保持纯文本，不抛错
+  const unclosed = parseMarkdownInline("**没闭合 和 `也没闭合");
+  assert.ok(unclosed.every((s) => s.type === "text"));
+  assert.equal(unclosed.map((s) => s.text).join(""), "**没闭合 和 `也没闭合");
+
+  // 超长输入被截断且有上限
+  const long = parseMarkdownInline("x".repeat(2000));
+  const longText = long.map((s) => s.text).join("");
+  assert.ok(longText.length <= 401, String(longText.length));
+  const manyBlocks = parseMarkdown(Array.from({ length: 60 }, (_, i) => `- 第 ${i} 条`).join("\n"));
+  assert.equal(manyBlocks.length, 1);
+  const manyParagraphs = parseMarkdown(Array.from({ length: 60 }, (_, i) => `段落 ${i}`).join("\n\n"));
+  assert.ok(manyParagraphs.length <= 24);
 });

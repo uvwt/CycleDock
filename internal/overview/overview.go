@@ -54,7 +54,7 @@ const RetryBackoff = 10 * time.Minute
 
 const maxStoredItems = 12
 const maxRoutineNotes = 6
-const maxSummaryRunes = 120
+const maxSummaryRunes = 160
 const maxItemTitleRunes = 60
 const maxNextStepRunes = 90
 
@@ -275,7 +275,9 @@ type StoredRoutineNote struct {
 
 // Stored 是一次成功生成并校验后的持久化载荷。
 type Stored struct {
-	Summary      string              `json:"summary"`
+	Summary string `json:"summary"`
+	// Intro 是模型写的整页导语（受限 Markdown，已按白名单清洗与截断）。
+	Intro        string              `json:"intro,omitempty"`
 	Items        []StoredItem        `json:"items"`
 	RoutineNotes []StoredRoutineNote `json:"routine_notes"`
 	// Sections 是校验通过的受控布局引用；只保存组件/强调级别/短标题/条目 ID/动作 ID。

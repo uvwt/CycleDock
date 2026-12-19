@@ -125,6 +125,8 @@ const snapshot = `(() => {
     degradedNote: txt(document.querySelector('[data-testid="overview-degraded"]')),
     sections: q('[data-testid="overview-section"]').map((el) => ({
       component: el.dataset.component,
+      width: el.dataset.width,
+      height: el.dataset.height,
       title: txt(el.querySelector('h2, [data-testid="overview-section-title"]')),
       entries: q('[data-testid="overview-entry"]', el).length || 0,
     })),
@@ -139,6 +141,33 @@ const snapshot = `(() => {
     preview: txt(document.querySelector('[data-testid="overview-preview"]')) || txt(document.querySelector('[data-testid="overview-preview-sheet"]')),
     previewOpen: !!document.querySelector('[data-testid="overview-preview-panel"]'),
     empty: txt(document.querySelector('[data-testid="overview-empty"]')),
+    intro: txt(document.querySelector('[data-testid="overview-intro"]')),
+    markdown: (() => {
+      const root = document.querySelector('[data-component="text_block"] [data-testid="overview-markdown"]');
+      if (!root) return null;
+      return {
+        text: txt(root),
+        strong: root.querySelectorAll('strong').length,
+        code: root.querySelectorAll('code').length,
+        listItems: root.querySelectorAll('li').length,
+        links: Array.from(root.querySelectorAll('a[href]')).map((a) => a.getAttribute('href')),
+        elements: root.querySelectorAll('img, script, iframe, object, embed, style').length,
+      };
+    })(),
+    bullets: q('[data-testid="overview-bullets"] li').map((el) => txt(el)),
+    metrics: q('[data-testid="overview-metric"]').map((el) => ({ key: el.dataset.metric, text: txt(el) })),
+    progresses: q('[data-testid="overview-progress"]').map((el) => ({
+      key: el.dataset.progress, kind: el.dataset.kind, text: txt(el),
+      bar: el.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow') || '',
+    })),
+    twoColumnRows: q('[data-testid="overview-row-two-column"]').map((row) =>
+      Array.from(row.children).map((c) => {
+        const r = c.getBoundingClientRect();
+        return { component: c.dataset.component, left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width) };
+      }),
+    ),
+    injectedNodes: q('[data-testid="overview-workbench"] img, [data-testid="overview-workbench"] script, [data-testid="overview-workbench"] iframe').length,
+    xss: typeof window.__xss === "undefined" ? null : String(window.__xss),
     overflowX,
   };
 })()`;
@@ -149,7 +178,10 @@ const assert = (cond, label) => { results.push({ ok: !!cond, label }); if (!cond
 const scenarios = {
   mixed: {
     state: "ready", source: "ai", degraded: "false",
-    sections: ["summary", "attention_list", "checkin_board", "stat_strip", "routine_list"],
+    sections: [
+      "summary", "metric_card", "progress_card", "attention_list", "text_block",
+      "bullet_list", "checkin_board", "timeline", "stat_strip", "routine_list",
+    ],
   },
   clear: { state: "ready", source: "ai", degraded: "false", sections: ["summary", "checkin_board", "routine_list", "stat_strip"], entries: 3 },
   single: { state: "ready", source: "ai", degraded: "false", sections: ["summary", "attention_list", "checkin_board", "stat_strip", "routine_list"], entries: 4 },
@@ -160,6 +192,10 @@ const scenarios = {
   failed: { state: "failed", source: "program", degraded: "false" },
   no_model: { state: "no_model", source: "program", degraded: "false" },
   invalid: { state: "ready", source: "ai", degraded: "true" },
+  legacy: {
+    state: "ready", source: "ai", degraded: "false",
+    sections: ["summary", "attention_list", "checkin_board", "stat_strip", "routine_list"],
+  },
 };
 
 const snaps = {};
@@ -179,6 +215,14 @@ for (const [mode, exp] of Object.entries(scenarios)) {
   assert(s.chatInput === false, `${mode}: no chat input in workbench`);
   assert(s.overflowX <= 1, `${mode}: no horizontal overflow (${s.overflowX})`);
   await shot(`workbench-${mode}-desktop.png`);
+  if (mode === "mixed") {
+    // 列表是内部滚动容器：滚到底再拍一张，覆盖首屏之下的时间线与例行正常区块。
+    await evaluate(`(() => { const el = document.querySelector('[data-testid="overview-list"]'); if (el) el.scrollTop = el.scrollHeight; })()`);
+    await sleep(250);
+    await shot(`workbench-${mode}-desktop-lower.png`);
+    await evaluate(`(() => { const el = document.querySelector('[data-testid="overview-list"]'); if (el) el.scrollTop = 0; })()`);
+    await sleep(150);
+  }
 }
 
 // --- 内容断言 ---
@@ -190,6 +234,23 @@ assert(mixed.entries.some((e) => e.key === "pending_approval:pending:todo-1" && 
 assert(mixed.entries.some((e) => e.key === "message:discussion-1" && e.text.includes("新回复")), "discussion new reply entry");
 assert(mixed.entries.some((e) => e.status === "healthy"), "healthy checkin/routine entries exist");
 assert(mixed.groups.find((g) => g.group === "checkin")?.text.endsWith("2"), "group checkin count=2: " + JSON.stringify(mixed.groups));
+// 放宽后的编排自由度：导语、受限 Markdown、数字卡、进度卡、要点列表、时间线与两栏并排
+assert(mixed.intro.includes("今天先处理 2 件") && mixed.intro !== mixed.summary, "intro rendered below summary: " + mixed.intro);
+assert(mixed.markdown && mixed.markdown.strong >= 1 && mixed.markdown.code >= 1 && mixed.markdown.listItems >= 3, "text_block renders restricted markdown: " + JSON.stringify(mixed.markdown));
+assert(mixed.markdown.links.includes("/chat/demo-project/discussion-1"), "in-site markdown link kept: " + JSON.stringify(mixed.markdown.links));
+assert(mixed.markdown.elements === 0 && mixed.injectedNodes === 0, "no html/img/script node from markdown: " + JSON.stringify(mixed.markdown) + " nodes=" + mixed.injectedNodes);
+assert(mixed.xss === null, "no injected handler executed: " + mixed.xss);
+assert(mixed.metrics.length === 1 && mixed.metrics[0].key === "critical" && mixed.metrics[0].text.startsWith("1"), "metric_card shows backend-computed number: " + JSON.stringify(mixed.metrics));
+assert(mixed.progresses.length === 1 && mixed.progresses[0].bar === "50" && mixed.progresses[0].text.includes("1"), "progress_card shows backend percent: " + JSON.stringify(mixed.progresses));
+assert(mixed.bullets.length === 3 && mixed.bullets.some((b) => b.includes("清理脚本")), "bullet_list renders bullets: " + JSON.stringify(mixed.bullets));
+assert(mixed.entries.filter((e) => e.component === "timeline").length === 2, "timeline lists cited entries: " + JSON.stringify(mixed.entries.filter((e) => e.component === "timeline").map((e) => e.key)));
+{
+  const row = mixed.twoColumnRows[0] || [];
+  assert(mixed.twoColumnRows.length === 2, "two half-width rows grouped into 2 columns: " + JSON.stringify(mixed.twoColumnRows.map((r) => r.map((x) => x.component))));
+  assert(row.length === 2 && row[0].top === row[1].top && row[0].left < row[1].left && Math.abs(row[0].width - row[1].width) <= 2, "desktop half sections sit side by side: " + JSON.stringify(row));
+  const wideRow = mixed.twoColumnRows[1] || [];
+  assert(wideRow.length === 2 && wideRow[0].top === wideRow[1].top && wideRow[0].left < wideRow[1].left, "text_block + bullet_list side by side: " + JSON.stringify(wideRow));
+}
 assert(mixed.groups.find((g) => g.group === "routine")?.text.endsWith("2"), "group routine count=2: " + JSON.stringify(mixed.groups.find((g) => g.group === "routine")));
 assert(mixed.groups.find((g) => g.group === "all")?.text.endsWith("7"), "group all count=7: " + JSON.stringify(mixed.groups.find((g) => g.group === "all")));
 
@@ -223,12 +284,27 @@ assert(snaps.failed.entries.length === 7, "failed still lists real items: " + sn
 assert(snaps.no_model.notice.includes("未配置模型"), "no_model notice: " + snaps.no_model.notice);
 assert(snaps.no_model.entries.length === 7, "no_model still lists real items: " + snaps.no_model.entries.length);
 
+// 旧快照降级：上一轮存下的布局（无 width/height）仍由新前端正常渲染，不弹降级提示、不丢区块。
+const legacy = snaps.legacy;
+assert(legacy.degradedNote === "", "legacy snapshot shows no degraded note: " + legacy.degradedNote);
+assert(legacy.sections.every((x) => x.width === "full" && x.height === "normal"), "legacy sections default to full/normal: " + JSON.stringify(legacy.sections.map((x) => [x.component, x.width, x.height])));
+assert(legacy.twoColumnRows.length === 0, "legacy snapshot stays single column: " + legacy.twoColumnRows.length);
+assert(legacy.entries.length >= 3, "legacy keeps its entries: " + legacy.entries.length);
+assert(legacy.entries.some((e) => e.key === "ongoing_alert:critical:ongoing-1" && e.status === "critical"), "legacy keeps backend truth status");
+assert(legacy.markdown === null, "legacy has no markdown block: " + JSON.stringify(legacy.markdown));
+
 const invalid = snaps.invalid;
 assert(invalid.degradedNote.includes("无效内容"), "invalid shows degraded note");
 assert(!invalid.sections.some((x) => x.component === "html_panel"), "unknown component dropped");
 assert(invalid.sections.some((x) => x.component === "attention_list"), "valid section kept");
 assert(invalid.entries.every((e) => e.component !== "routine_list"), "illegal emphasis section dropped");
 assert(invalid.entries.some((e) => e.key === "pending_approval:pending:evil" && !e.text.includes("run_shell")), "bad action not rendered");
+// 注入文本：HTML/脚本/外链/协议链接都只留纯文字，只有站内链接保留为可点链接
+assert(invalid.markdown && invalid.markdown.elements === 0 && invalid.injectedNodes === 0, "injected html/img/script stayed out of DOM: " + JSON.stringify(invalid.markdown) + " nodes=" + invalid.injectedNodes);
+assert(invalid.markdown.text.includes("<img src=x onerror="), "html payload shown as plain text: " + invalid.markdown.text.slice(0, 160));
+assert(invalid.markdown.text.includes("外链") && invalid.markdown.text.includes("脚本"), "external/js links degraded to labels: " + invalid.markdown.text);
+assert(JSON.stringify(invalid.markdown.links) === JSON.stringify(["/chat/demo-project/discussion-1"]), "only in-site link stays clickable: " + JSON.stringify(invalid.markdown.links));
+assert(invalid.xss === null, "injected handler never executed: " + invalid.xss);
 
 // 不同编排场景的布局确实不同（同一构建、不同事实）
 assert(JSON.stringify(snaps.mixed.sections.map((s) => s.component)) !== JSON.stringify(snaps.clear.sections.map((s) => s.component)), "mixed vs clear layout differs");
@@ -288,7 +364,7 @@ const orderB = (await evaluate(snapshot)).sections.map((s) => s.component);
 assert(JSON.stringify(orderA) === JSON.stringify(orderB), "reload keeps identical layout order");
 
 // --- 窄屏截图（同一构建） ---
-for (const mode of ["mixed", "clear", "warning", "multi", "generating", "failed", "invalid"]) {
+for (const mode of ["mixed", "clear", "warning", "multi", "generating", "failed", "invalid", "legacy"]) {
   await setMode(mode);
   await setViewport(390, 844);
   await open("/overview/demo-project");
@@ -297,6 +373,16 @@ for (const mode of ["mixed", "clear", "warning", "multi", "generating", "failed"
   assert(s.chatInput === false, `narrow ${mode}: no chat input`);
   await shot(`workbench-${mode}-narrow.png`);
   if (mode === "mixed") {
+    await evaluate(`(() => { const el = document.querySelector('[data-testid="overview-list"]'); if (el) el.scrollTop = el.scrollHeight; })()`);
+    await sleep(250);
+    await shot(`workbench-${mode}-narrow-lower.png`);
+    await evaluate(`(() => { const el = document.querySelector('[data-testid="overview-list"]'); if (el) el.scrollTop = 0; })()`);
+    await sleep(150);
+    const narrowRow = s.twoColumnRows[0] || [];
+    assert(
+      narrowRow.length === 2 && narrowRow[0].left === narrowRow[1].left && narrowRow[0].top < narrowRow[1].top,
+      "narrow collapses two-column row into one column: " + JSON.stringify(narrowRow),
+    );
     await evaluate(`document.querySelector('[data-key="pending_approval:pending:todo-1"]').click()`);
     await waitFor(`!!document.querySelector('[data-testid="overview-preview-sheet"]')`);
     const sheet = await evaluate(snapshot);

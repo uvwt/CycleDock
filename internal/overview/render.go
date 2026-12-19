@@ -2,7 +2,9 @@ package overview
 
 import (
 	"fmt"
+	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -79,12 +81,35 @@ type SectionItem struct {
 	Actions            []string   `json:"actions"`
 }
 
+// ViewMetric 是后端从实时事实算出的单数字卡：模型只挑指标键和标题，数值不可由模型给出。
+type ViewMetric struct {
+	Key   string `json:"key"`
+	Value int    `json:"value"`
+	Tone  string `json:"tone"` // critical | warning | info | neutral | ok
+}
+
+// ViewProgress 是后端算出的进度/计时卡：ratio 带百分比，elapsed 给出已持续时长。
+type ViewProgress struct {
+	Key     string `json:"key"`
+	Kind    string `json:"kind"` // ratio | elapsed
+	Percent *int   `json:"percent,omitempty"`
+	Value   string `json:"value"`
+	Total   string `json:"total,omitempty"`
+}
+
 // ViewSection 是渲染后的一个受控组件区块；Items 是当前实时解析的条目。
+// Width/Height 是受控摆放枚举（full|half、short|normal|tall），Emphasis 保留为大小语义。
 type ViewSection struct {
 	Component string        `json:"component"`
 	Emphasis  string        `json:"emphasis"`
+	Width     string        `json:"width,omitempty"`
+	Height    string        `json:"height,omitempty"`
 	Title     string        `json:"title"`
 	Hint      string        `json:"hint,omitempty"`
+	Body      string        `json:"body,omitempty"`
+	Bullets   []string      `json:"bullets,omitempty"`
+	Metric    *ViewMetric   `json:"metric,omitempty"`
+	Progress  *ViewProgress `json:"progress,omitempty"`
 	AISourced bool          `json:"ai_sourced"`
 	Items     []SectionItem `json:"items"`
 }
@@ -93,6 +118,7 @@ type ViewSection struct {
 type LayoutView struct {
 	Version  int           `json:"version"`
 	Source   string        `json:"source"` // ai | program
+	Intro    string        `json:"intro,omitempty"`
 	Sections []ViewSection `json:"sections"`
 }
 
@@ -146,6 +172,7 @@ func Render(source store.ProjectOverviewSource, snapshot store.ProjectOverviewSn
 
 	set := buildCandidateSet(source, facts)
 	sectionItems, attention, routine := buildRenderContent(source, facts, set, snapshot, aiOK)
+	resolver := buildMarkdownResolver(source)
 
 	view := View{
 		ProjectID:  source.ProjectID.String(),
@@ -186,13 +213,25 @@ func Render(source store.ProjectOverviewSource, snapshot store.ProjectOverviewSn
 	}
 
 	aiSections := make([]ViewSection, 0)
+	doc := DecodeStoredLayout(snapshot.LayoutJSON)
 	if aiOK {
-		aiSections = resolveAISections(DecodeStoredSections(snapshot.LayoutJSON), sectionItems)
+		if intro, err := sanitizeMarkdown("intro", doc.Intro, maxIntroRunes, resolver); err == nil {
+			view.Layout.Intro = intro
+		}
+		aiSections = resolveAISections(
+			doc.Sections,
+			sectionItems,
+			resolver,
+			buildMetricViews(view.Counts),
+			buildProgressViews(source, set, sectionItems, now),
+		)
 	}
 	placed := make(map[string]bool)
 	layoutSections := []ViewSection{{
 		Component: ComponentSummary,
 		Emphasis:  EmphasisHero,
+		Width:     WidthFull,
+		Height:    HeightNormal,
 		Title:     "概要",
 		AISourced: aiOK,
 		Items:     make([]SectionItem, 0),
@@ -613,14 +652,119 @@ func programSummary(counts ViewCounts) string {
 	return text
 }
 
+// buildMetricViews 把程序实时计算的计数转换成单数字卡候选值；模型只能引用其中的键。
+func buildMetricViews(counts ViewCounts) map[string]ViewMetric {
+	values := map[string]int{
+		"critical":          counts.Critical,
+		"warning":           counts.Warning,
+		"pending_approvals": counts.PendingApprovals,
+		"review":            counts.Review,
+		"new_replies":       counts.NewReplies,
+		"running":           counts.Running,
+		"checkin_total":     counts.CheckinTotal,
+		"checkin_alerts":    counts.CheckinAlerts,
+		"routine_healthy":   counts.RoutineHealthy,
+		"attention_total":   counts.AttentionTotal,
+	}
+	out := make(map[string]ViewMetric, len(values))
+	for _, key := range metricKeys {
+		value, ok := values[key]
+		if !ok {
+			continue
+		}
+		out[key] = ViewMetric{Key: key, Value: value, Tone: metricTone(key, value)}
+	}
+	return out
+}
+
+func metricTone(key string, value int) string {
+	switch key {
+	case "critical":
+		if value > 0 {
+			return "critical"
+		}
+		return "ok"
+	case "warning", "pending_approvals", "review":
+		if value > 0 {
+			return "warning"
+		}
+		return "ok"
+	case "running":
+		if value > 0 {
+			return "info"
+		}
+		return "neutral"
+	default:
+		return "neutral"
+	}
+}
+
+// buildProgressViews 只用程序核实的真实数据计算进度/计时：没有对应事实时该卡不可用，绝不编造数字。
+func buildProgressViews(source store.ProjectOverviewSource, set candidateSet, items map[string]SectionItem, now time.Time) map[string]ViewProgress {
+	out := make(map[string]ViewProgress)
+	healthy, total := 0, 0
+	for key := range set.checkinByID {
+		total++
+		if item, ok := items[key]; ok && item.Status == "healthy" {
+			healthy++
+		}
+	}
+	if total > 0 {
+		percent := int(math.Round(float64(healthy) * 100 / float64(total)))
+		out["checkin_healthy"] = ViewProgress{
+			Key:     "checkin_healthy",
+			Kind:    "ratio",
+			Percent: &percent,
+			Value:   strconv.Itoa(healthy),
+			Total:   strconv.Itoa(total),
+		}
+	}
+	earliest := time.Time{}
+	for _, fact := range BuildRunningFacts(source) {
+		card := set.cards[fact.CardID.String()]
+		started := card.CurrentAttemptStartedAt
+		if !started.IsZero() && (earliest.IsZero() || started.Before(earliest)) {
+			earliest = started
+		}
+	}
+	if !earliest.IsZero() {
+		elapsed := now.Sub(earliest)
+		if elapsed < 0 {
+			elapsed = 0
+		}
+		out["running_elapsed"] = ViewProgress{Key: "running_elapsed", Kind: "elapsed", Value: formatElapsed(elapsed)}
+	}
+	return out
+}
+
+func formatElapsed(d time.Duration) string {
+	if d < time.Minute {
+		return "刚刚开始"
+	}
+	hours := int(d / time.Hour)
+	minutes := int((d % time.Hour) / time.Minute)
+	if hours > 0 {
+		return fmt.Sprintf("%d 小时 %d 分钟", hours, minutes)
+	}
+	return fmt.Sprintf("%d 分钟", minutes)
+}
+
 // resolveAISections 用当前数据解析 AI 保存的布局引用：
-// 未知组件/强调级别（理论上不会存下）跳过；引用已不存在或已处理的条目被丢弃；
-// 组件的动作按“模型选择 ∩ 该条目真实可用动作”收敛，空则使用组件默认全部可用动作。
-func resolveAISections(sections []LayoutSection, items map[string]SectionItem) []ViewSection {
-	resolved := make([]ViewSection, 0, len(sections))
+// 未知组件/强调级别（理论上不会存下）跳过；宽度/高度非法时退回整行/常规高度；
+// 文本类组件重新按白名单清洗 Markdown 并丢弃解析不到真实卡片/消息的链接；
+// 数字/进度卡只使用后端当前算出的值（指标不可用则跳过该卡）；
+// 引用已不存在或已处理的条目被丢弃；组件的动作按“模型选择 ∩ 该条目真实可用动作”收敛。
+func resolveAISections(
+	layoutSections []LayoutSection,
+	items map[string]SectionItem,
+	resolver markdownResolver,
+	metrics map[string]ViewMetric,
+	progresses map[string]ViewProgress,
+) []ViewSection {
+	resolved := make([]ViewSection, 0, len(layoutSections))
 	used := make(map[string]bool)
 	statStripPlaced := false
-	for _, saved := range sections {
+	for _, saved := range layoutSections {
 		spec, ok := componentSpec(saved.Component)
 		if !ok || !spec.AIEnabled {
 			continue
@@ -628,20 +772,78 @@ func resolveAISections(sections []LayoutSection, items map[string]SectionItem) [
 		if !containsString(spec.Emphases, saved.Emphasis) {
 			continue
 		}
+		width := saved.Width
+		if !containsString(spec.Widths, width) {
+			width = WidthFull
+		}
+		height := saved.Height
+		if !containsString(spec.Heights, height) {
+			height = HeightNormal
+		}
 		title := fallbackTitle(strings.TrimSpace(saved.Title), spec.ID)
-		if spec.ID == ComponentStatStrip {
+		hint, err := sanitizeMarkdown("section hint", saved.Hint, maxSectionHintRunes, resolver)
+		if err != nil {
+			hint = ""
+		}
+		section := ViewSection{
+			Component: spec.ID,
+			Emphasis:  saved.Emphasis,
+			Width:     width,
+			Height:    height,
+			Title:     title,
+			Hint:      strings.TrimSpace(hint),
+			AISourced: true,
+			Items:     make([]SectionItem, 0),
+		}
+		switch spec.ItemKind {
+		case "stats":
 			if statStripPlaced {
 				continue
 			}
 			statStripPlaced = true
-			resolved = append(resolved, ViewSection{
-				Component: spec.ID,
-				Emphasis:  saved.Emphasis,
-				Title:     title,
-				Hint:      strings.TrimSpace(saved.Hint),
-				AISourced: true,
-				Items:     make([]SectionItem, 0),
-			})
+			resolved = append(resolved, section)
+			continue
+		case "text":
+			body, bodyErr := sanitizeMarkdown("section body", saved.Body, maxTextBlockRunes, resolver)
+			if bodyErr != nil || strings.TrimSpace(body) == "" {
+				continue
+			}
+			section.Body = body
+			resolved = append(resolved, section)
+			continue
+		case "bullets":
+			for _, rawBullet := range saved.Bullets {
+				if len(section.Bullets) >= maxBullets {
+					break
+				}
+				bullet, bulletErr := sanitizeMarkdown("bullet", rawBullet, maxBulletRunes, resolver)
+				if bulletErr != nil || strings.TrimSpace(bullet) == "" {
+					continue
+				}
+				section.Bullets = append(section.Bullets, bullet)
+			}
+			if len(section.Bullets) == 0 {
+				continue
+			}
+			resolved = append(resolved, section)
+			continue
+		case "metric":
+			metric, exists := metrics[saved.Metric]
+			if !exists {
+				continue
+			}
+			value := metric
+			section.Metric = &value
+			resolved = append(resolved, section)
+			continue
+		case "progress":
+			progress, exists := progresses[saved.Progress]
+			if !exists {
+				continue
+			}
+			value := progress
+			section.Progress = &value
+			resolved = append(resolved, section)
 			continue
 		}
 		sectionItems := make([]SectionItem, 0, len(saved.ItemIDs))
@@ -649,11 +851,11 @@ func resolveAISections(sections []LayoutSection, items map[string]SectionItem) [
 			if used[id] {
 				continue
 			}
-			item, ok := items[id]
-			if !ok {
+			item, exists := items[id]
+			if !exists {
 				continue
 			}
-			if item.Kind != spec.ItemKind {
+			if spec.ItemKind != ItemKindAny && item.Kind != spec.ItemKind {
 				continue
 			}
 			item.Actions = resolveActions(spec, saved.Actions, item)
@@ -663,14 +865,18 @@ func resolveAISections(sections []LayoutSection, items map[string]SectionItem) [
 		if len(sectionItems) == 0 {
 			continue
 		}
-		resolved = append(resolved, ViewSection{
-			Component: spec.ID,
-			Emphasis:  saved.Emphasis,
-			Title:     title,
-			Hint:      strings.TrimSpace(saved.Hint),
-			AISourced: true,
-			Items:     sectionItems,
-		})
+		if spec.ID == ComponentTimeline {
+			// 时间线按程序核实的真实更新时间倒序，模型只决定放哪些条目与标题。
+			sort.SliceStable(sectionItems, func(i, j int) bool {
+				left, right := sectionItems[i].UpdatedAt, sectionItems[j].UpdatedAt
+				if left == nil || right == nil {
+					return left != nil && right == nil
+				}
+				return left.After(*right)
+			})
+		}
+		section.Items = sectionItems
+		resolved = append(resolved, section)
 	}
 	return resolved
 }
@@ -762,6 +968,8 @@ func programSections(facts []Fact, runningFacts []Fact, items map[string]Section
 		sections = append(sections, ViewSection{
 			Component: component,
 			Emphasis:  emphasis,
+			Width:     WidthFull,
+			Height:    HeightNormal,
 			Title:     title,
 			AISourced: false,
 			Items:     sectionItems,
@@ -802,6 +1010,8 @@ func programSections(facts []Fact, runningFacts []Fact, items map[string]Section
 		sections = append(sections, ViewSection{
 			Component: ComponentStatStrip,
 			Emphasis:  EmphasisCompact,
+			Width:     WidthFull,
+			Height:    HeightShort,
 			Title:     "实时计数",
 			AISourced: false,
 			Items:     make([]SectionItem, 0),

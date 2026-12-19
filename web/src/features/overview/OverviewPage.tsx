@@ -6,7 +6,7 @@ import {
   useState,
   type ComponentType,
 } from "react";
-import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
@@ -52,6 +52,10 @@ import {
 } from "../../shared/lib/home-overview";
 import type {
   OverviewCounts,
+  OverviewHeight,
+  OverviewMetric,
+  OverviewProgress,
+  OverviewWidth,
   ProjectOverview,
 } from "../../shared/api/types";
 import {
@@ -65,7 +69,14 @@ import {
   workbenchGroupCounts,
   type WorkbenchEntry,
   type WorkbenchGroupId,
+  type WorkbenchSection,
 } from "./overview-workbench";
+import {
+  parseMarkdown,
+  parseMarkdownInline,
+  type MarkdownBlock,
+  type MarkdownInline,
+} from "./overview-markdown";
 
 type GroupMeta = {
   icon: ComponentType<{ className?: string }>;
@@ -243,6 +254,19 @@ export default function OverviewPage() {
     () => filterWorkbenchSections(model.sections, visibleEntries),
     [model.sections, visibleEntries],
   );
+  // 模型指定的摆放：相邻两个 half 区块并排成两栏（窄屏自动降为单栏），其余整行。
+  const sectionRows = useMemo(() => {
+    const rows: WorkbenchSection[][] = [];
+    for (const section of visibleSections) {
+      const last = rows[rows.length - 1];
+      if (section.width === "half" && last && last.length === 1 && last[0].width === "half") {
+        last.push(section);
+        continue;
+      }
+      rows.push([section]);
+    }
+    return rows;
+  }, [visibleSections]);
   const focusEntry = useMemo(
     () => visibleEntries.find((entry) => entry.key === focusKey) || null,
     [visibleEntries, focusKey],
@@ -554,6 +578,7 @@ export default function OverviewPage() {
 
           <div
             ref={listRef}
+            data-testid="overview-list"
             className="scrollbar-thin min-h-0 flex-1 space-y-3 overflow-y-auto pr-0.5"
           >
             {!hasAnyEntries ? (
@@ -603,31 +628,52 @@ export default function OverviewPage() {
                 </div>
               </div>
             ) : (
-              visibleSections.map((section, index) => {
-                const spec = isOverviewComponent(section.component)
-                  ? COMPONENT_REGISTRY[section.component]
-                  : null;
-                if (!spec) return null;
-                return (
-                  <SectionBlock
-                    key={`${section.component}-${index}`}
-                    component={section.component}
-                    emphasis={section.emphasis}
-                    title={section.title}
-                    hint={section.hint}
-                    aiSourced={section.aiSourced}
-                    counts={model.counts}
-                    summaryText={summaryText}
-                    summarySource={data.summary_source}
-                    generatedLabel={generatedLabel}
-                    factsLabel={factsLabel}
-                    entries={section.entries}
-                    focusKey={focusKey}
-                    t={t}
-                    onSelect={selectEntry}
-                    onOpenCard={openCard}
-                  />
-                );
+              sectionRows.map((row, rowIndex) => {
+                const blocks = row.map((section, index) => {
+                  const spec = isOverviewComponent(section.component)
+                    ? COMPONENT_REGISTRY[section.component]
+                    : null;
+                  if (!spec) return null;
+                  return (
+                    <SectionBlock
+                      key={`${section.component}-${rowIndex}-${index}`}
+                      component={section.component}
+                      emphasis={section.emphasis}
+                      width={section.width}
+                      height={section.height}
+                      title={section.title}
+                      hint={section.hint}
+                      body={section.body}
+                      bullets={section.bullets}
+                      metric={section.metric}
+                      progress={section.progress}
+                      intro={section.component === "summary" ? model.intro : ""}
+                      aiSourced={section.aiSourced}
+                      counts={model.counts}
+                      summaryText={summaryText}
+                      summarySource={data.summary_source}
+                      generatedLabel={generatedLabel}
+                      factsLabel={factsLabel}
+                      entries={section.entries}
+                      focusKey={focusKey}
+                      t={t}
+                      onSelect={selectEntry}
+                      onOpenCard={openCard}
+                    />
+                  );
+                });
+                if (row.length === 2) {
+                  return (
+                    <div
+                      key={`row-half-${rowIndex}`}
+                      data-testid="overview-row-two-column"
+                      className="grid grid-cols-1 gap-3 md:grid-cols-2"
+                    >
+                      {blocks}
+                    </div>
+                  );
+                }
+                return blocks;
               })
             )}
           </div>
@@ -691,8 +737,15 @@ type Translate = ReturnType<typeof useTranslation>["t"];
 function SectionBlock(props: {
   component: keyof typeof COMPONENT_REGISTRY;
   emphasis: string;
+  width: OverviewWidth;
+  height: OverviewHeight;
   title: string;
   hint: string;
+  body: string;
+  bullets: string[];
+  metric: OverviewMetric | null;
+  progress: OverviewProgress | null;
+  intro: string;
   aiSourced: boolean;
   counts: OverviewCounts;
   summaryText: string;
@@ -708,8 +761,15 @@ function SectionBlock(props: {
   const {
     component,
     emphasis,
+    width,
+    height,
     title,
     hint,
+    body,
+    bullets,
+    metric,
+    progress,
+    intro,
     aiSourced,
     counts,
     summaryText,
@@ -728,6 +788,8 @@ function SectionBlock(props: {
         data-testid="overview-section"
         data-component="summary"
         data-emphasis={emphasis}
+        data-width={width}
+        data-height={height}
         data-source={aiSourced ? "ai" : "program"}
         className="rounded-2xl border border-line/80 bg-surface px-4 py-3.5 shadow-2xs"
       >
@@ -749,6 +811,14 @@ function SectionBlock(props: {
             {summarySource === "ai" ? t("AI 结论") : t("程序事实")}
           </span>
         </div>
+        {intro && (
+          <div
+            data-testid="overview-intro"
+            className="mt-2 border-l-2 border-primary/25 pl-2.5 text-[13px] leading-relaxed text-muted-foreground"
+          >
+            <MarkdownView source={intro} />
+          </div>
+        )}
         <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
           {summarySource === "ai" && generatedLabel && (
             <span>{t("AI 编排于 {{time}}", { time: generatedLabel })}</span>
@@ -765,13 +835,13 @@ function SectionBlock(props: {
         data-testid="overview-section"
         data-component="stat_strip"
         data-emphasis={emphasis}
+        data-width={width}
+        data-height={height}
         data-source={aiSourced ? "ai" : "program"}
         className="rounded-2xl border border-line/70 bg-surface/70 px-3 py-2.5"
       >
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-          <span className="text-[11px] font-medium text-muted-foreground">
-            {title}
-          </span>
+          <span className="text-[11px] font-medium text-muted-foreground">{title}</span>
           {COUNT_CHIPS.map((chip) => {
             const value = countValue(counts, chip.key);
             return (
@@ -793,47 +863,162 @@ function SectionBlock(props: {
     );
   }
 
+  const shell = `flex min-w-0 flex-col overflow-hidden rounded-2xl border ${
+    emphasis === "primary" || emphasis === "hero"
+      ? "border-line bg-surface shadow-2xs"
+      : "border-line/70 bg-surface/60"
+  } ${height === "short" ? "px-3 py-2.5" : "px-3 py-3"}`;
+  const source = aiSourced ? "ai" : "program";
+
+  const header = (
+    <div className="mb-2 flex min-w-0 items-center gap-2">
+      <h2
+        className={`min-w-0 truncate font-semibold text-heading ${
+          emphasis === "primary" ? "text-sm" : "text-xs"
+        }`}
+      >
+        {title}
+      </h2>
+      {hint && (
+        <span className="min-w-0 truncate text-[11px] text-muted-foreground">{hint}</span>
+      )}
+      <span
+        className={`ml-auto shrink-0 rounded-full px-1.5 py-px text-[10px] font-medium ${
+          aiSourced ? "bg-primary/8 text-primary" : "bg-muted text-muted-foreground"
+        }`}
+      >
+        {aiSourced ? t("AI 选排") : t("程序补全")}
+      </span>
+    </div>
+  );
+
+  const sectionProps = {
+    "data-testid": "overview-section",
+    "data-component": component,
+    "data-emphasis": emphasis,
+    "data-width": width,
+    "data-height": height,
+    "data-source": source,
+  } as const;
+
+  if (component === "text_block") {
+    return (
+      <section {...sectionProps} className={shell}>
+        {header}
+        <div
+          data-testid="overview-text-body"
+          className="min-w-0 text-[13px] leading-relaxed text-foreground/90"
+        >
+          <MarkdownView source={body} />
+        </div>
+      </section>
+    );
+  }
+
+  if (component === "bullet_list") {
+    return (
+      <section {...sectionProps} className={shell}>
+        {header}
+        <ul
+          data-testid="overview-bullets"
+          className="flex list-disc flex-col gap-1.5 pl-4 text-[13px] leading-relaxed text-foreground/90 marker:text-primary/60"
+        >
+          {bullets.map((bullet, index) => (
+            <li key={index} className="min-w-0 break-words">
+              <MarkdownInlineView spans={parseMarkdownInline(bullet)} />
+            </li>
+          ))}
+        </ul>
+      </section>
+    );
+  }
+
+  if (component === "metric_card") {
+    const tone =
+      metric?.tone === "critical"
+        ? "text-rose-600 dark:text-rose-300"
+        : metric?.tone === "warning"
+          ? "text-amber-600 dark:text-amber-300"
+          : metric?.tone === "ok"
+            ? "text-emerald-600 dark:text-emerald-300"
+            : metric?.tone === "info"
+              ? "text-sky-600 dark:text-sky-300"
+              : "text-heading";
+    return (
+      <section {...sectionProps} className={shell}>
+        {header}
+        <div data-testid="overview-metric" data-metric={metric?.key || ""} className="flex flex-col gap-0.5">
+          <span
+            className={`text-2xl leading-none font-semibold tabular-nums ${
+              emphasis === "compact" ? "text-xl" : "text-2xl"
+            } ${tone}`}
+          >
+            {metric ? metric.value : "—"}
+          </span>
+          {hint && <span className="text-[11px] text-muted-foreground">{hint}</span>}
+        </div>
+      </section>
+    );
+  }
+
+  if (component === "progress_card") {
+    const percent =
+      typeof progress?.percent === "number"
+        ? Math.max(0, Math.min(100, progress.percent))
+        : null;
+    return (
+      <section {...sectionProps} className={shell}>
+        {header}
+        <div
+          data-testid="overview-progress"
+          data-progress={progress?.key || ""}
+          data-kind={progress?.kind || ""}
+          className="flex flex-col gap-1.5"
+        >
+          <div className="flex items-baseline gap-1.5">
+            <span className="text-xl leading-none font-semibold tabular-nums text-heading">
+              {progress?.value || "—"}
+            </span>
+            {progress?.total && (
+              <span className="text-[11px] text-muted-foreground">/ {progress.total}</span>
+            )}
+          </div>
+          {percent !== null && (
+            <div
+              role="progressbar"
+              aria-valuenow={percent}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+            >
+              <div
+                className={`h-full rounded-full ${
+                  percent >= 80
+                    ? "bg-emerald-500"
+                    : percent >= 50
+                      ? "bg-amber-500"
+                      : "bg-rose-500"
+                }`}
+                style={{ width: `${percent}%` }}
+              />
+            </div>
+          )}
+        </div>
+      </section>
+    );
+  }
+
   const compact = emphasis === "compact";
   const grid =
-    emphasis === "primary"
-      ? "grid gap-2 sm:grid-cols-2"
-      : "flex flex-col gap-1";
+    component === "timeline"
+      ? "flex flex-col gap-1.5"
+      : emphasis === "primary"
+        ? "grid gap-2 sm:grid-cols-2"
+        : "flex flex-col gap-1";
 
   return (
-    <section
-      data-testid="overview-section"
-      data-component={component}
-      data-emphasis={emphasis}
-      data-source={aiSourced ? "ai" : "program"}
-      className={`rounded-2xl border px-3 py-3 ${
-        emphasis === "primary"
-          ? "border-line bg-surface shadow-2xs"
-          : "border-line/70 bg-surface/60"
-      }`}
-    >
-      <div className="mb-2 flex items-center gap-2">
-        <h2
-          className={`min-w-0 truncate font-semibold text-heading ${
-            emphasis === "primary" ? "text-sm" : "text-xs"
-          }`}
-        >
-          {title}
-        </h2>
-        {hint && (
-          <span className="min-w-0 truncate text-[11px] text-muted-foreground">
-            {hint}
-          </span>
-        )}
-        <span
-          className={`ml-auto shrink-0 rounded-full px-1.5 py-px text-[10px] font-medium ${
-            aiSourced
-              ? "bg-primary/8 text-primary"
-              : "bg-muted text-muted-foreground"
-          }`}
-        >
-          {aiSourced ? t("AI 选排") : t("程序补全")}
-        </span>
-      </div>
+    <section {...sectionProps} className={shell}>
+      {header}
       <div className={grid}>
         {entries.map((entry) => (
           <EntryCard
@@ -841,6 +1026,7 @@ function SectionBlock(props: {
             entry={entry}
             compact={compact}
             active={focusKey === entry.key}
+            timeline={component === "timeline"}
             onSelect={onSelect}
             t={t}
           />
@@ -850,16 +1036,112 @@ function SectionBlock(props: {
   );
 }
 
+/** 受限 Markdown 的白名单渲染：只产出 React 元素与文本节点，绝不使用 innerHTML。 */
+function MarkdownView({ source }: { source: string }) {
+  const blocks = useMemo(() => parseMarkdown(source), [source]);
+  if (blocks.length === 0) return null;
+  return (
+    <div data-testid="overview-markdown" className="flex min-w-0 flex-col gap-1.5">
+      {blocks.map((block, index) => (
+        <MarkdownBlockView key={index} block={block} />
+      ))}
+    </div>
+  );
+}
+
+function MarkdownBlockView({ block }: { block: MarkdownBlock }) {
+  if (block.type === "heading") {
+    const cls =
+      block.level === 1
+        ? "text-sm font-semibold text-heading"
+        : block.level === 2
+          ? "text-[13px] font-semibold text-heading"
+          : "text-xs font-semibold text-heading";
+    return (
+      <p className={cls}>
+        <MarkdownInlineView spans={block.spans} />
+      </p>
+    );
+  }
+  if (block.type === "list") {
+    const cls = "flex flex-col gap-1 pl-4 text-[13px] leading-relaxed";
+    return block.ordered ? (
+      <ol className={`list-decimal ${cls}`}>
+        {block.items.map((item, index) => (
+          <li key={index} className="min-w-0 break-words">
+            <MarkdownInlineView spans={item} />
+          </li>
+        ))}
+      </ol>
+    ) : (
+      <ul className={`list-disc ${cls}`}>
+        {block.items.map((item, index) => (
+          <li key={index} className="min-w-0 break-words">
+            <MarkdownInlineView spans={item} />
+          </li>
+        ))}
+      </ul>
+    );
+  }
+  return (
+    <p className="min-w-0 leading-relaxed break-words">
+      <MarkdownInlineView spans={block.spans} />
+    </p>
+  );
+}
+
+function MarkdownInlineView({ spans }: { spans: MarkdownInline[] }) {
+  return (
+    <>
+      {spans.map((span, index) => {
+        if (span.type === "bold") {
+          return (
+            <strong key={index} className="font-semibold text-heading">
+              <MarkdownInlineView spans={span.spans} />
+            </strong>
+          );
+        }
+        if (span.type === "code") {
+          return (
+            <code
+              key={index}
+              className="rounded bg-muted px-1 py-px font-mono text-[12px] text-foreground"
+            >
+              {span.text}
+            </code>
+          );
+        }
+        if (span.type === "link") {
+          // href 已在解析层按站内白名单校验，这里只渲染站内路由链接。
+          return (
+            <Link
+              key={index}
+              to={span.href}
+              data-testid="overview-inline-link"
+              className="font-medium text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary"
+            >
+              {span.label}
+            </Link>
+          );
+        }
+        return <span key={index}>{span.text}</span>;
+      })}
+    </>
+  );
+}
+
 function EntryCard({
   entry,
   compact,
   active,
+  timeline = false,
   onSelect,
   t,
 }: {
   entry: WorkbenchEntry;
   compact: boolean;
   active: boolean;
+  timeline?: boolean;
   onSelect: (entry: WorkbenchEntry) => void;
   t: Translate;
 }) {
@@ -875,6 +1157,7 @@ function EntryCard({
       data-key={entry.key}
       data-status={entry.status}
       data-bucket={entry.bucket}
+      data-timeline={timeline ? "true" : undefined}
       data-component={entry.component}
       aria-current={active ? "true" : undefined}
       onClick={() => onSelect(entry)}

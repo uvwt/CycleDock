@@ -914,8 +914,27 @@ export type OverviewComponentID =
   | "attention_list"
   | "checkin_board"
   | "running_list"
-  | "routine_list";
+  | "routine_list"
+  | "text_block"
+  | "bullet_list"
+  | "timeline"
+  | "metric_card"
+  | "progress_card";
 export type OverviewEmphasis = "hero" | "primary" | "secondary" | "compact";
+/** 受控摆放枚举：跨整行/半栏、高矮档位；窄屏半栏自动降为整行。 */
+export type OverviewWidth = "full" | "half";
+export type OverviewHeight = "short" | "normal" | "tall";
+export type OverviewMetricTone = "critical" | "warning" | "info" | "neutral" | "ok";
+/** 后端算出的单数字卡值：模型只能选键，数值永远来自后端。 */
+export type OverviewMetric = { key: string; value: number; tone: OverviewMetricTone | string };
+/** 后端算出的进度/计时卡：ratio 带百分比，elapsed 是已持续时长。 */
+export type OverviewProgress = {
+  key: string;
+  kind: "ratio" | "elapsed" | string;
+  percent?: number;
+  value: string;
+  total?: string;
+};
 export type OverviewActionID = "open_card" | "open_message";
 /** 后端按当前数据实时解析出的状态：关闭巡检不返回旧 health，已确认归为 acknowledged。 */
 export type OverviewResolvedStatus =
@@ -953,8 +972,16 @@ export type OverviewSectionItem = {
 export type OverviewSection = {
   component: OverviewComponentID;
   emphasis: OverviewEmphasis;
+  width?: OverviewWidth | string;
+  height?: OverviewHeight | string;
   title: string;
   hint?: string;
+  /** 自由文本块正文（受限 Markdown，后端已校验，前端仍按白名单渲染）。 */
+  body?: string;
+  /** 要点列表（受限 Markdown 行内片段）。 */
+  bullets?: string[];
+  metric?: OverviewMetric;
+  progress?: OverviewProgress;
   ai_sourced: boolean;
   items: OverviewSectionItem[];
 };
@@ -994,6 +1021,7 @@ export type ProjectOverview = {
   layout: {
     version: number;
     source: "ai" | "program";
+    intro?: string;
     sections: OverviewSection[];
   };
   counts: OverviewCounts;

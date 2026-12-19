@@ -724,7 +724,7 @@ const failFirstComment = new Set();
 let failNextDiscussionCreate = false;
 
 // 首页「概要」夹具：默认给出异常 + 待审批 + 讨论新回复的混排，方便视觉与交互冒烟；
-// 通过 /api/v1/__fixture/overview-mode 切换场景：mixed/clear/single/warning/multi（AI 编排夹具）与 generating/outdated/failed/no_model/invalid（降级夹具）。
+// 通过 /api/v1/__fixture/overview-mode 切换场景：mixed/clear/single/warning/multi（AI 编排夹具）与 generating/outdated/failed/no_model/invalid/legacy（降级与旧快照夹具）。
 let overviewMode = "mixed";
 let overviewRequestCount = 0;
 
@@ -1202,6 +1202,11 @@ function mockOverview(projectID) {
           },
         ]),
         overviewSection("routine_list", "primary", "非法强调级别", [routineNote]),
+        // 文本里的 HTML/脚本/外链/协议链接：只能按纯文字降级，绝不落成元素或可点链接。
+        overviewSection("text_block", "secondary", "注入文本", [], {
+          body:
+            "**粗体** <img src=x onerror=\"window.__xss=1\"> 与 [外链](https://evil.example/x)、[脚本](javascript:alert(1))、[站内](/chat/demo-project/discussion-1) 混排",
+        }),
       ];
       return {
         ...base,
@@ -1214,21 +1219,70 @@ function mockOverview(projectID) {
         layout: { version: 1, source: "ai", sections: badLayout },
       };
     }
+    case "legacy": {
+      // 上一轮（放宽自由度之前）存下的旧快照：没有 width/height，也没有文本块/要点/数字卡等新字段，
+      // 新版前端必须原样渲染这些已知组件，不能当成非法输出整体退回程序布局。
+      const legacySections = [
+        overviewSection("summary", "hero", "概要"),
+        overviewSection("attention_list", "primary", "需要处理的异常", [alertItem]),
+        overviewSection("checkin_board", "secondary", "巡检状态", [checkinCritical, checkinHealthy]),
+        overviewSection("stat_strip", "compact", "实时计数"),
+        overviewSection("routine_list", "compact", "例行正常", [routineHealthy, routineNote]),
+      ];
+      return {
+        ...base,
+        state: "ready",
+        summary: "磁盘告警和一条待审批卡着发布，先处理这两件。",
+        summary_source: "ai",
+        counts: mixedCounts,
+        items: mixedItems,
+        routine: mixedRoutine,
+        layout: { version: 1, source: "ai", sections: legacySections },
+      };
+    }
     default:
+      // 混排夹具覆盖放宽后的编排自由度：半栏并排（数字卡 + 进度卡）、自由文本块（受限 Markdown）、
+      // 要点列表、时间线与整行/半栏混排；文本里故意留一段 HTML 注入片段验证只按文本渲染。
       return {
         ...base,
         counts: mixedCounts,
         items: mixedItems,
         routine: mixedRoutine,
         layout: {
-          version: 1,
+          version: 2,
           source: "ai",
+          intro:
+            "**今天先处理 2 件**：存储告警影响写入，清理脚本待你放行；定时任务其余正常，巡检健康 1/2。",
           sections: [
             overviewSection("summary", "hero", "概要"),
+            overviewSection("metric_card", "primary", "异常数", [], {
+              width: "half",
+              height: "short",
+              metric: { key: "critical", value: 1, tone: "critical" },
+            }),
+            overviewSection("progress_card", "secondary", "巡检健康占比", [], {
+              width: "half",
+              height: "short",
+              progress: { key: "checkin_healthy", kind: "ratio", percent: 50, value: "1", total: "2" },
+            }),
             overviewSection("attention_list", "primary", "需要先处理", mixedAttention),
-            overviewSection("checkin_board", "secondary", "巡检状态", [checkinCritical, checkinHealthy]),
+            overviewSection("text_block", "secondary", "编排说明", [], {
+              width: "half",
+              body:
+                "## 本周重点\n- **先处理**磁盘告警与待审批\n- 首页入口 `overview`\n- 详情见 [服务器巡检计划](/chat/demo-project/discussion-1)",
+            }),
+            overviewSection("bullet_list", "secondary", "下一步", [], {
+              width: "half",
+              bullets: [
+                "确认**存储节点**告警后安排清理",
+                "放行 [清理脚本](/cards/demo-project/todo-1)",
+                "查看 [新回复](/chat/demo-project/discussion-1)",
+              ],
+            }),
+            overviewSection("checkin_board", "secondary", "巡检状态", [checkinCritical]),
+            overviewSection("timeline", "secondary", "近期动态", [checkinHealthy, routineNote]),
             overviewSection("stat_strip", "compact", "实时计数"),
-            overviewSection("routine_list", "compact", "例行正常", [routineHealthy, routineNote]),
+            overviewSection("routine_list", "compact", "例行正常", [routineHealthy]),
           ],
         },
       };
