@@ -27,12 +27,13 @@ func TestParseModelOutputFlexibleRecoversFencedJSON(t *testing.T) {
 	source, facts := healthyFixture()
 
 	wrapped := "```json\n" + valid + "\n```"
-	stored, recovered, err := ParseModelOutputFlexible(wrapped, source, facts)
+	stored, recoveryKind, err := ParseModelOutputFlexible(wrapped, source, facts)
 	if err != nil {
 		t.Fatalf("fenced JSON should be recovered, got %v", err)
 	}
-	if !recovered {
-		t.Fatal("recovered flag must be set for the compatibility path")
+	// 恢复时必须带回「被救回的那次严格校验失败点」，否则日志里无法说明命中了哪种包装。
+	if recoveryKind != ParseFailureJSONInvalid {
+		t.Fatalf("recovery kind=%q, want %q", recoveryKind, ParseFailureJSONInvalid)
 	}
 	if stored.Summary != "一切正常，没有待处理事项。" {
 		t.Fatalf("unexpected summary: %q", stored.Summary)
@@ -48,8 +49,16 @@ func TestParseModelOutputFlexibleRecoversProseAroundJSON(t *testing.T) {
 	source, facts := healthyFixture()
 
 	wrapped := "好的，下面是结果：\n" + valid + "\n以上仅供参考。"
-	if _, _, err := ParseModelOutputFlexible(wrapped, source, facts); err != nil {
+	stored, recoveryKind, err := ParseModelOutputFlexible(wrapped, source, facts)
+	if err != nil {
 		t.Fatalf("prose-wrapped JSON should be recovered, got %v", err)
+	}
+	if recoveryKind != ParseFailureJSONInvalid {
+		t.Fatalf("recovery kind=%q, want %q", recoveryKind, ParseFailureJSONInvalid)
+	}
+	// 恢复后的结果必须与严格解析完全一致，不能因为降级而丢掉任何字段。
+	if stored.Summary != "一切正常，没有待处理事项。" || len(stored.Sections) != 1 {
+		t.Fatalf("recovered output differs from strict parse: %+v", stored)
 	}
 }
 
@@ -58,8 +67,8 @@ func TestParseModelOutputFlexibleKeepsStrictOutputAsIs(t *testing.T) {
 	valid := minimalValidOutput()
 	source, facts := healthyFixture()
 
-	if _, recovered, err := ParseModelOutputFlexible(valid, source, facts); err != nil || recovered {
-		t.Fatalf("strict output must parse once without recovery, recovered=%v err=%v", recovered, err)
+	if _, recoveryKind, err := ParseModelOutputFlexible(valid, source, facts); err != nil || recoveryKind != "" {
+		t.Fatalf("strict output must parse once without recovery, kind=%q err=%v", recoveryKind, err)
 	}
 }
 
@@ -93,12 +102,12 @@ func TestParseModelOutputFlexibleStillRejectsInvalidContent(t *testing.T) {
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			_, recovered, err := ParseModelOutputFlexible(test.raw, source, facts)
+			_, recoveryKind, err := ParseModelOutputFlexible(test.raw, source, facts)
 			if err == nil {
 				t.Fatal("invalid content must stay rejected even when wrapped")
 			}
-			if recovered {
-				t.Fatal("invalid content must not be marked recovered")
+			if recoveryKind != "" {
+				t.Fatalf("invalid content must not be marked recovered, kind=%q", recoveryKind)
 			}
 			if got := ClassifyParseFailure(err); got != test.kind {
 				t.Fatalf("kind=%q, want %q (err=%v)", got, test.kind, err)
@@ -112,12 +121,12 @@ func TestParseModelOutputFlexibleKeepsOriginalErrorWithoutJSON(t *testing.T) {
 	source, facts := healthyFixture()
 
 	raw := "抱歉，我无法完成这个请求。"
-	stored, recovered, err := ParseModelOutputFlexible(raw, source, facts)
+	stored, recoveryKind, err := ParseModelOutputFlexible(raw, source, facts)
 	if err == nil {
 		t.Fatalf("plain prose must not be recovered, got %+v", stored)
 	}
-	if recovered {
-		t.Fatal("plain prose must not be marked recovered")
+	if recoveryKind != "" {
+		t.Fatalf("plain prose must not be marked recovered, kind=%q", recoveryKind)
 	}
 	if got := ClassifyParseFailure(err); got != ParseFailureJSONInvalid {
 		t.Fatalf("kind=%q, want %q", got, ParseFailureJSONInvalid)

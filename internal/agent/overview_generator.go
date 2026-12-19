@@ -61,6 +61,9 @@ const (
 	overviewReasonInvalidJSON   = "invalid_json"
 	overviewReasonInvalidLayout = "invalid_layout"
 	overviewReasonSaveSnapshot  = "save_snapshot"
+	// overviewReasonRecoveredOutput 是唯一一个「成功」原因：兼容降级救回了一份输出。
+	// 它只出现在成功路径的 Info 日志里，用于观测该降级的命中率。
+	overviewReasonRecoveredOutput = "output_recovered"
 )
 
 // overviewFailureDiagnostics 是一次失败的可归因快照：只记录阶段、原因枚举、耗时、
@@ -174,6 +177,34 @@ const (
 	overviewKindRouteWarn   = "route_unavailable"
 	overviewKindStorage     = "storage"
 )
+
+// finish_reason 只落白名单枚举：这个字段来自上游，可能被塞进任意文本（甚至回显请求内容），
+// 原样落日志会绕过「日志只含安全分类」的约束。陌生值一律归到 other。
+const (
+	overviewFinishStop          = "stop"
+	overviewFinishLength        = "length"
+	overviewFinishToolCalls     = "tool_calls"
+	overviewFinishContentFilter = "content_filter"
+	overviewFinishOther         = "other"
+)
+
+// normalizeOverviewFinishReason 把上游 finish_reason 归一成上面的闭集；空值返回空串表示不记录。
+func normalizeOverviewFinishReason(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return ""
+	case "stop", "end_turn", "stop_sequence", "completed", "eos", "finished":
+		return overviewFinishStop
+	// max_tokens / max_output_tokens 与 length 同义：都是被输出上限截断。
+	case "length", "max_tokens", "max_output_tokens", "finish_length":
+		return overviewFinishLength
+	case "tool_calls", "tool_use", "function_call":
+		return overviewFinishToolCalls
+	case "content_filter", "safety", "blocked":
+		return overviewFinishContentFilter
+	}
+	return overviewFinishOther
+}
 
 // overviewProviderErrorKind 把一次模型调用错误归到安全枚举，同时给出 HTTP 状态码（若有）。
 func overviewProviderErrorKind(err error) (string, int) {
@@ -331,7 +362,7 @@ func (d *Dispatcher) refreshProjectOverview(
 			return nil
 		}
 		facts := overview.BuildFacts(source)
-		stored, err := d.generateOverviewSummary(ctx, workspaceID, settings, source, facts, overview.PreviousStored(snapshot))
+		stored, recovery, err := d.generateOverviewSummary(ctx, workspaceID, settings, source, facts, overview.PreviousStored(snapshot))
 		if err != nil {
 			code := overviewErrorCode(err)
 			count, saveErr := session.SaveFailure(ctx, fingerprint, code)
@@ -352,7 +383,7 @@ func (d *Dispatcher) refreshProjectOverview(
 			Aside:    stored.Aside,
 		}
 		if err := session.SaveResult(ctx, fingerprint, stored.Summary, stored.Items, stored.RoutineNotes, layout); err != nil {
-			// 落库失败与模型无关：单独标记 storage_error，日志里带原始错误便于区分数据库问题和模型问题。
+			// 落库失败与模型无关：单独标记 storage_error，便于区分数据库问题和模型问题。
 			return &overviewGenerationError{
 				code: overviewErrorStorage,
 				err:  fmt.Errorf("save overview snapshot: %w", err),
@@ -362,6 +393,13 @@ func (d *Dispatcher) refreshProjectOverview(
 					ErrorKind: overviewKindStorage,
 				},
 			}
+		}
+		if recovery != nil && recovery.ParseRecovered {
+			// 兼容降级救回了一次输出：这是值得观测的异常成功，记一条 Info（不含任何原始文本），
+			// 普通成功不会走到这里，所以不会给正常路径增加日志。
+			args := []any{"workspace_id", workspaceID, "project_id", projectID}
+			d.logger.Info("Refresh project overview recovered incompatible output",
+				append(args, recovery.logArgs()...)...)
 		}
 		return nil
 	})
@@ -377,6 +415,8 @@ func (d *Dispatcher) overviewGenerationBudget() time.Duration {
 }
 
 // generateOverviewSummary 使用与内置 Agent 相同的路由配置与 failover，但只做一次无工具的结构化调用。
+// 返回值里的第二项只在「兼容降级确实救回了一份输出」时非 nil，用于在成功路径上记录该事件；
+// 普通成功时必须是 nil，避免正常路径产生日志。失败细节仍随 error 携带。
 func (d *Dispatcher) generateOverviewSummary(
 	ctx context.Context,
 	workspaceID uuid.UUID,
@@ -384,7 +424,7 @@ func (d *Dispatcher) generateOverviewSummary(
 	source store.ProjectOverviewSource,
 	facts []overview.Fact,
 	previous overview.Stored,
-) (overview.Stored, error) {
+) (overview.Stored, *overviewFailureDiagnostics, error) {
 	budget := d.overviewGenerationBudget()
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
@@ -406,7 +446,7 @@ func (d *Dispatcher) generateOverviewSummary(
 		diag.Stage = overviewStageInput
 		diag.Reason = overviewReasonMarshalInput
 		diag.ErrorKind = overviewKindUnknown
-		return overview.Stored{}, &overviewGenerationError{
+		return overview.Stored{}, nil, &overviewGenerationError{
 			code: overviewErrorInput,
 			err:  fmt.Errorf("marshal overview input: %w", err),
 			diag: diag.stop(started),
@@ -418,7 +458,7 @@ func (d *Dispatcher) generateOverviewSummary(
 		diag.Stage = overviewStageRoute
 		diag.Reason = overviewReasonNoRoute
 		diag.ErrorKind = overviewKindRouteWarn
-		return overview.Stored{}, &overviewGenerationError{code: overviewErrorModel, err: err, diag: diag.stop(started)}
+		return overview.Stored{}, nil, &overviewGenerationError{code: overviewErrorModel, err: err, diag: diag.stop(started)}
 	}
 	request := &model.LLMRequest{
 		Config: &genai.GenerateContentConfig{
@@ -451,14 +491,17 @@ func (d *Dispatcher) generateOverviewSummary(
 			}
 			// 多路由失败链里每条路由的模型与 provider 都要落到日志，才能定位是哪个上游出的问题。
 			diag.Routes = overviewRouteFailureChain(err)
-			return overview.Stored{}, &overviewGenerationError{code: code, err: err, diag: diag.stop(started)}
+			return overview.Stored{}, nil, &overviewGenerationError{code: code, err: err, diag: diag.stop(started)}
 		}
 		if response == nil {
 			continue
 		}
-		if reason, ok := response.CustomMetadata[modelFinishReasonKey].(string); ok && strings.TrimSpace(reason) != "" {
-			finalReason := strings.TrimSpace(reason)
-			finishReason = finalReason
+		if reason, ok := response.CustomMetadata[modelFinishReasonKey].(string); ok {
+			// finish_reason 来自上游，原样落日志等于把一个自由文本字段带进"只含安全分类"的日志。
+			// 这里归一成闭集枚举，陌生值一律 other。
+			if normalized := normalizeOverviewFinishReason(reason); normalized != "" {
+				finishReason = normalized
+			}
 		}
 		if response.Content != nil {
 			text.WriteString(textFromADKContent(response.Content))
@@ -468,15 +511,15 @@ func (d *Dispatcher) generateOverviewSummary(
 	diag.OutputBytes = len(raw)
 	diag.FinishReason = finishReason
 	// 严格校验失败时只做一种有限兼容降级：上游把合法 JSON 包在代码块或前后加了说明。
-	// 校验强度不变，恢复成功会记 parse_recovered，便于观察这一兼容路径的命中率。
-	stored, recovered, parseErr := overview.ParseModelOutputFlexible(raw, source, facts)
+	// 校验强度不变；恢复成功时返回一份只含安全枚举的诊断，由调用方记录该事件。
+	stored, recoveryKind, parseErr := overview.ParseModelOutputFlexible(raw, source, facts)
 	if parseErr != nil {
 		diag.Stage = overviewStageParse
 		diag.ParseKind = overview.ParseFailureKindOf(parseErr)
 		switch {
-		// 上游给了 length / max_tokens 说明正文被输出上限截断：这不是「模型写了不合规内容」，
-		// 单独记录原因，避免把它和真正的不合规输出混为一谈。
-		case finishReason == "length" || finishReason == "max_tokens":
+		// 归一后的 length 覆盖上游的 length / max_tokens：正文被输出上限截断，
+		// 不是「模型写了不合规内容」，单独记录原因，避免与真正的不合规输出混为一谈。
+		case finishReason == overviewFinishLength:
 			diag.Reason = overviewReasonTruncated
 		case strings.TrimSpace(raw) == "":
 			diag.Reason = overviewReasonEmptyOutput
@@ -486,12 +529,21 @@ func (d *Dispatcher) generateOverviewSummary(
 		default:
 			diag.Reason = overviewReasonInvalidLayout
 		}
-		return overview.Stored{}, &overviewGenerationError{
+		return overview.Stored{}, nil, &overviewGenerationError{
 			code: overviewErrorInvalid,
 			err:  parseErr,
 			diag: diag.stop(started),
 		}
 	}
-	diag.ParseRecovered = recovered
-	return stored, nil
+	if recoveryKind == "" {
+		// 普通成功不产生任何日志，避免正常路径刷屏。
+		return stored, nil, nil
+	}
+	// 恢复成功也必须留下证据：否则「兼容降级命中过多少次」在生产上无法观测。
+	// 这里只写枚举与规模，parse_kind 是被恢复的那次严格校验的失败点。
+	diag.Stage = overviewStageParse
+	diag.Reason = overviewReasonRecoveredOutput
+	diag.ParseKind = recoveryKind
+	diag.ParseRecovered = true
+	return stored, diag.stop(started), nil
 }

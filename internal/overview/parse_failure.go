@@ -77,25 +77,29 @@ func ClassifyParseFailure(err error) string {
 // 只处理「上游把合法 JSON 包在代码块或前后加了一段说明」这一种情况，
 // 精确地取出成对的顶层 JSON 对象重新走同一套严格校验。
 // 它不会放宽字段、ID 引用或布局校验，也不会猜测缺失内容。
-func ParseModelOutputFlexible(raw string, source store.ProjectOverviewSource, facts []Fact) (Stored, bool, error) {
+//
+// 第二个返回值是被救回那次的严格校验失败枚举：非空即表示走了兼容路径，
+// 由调用方记一条安全日志；没有恢复时为 ""（成功但无需记录）。
+func ParseModelOutputFlexible(raw string, source store.ProjectOverviewSource, facts []Fact) (Stored, string, error) {
 	stored, err := ParseModelOutput(raw, source, facts)
 	if err == nil {
-		return stored, false, nil
+		return stored, "", nil
 	}
-	if ClassifyParseFailure(err) != ParseFailureJSONInvalid {
-		return Stored{}, false, err
+	originalKind := ClassifyParseFailure(err)
+	if originalKind != ParseFailureJSONInvalid {
+		return Stored{}, "", err
 	}
 	candidate, ok := extractTopLevelJSONObject(raw)
 	if !ok {
-		return Stored{}, false, err
+		return Stored{}, "", err
 	}
 	stored, retryErr := ParseModelOutput(candidate, source, facts)
 	if retryErr != nil {
 		// 剥离包装后再校验仍然失败时，返回这次校验的错误：它指出的是具体失败点
 		// （未知组件、未知条目引用等），比「开头有反引号」可归因得多。
-		return Stored{}, false, retryErr
+		return Stored{}, "", retryErr
 	}
-	return stored, true, nil
+	return stored, originalKind, nil
 }
 
 // extractTopLevelJSONObject 从文本里取出第一个成对的顶层 JSON 对象。

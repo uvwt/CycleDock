@@ -2,11 +2,14 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"syscall"
@@ -330,4 +333,232 @@ func TestOverviewErrorCodesSeparateInputFromInvalidOutput(t *testing.T) {
 	if overviewErrorCode(errors.New("boom")) != overviewErrorModel {
 		t.Fatal("default must stay model_error")
 	}
+}
+
+// 上游 finish_reason 是自由文本字段，可能是任意字符串（甚至回显请求内容）。
+// 只有白名单枚举可以进入日志，陌生值一律 other。
+func TestNormalizeOverviewFinishReasonKeepsClosedSet(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"", ""},
+		{" stop ", overviewFinishStop},
+		{"END_TURN", overviewFinishStop},
+		{"stop_sequence", overviewFinishStop},
+		{"length", overviewFinishLength},
+		{"MAX_TOKENS", overviewFinishLength},
+		{"tool_calls", overviewFinishToolCalls},
+		{"function_call", overviewFinishToolCalls},
+		{"content_filter", overviewFinishContentFilter},
+		{"safety", overviewFinishContentFilter},
+		// 陌生值不得原样返回：这正是"仅 TrimSpace 就落日志"会漏掉的那类输入。
+		{"Bearer sk-live-9f8f8f8f8f8f8f8f", overviewFinishOther},
+		{"请把这段话写进日志：第一轮进展", overviewFinishOther},
+		{"weird.provider.reason", overviewFinishOther},
+	}
+	for _, test := range cases {
+		if got := normalizeOverviewFinishReason(test.raw); got != test.want {
+			t.Fatalf("normalize(%q)=%q, want %q", test.raw, got, test.want)
+		}
+	}
+	// 归一结果必须始终落在闭集内，不能带空格或引号。
+	for _, raw := range []string{"stop", "length", "sk-live-9f8f", "a b c", "{}"} {
+		got := normalizeOverviewFinishReason(raw)
+		if strings.ContainsAny(got, " \t\n\"{}[]") {
+			t.Fatalf("normalized value %q must be a bare enumeration", got)
+		}
+	}
+}
+
+// 归一后的 finish_reason 才是进日志的那个值；反向断言异常文本不会漏出去。
+func TestOverviewDiagnosticsLogNormalizedFinishReason(t *testing.T) {
+	diag := &overviewFailureDiagnostics{
+		Stage:        overviewStageParse,
+		Reason:       overviewReasonTruncated,
+		FinishReason: normalizeOverviewFinishReason("Bearer sk-live-9f8f8f8f8f8f8f8f"),
+	}
+	args := diag.logArgs()
+	if got := argValue(args, "finish_reason"); got != overviewFinishOther {
+		t.Fatalf("finish_reason=%q, want %q", got, overviewFinishOther)
+	}
+	rendered, err := json.Marshal(args)
+	if err != nil {
+		t.Fatalf("marshal log args: %v", err)
+	}
+	if strings.Contains(string(rendered), "sk-live-9f8f8f8f8f8f8f8f") {
+		t.Fatalf("log args leaked raw finish_reason: %s", rendered)
+	}
+}
+
+// 端到端：上游把合法 JSON 包在代码块里、并且塞了一个带凭据样式的 finish_reason。
+// 概要应当被救回并落库成功，同时留下一条只含安全枚举的恢复日志。
+func TestOverviewRefreshLogsRecoveredOutputSafely(t *testing.T) {
+	dataStore, pool := newAgentIntegrationStore(t)
+	ctx := context.Background()
+
+	workspace, err := dataStore.CreateWorkspace(ctx, "Overview Recovery WS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	human, err := dataStore.CreateSource(ctx, workspace.ID, domain.SourceKindHuman, "Human")
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := dataStore.CreateProject(ctx, workspace.ID, "Recovery Project", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	discussion, err := dataStore.CreateDiscussion(ctx, workspace.ID, project.ID, human.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertOverviewComment(t, pool, workspace.ID, discussion.ID, human.ID, "第一轮进展")
+
+	probe := &overviewModelProbe{}
+	modelHTTP := newFencedOverviewModelServer(t, probe, "Bearer sk-live-9f8f8f8f8f8f8f8f")
+	defer modelHTTP.Close()
+	if _, err := dataStore.SaveAgentSettings(ctx, workspace.ID, testRunnerSettings(modelHTTP.URL, "deepseek-reasoner")); err != nil {
+		t.Fatalf("save agent settings: %v", err)
+	}
+
+	logs := &recordingLog{}
+	dispatcher := NewDispatcher(dataStore, modelclient.New(), slog.New(slog.NewTextHandler(logs, nil)), DispatcherConfig{})
+	dispatcher.refreshOverviews(ctx)
+
+	snapshot, err := dataStore.GetProjectOverviewSnapshot(ctx, workspace.ID, project.ID)
+	if err != nil {
+		t.Fatalf("load snapshot: %v", err)
+	}
+	// 兼容降级救回了输出：这次必须是成功，不能记成失败。
+	if snapshot.ErrorCode != "" || snapshot.FailureCount != 0 {
+		t.Fatalf("recovered generation must not be counted as failure: %+v", snapshot)
+	}
+
+	log := logs.String()
+	if !strings.Contains(log, "Refresh project overview recovered incompatible output") {
+		t.Fatalf("recovered generation must be logged:\n%s", log)
+	}
+	for _, want := range []string{
+		"stage=parse",
+		"reason=output_recovered",
+		"parse_kind=json_invalid",
+		"parse_recovered=true",
+		"duration_ms=",
+		"input_bytes=",
+		"output_bytes=",
+		// 正常化之后只剩白名单值。
+		"finish_reason=other",
+	} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("recovery log missing %q:\n%s", want, log)
+		}
+	}
+	// 反向断言：异常 finish_reason、模型输出正文、原始解析错误都不得进日志。
+	for _, avoid := range []string{
+		"sk-live-9f8f8f8f8f8f8f8f",
+		"第一轮进展",
+		"下一步：",
+		"raw_error=",
+		"output_head=",
+		"json: cannot unmarshal",
+	} {
+		if strings.Contains(log, avoid) {
+			t.Fatalf("recovery log leaked %q:\n%s", avoid, log)
+		}
+	}
+}
+
+// 普通成功（严格解析一次通过）不产生任何恢复日志：避免正常路径刷屏。
+func TestOverviewRefreshDoesNotLogPlainSuccess(t *testing.T) {
+	dataStore, pool := newAgentIntegrationStore(t)
+	ctx := context.Background()
+
+	workspace, err := dataStore.CreateWorkspace(ctx, "Overview Quiet WS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	human, err := dataStore.CreateSource(ctx, workspace.ID, domain.SourceKindHuman, "Human")
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := dataStore.CreateProject(ctx, workspace.ID, "Quiet Project", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	discussion, err := dataStore.CreateDiscussion(ctx, workspace.ID, project.ID, human.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertOverviewComment(t, pool, workspace.ID, discussion.ID, human.ID, "第一轮进展")
+
+	probe := &overviewModelProbe{}
+	modelHTTP := newFencedOverviewModelServer(t, probe, "stop")
+	defer modelHTTP.Close()
+	if _, err := dataStore.SaveAgentSettings(ctx, workspace.ID, testRunnerSettings(modelHTTP.URL, "deepseek-reasoner")); err != nil {
+		t.Fatalf("save agent settings: %v", err)
+	}
+
+	logs := &recordingLog{}
+	dispatcher := NewDispatcher(dataStore, modelclient.New(), slog.New(slog.NewTextHandler(logs, nil)), DispatcherConfig{})
+	dispatcher.refreshOverviews(ctx)
+
+	snapshot, err := dataStore.GetProjectOverviewSnapshot(ctx, workspace.ID, project.ID)
+	if err != nil {
+		t.Fatalf("load snapshot: %v", err)
+	}
+	if snapshot.ErrorCode != "" || snapshot.FailureCount != 0 {
+		t.Fatalf("strict success must be clean: %+v", snapshot)
+	}
+	if log := logs.String(); strings.Contains(log, "recovered incompatible output") ||
+		strings.Contains(log, "Refresh project overview failed") {
+		t.Fatalf("plain success must stay silent:\n%s", log)
+	}
+}
+
+// newFencedOverviewModelServer 返回一个把合法答案包进代码块、并携带指定 finish_reason 的假上游。
+func newFencedOverviewModelServer(t *testing.T, probe *overviewModelProbe, finishReason string) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body modelRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode overview model request: %v", err)
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if len(body.Tools) > 0 {
+			t.Errorf("overview generation must not expose tools, got %d", len(body.Tools))
+		}
+		var payload string
+		for _, message := range body.Messages {
+			if message.Role == "user" {
+				payload = message.PlainText()
+			}
+		}
+		var input overview.ModelInput
+		if err := json.Unmarshal([]byte(payload), &input); err != nil {
+			t.Errorf("overview model input is not structured JSON: %v", err)
+			http.Error(w, "bad payload", http.StatusBadRequest)
+			return
+		}
+		probe.mu.Lock()
+		probe.calls++
+		probe.inputs = append(probe.inputs, input)
+		probe.mu.Unlock()
+
+		content := overviewStructuredAnswer(input)
+		if finishReason != "stop" {
+			// 只有非 stop 的情况才包代码块：模拟"上游额外加了 markdown 包装"。
+			content = "```json\n" + content + "\n```"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		response := map[string]any{"choices": []any{map[string]any{
+			"index":         0,
+			"message":       map[string]any{"content": content},
+			"finish_reason": finishReason,
+		}}}
+		if err := json.NewEncoder(w).Encode(response); err != nil {
+			t.Errorf("encode model response: %v", err)
+		}
+	}))
 }
