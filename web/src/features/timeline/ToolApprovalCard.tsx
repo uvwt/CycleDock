@@ -362,6 +362,18 @@ export function ToolApprovalCard({
           </p>
         </div>
 
+        {approval.purpose && (
+          <div className="flex flex-col gap-1">
+            <span className="text-[11px] font-medium text-faint">{t("调用目的")}</span>
+            <p
+              data-testid="tool-approval-purpose"
+              className="text-xs font-medium leading-relaxed text-foreground"
+            >
+              {approval.purpose}
+            </p>
+          </div>
+        )}
+
         <div className="overflow-hidden rounded-xl border border-line/80 bg-surface/90">
           <div className="flex items-center justify-between border-b border-line/60 bg-muted/40 px-3 py-2">
             <div className="flex min-w-0 items-center gap-1.5 font-mono text-xs font-semibold text-primary">

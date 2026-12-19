@@ -50,7 +50,7 @@ WHERE workspace_id = $1
   AND id = $3
   AND status = 'approved'
   AND consumed_at IS NULL
-RETURNING id, workspace_id, card_id, turn_id, attempt_id, tool_call_id, tool_name, arguments, risk_level, reversible, reason, status, resolution_comment, resolved_by_source_id, resolved_at, created_at, updated_at, scope_type, scope_target, scope_label, allow_session_whitelist, consumed_at
+RETURNING id, workspace_id, card_id, turn_id, attempt_id, tool_call_id, tool_name, arguments, risk_level, reversible, reason, status, resolution_comment, resolved_by_source_id, resolved_at, created_at, updated_at, scope_type, scope_target, scope_label, allow_session_whitelist, consumed_at, purpose
 `
 
 type ConsumeCardToolApprovalParams struct {
@@ -85,6 +85,7 @@ func (q *Queries) ConsumeCardToolApproval(ctx context.Context, arg ConsumeCardTo
 		&i.ScopeLabel,
 		&i.AllowSessionWhitelist,
 		&i.ConsumedAt,
+		&i.Purpose,
 	)
 	return i, err
 }
@@ -94,15 +95,15 @@ INSERT INTO card_tool_approvals (
     id, workspace_id, card_id, turn_id, attempt_id,
     tool_call_id, tool_name, arguments, risk_level,
     reversible, reason, status,
-    scope_type, scope_target, scope_label, allow_session_whitelist
+    scope_type, scope_target, scope_label, allow_session_whitelist, purpose
 )
 VALUES (
     $1, $2, $3, $4, $5,
     $6, $7, $8, $9,
     $10, $11, 'pending',
-    $12, $13, $14, $15
+    $12, $13, $14, $15, $16
 )
-RETURNING id, workspace_id, card_id, turn_id, attempt_id, tool_call_id, tool_name, arguments, risk_level, reversible, reason, status, resolution_comment, resolved_by_source_id, resolved_at, created_at, updated_at, scope_type, scope_target, scope_label, allow_session_whitelist, consumed_at
+RETURNING id, workspace_id, card_id, turn_id, attempt_id, tool_call_id, tool_name, arguments, risk_level, reversible, reason, status, resolution_comment, resolved_by_source_id, resolved_at, created_at, updated_at, scope_type, scope_target, scope_label, allow_session_whitelist, consumed_at, purpose
 `
 
 type CreateCardToolApprovalParams struct {
@@ -121,6 +122,7 @@ type CreateCardToolApprovalParams struct {
 	ScopeTarget           string        `json:"scope_target"`
 	ScopeLabel            string        `json:"scope_label"`
 	AllowSessionWhitelist bool          `json:"allow_session_whitelist"`
+	Purpose               string        `json:"purpose"`
 }
 
 func (q *Queries) CreateCardToolApproval(ctx context.Context, arg CreateCardToolApprovalParams) (CardToolApproval, error) {
@@ -140,6 +142,7 @@ func (q *Queries) CreateCardToolApproval(ctx context.Context, arg CreateCardTool
 		arg.ScopeTarget,
 		arg.ScopeLabel,
 		arg.AllowSessionWhitelist,
+		arg.Purpose,
 	)
 	var i CardToolApproval
 	err := row.Scan(
@@ -165,6 +168,7 @@ func (q *Queries) CreateCardToolApproval(ctx context.Context, arg CreateCardTool
 		&i.ScopeLabel,
 		&i.AllowSessionWhitelist,
 		&i.ConsumedAt,
+		&i.Purpose,
 	)
 	return i, err
 }
@@ -283,7 +287,7 @@ func (q *Queries) DeleteWorkspaceModelRoute(ctx context.Context, arg DeleteWorks
 }
 
 const getCardToolApproval = `-- name: GetCardToolApproval :one
-SELECT id, workspace_id, card_id, turn_id, attempt_id, tool_call_id, tool_name, arguments, risk_level, reversible, reason, status, resolution_comment, resolved_by_source_id, resolved_at, created_at, updated_at, scope_type, scope_target, scope_label, allow_session_whitelist, consumed_at
+SELECT id, workspace_id, card_id, turn_id, attempt_id, tool_call_id, tool_name, arguments, risk_level, reversible, reason, status, resolution_comment, resolved_by_source_id, resolved_at, created_at, updated_at, scope_type, scope_target, scope_label, allow_session_whitelist, consumed_at, purpose
 FROM card_tool_approvals
 WHERE workspace_id = $1 AND card_id = $2 AND id = $3
 `
@@ -320,12 +324,13 @@ func (q *Queries) GetCardToolApproval(ctx context.Context, arg GetCardToolApprov
 		&i.ScopeLabel,
 		&i.AllowSessionWhitelist,
 		&i.ConsumedAt,
+		&i.Purpose,
 	)
 	return i, err
 }
 
 const getCardToolApprovalByID = `-- name: GetCardToolApprovalByID :one
-SELECT id, workspace_id, card_id, turn_id, attempt_id, tool_call_id, tool_name, arguments, risk_level, reversible, reason, status, resolution_comment, resolved_by_source_id, resolved_at, created_at, updated_at, scope_type, scope_target, scope_label, allow_session_whitelist, consumed_at
+SELECT id, workspace_id, card_id, turn_id, attempt_id, tool_call_id, tool_name, arguments, risk_level, reversible, reason, status, resolution_comment, resolved_by_source_id, resolved_at, created_at, updated_at, scope_type, scope_target, scope_label, allow_session_whitelist, consumed_at, purpose
 FROM card_tool_approvals
 WHERE workspace_id = $1 AND id = $2
 `
@@ -361,6 +366,7 @@ func (q *Queries) GetCardToolApprovalByID(ctx context.Context, arg GetCardToolAp
 		&i.ScopeLabel,
 		&i.AllowSessionWhitelist,
 		&i.ConsumedAt,
+		&i.Purpose,
 	)
 	return i, err
 }
@@ -538,7 +544,7 @@ func (q *Queries) ListAttemptModelCalls(ctx context.Context, arg ListAttemptMode
 }
 
 const listCardToolApprovals = `-- name: ListCardToolApprovals :many
-SELECT id, workspace_id, card_id, turn_id, attempt_id, tool_call_id, tool_name, arguments, risk_level, reversible, reason, status, resolution_comment, resolved_by_source_id, resolved_at, created_at, updated_at, scope_type, scope_target, scope_label, allow_session_whitelist, consumed_at
+SELECT id, workspace_id, card_id, turn_id, attempt_id, tool_call_id, tool_name, arguments, risk_level, reversible, reason, status, resolution_comment, resolved_by_source_id, resolved_at, created_at, updated_at, scope_type, scope_target, scope_label, allow_session_whitelist, consumed_at, purpose
 FROM card_tool_approvals
 WHERE workspace_id = $1 AND card_id = $2
 ORDER BY created_at DESC
@@ -581,6 +587,7 @@ func (q *Queries) ListCardToolApprovals(ctx context.Context, arg ListCardToolApp
 			&i.ScopeLabel,
 			&i.AllowSessionWhitelist,
 			&i.ConsumedAt,
+			&i.Purpose,
 		); err != nil {
 			return nil, err
 		}
@@ -771,7 +778,7 @@ func (q *Queries) ListRecentCardHumanTurns(ctx context.Context, arg ListRecentCa
 }
 
 const listUnconsumedApprovedCardToolApprovals = `-- name: ListUnconsumedApprovedCardToolApprovals :many
-SELECT id, workspace_id, card_id, turn_id, attempt_id, tool_call_id, tool_name, arguments, risk_level, reversible, reason, status, resolution_comment, resolved_by_source_id, resolved_at, created_at, updated_at, scope_type, scope_target, scope_label, allow_session_whitelist, consumed_at
+SELECT id, workspace_id, card_id, turn_id, attempt_id, tool_call_id, tool_name, arguments, risk_level, reversible, reason, status, resolution_comment, resolved_by_source_id, resolved_at, created_at, updated_at, scope_type, scope_target, scope_label, allow_session_whitelist, consumed_at, purpose
 FROM card_tool_approvals
 WHERE workspace_id = $1
   AND card_id = $2
@@ -819,6 +826,7 @@ func (q *Queries) ListUnconsumedApprovedCardToolApprovals(ctx context.Context, a
 			&i.ScopeLabel,
 			&i.AllowSessionWhitelist,
 			&i.ConsumedAt,
+			&i.Purpose,
 		); err != nil {
 			return nil, err
 		}
@@ -1156,7 +1164,7 @@ SET status = $4,
     resolved_at = now(),
     updated_at = now()
 WHERE workspace_id = $1 AND card_id = $2 AND id = $3 AND status = 'pending'
-RETURNING id, workspace_id, card_id, turn_id, attempt_id, tool_call_id, tool_name, arguments, risk_level, reversible, reason, status, resolution_comment, resolved_by_source_id, resolved_at, created_at, updated_at, scope_type, scope_target, scope_label, allow_session_whitelist, consumed_at
+RETURNING id, workspace_id, card_id, turn_id, attempt_id, tool_call_id, tool_name, arguments, risk_level, reversible, reason, status, resolution_comment, resolved_by_source_id, resolved_at, created_at, updated_at, scope_type, scope_target, scope_label, allow_session_whitelist, consumed_at, purpose
 `
 
 type ResolveCardToolApprovalParams struct {
@@ -1201,6 +1209,7 @@ func (q *Queries) ResolveCardToolApproval(ctx context.Context, arg ResolveCardTo
 		&i.ScopeLabel,
 		&i.AllowSessionWhitelist,
 		&i.ConsumedAt,
+		&i.Purpose,
 	)
 	return i, err
 }
