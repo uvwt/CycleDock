@@ -650,10 +650,13 @@ export function CardHeaderInfoCard({
         </button>
       )}
 
-      {/* 讨论派生出的卡片列表；按 card.id 绑定 key 以在切换讨论卡时自动重置折叠状态 */}
+      {/* 讨论派生出的卡片列表；key 用独立前缀绑定 card.id，切换讨论卡时折叠状态仍会重置。
+          注意：它与下面的 CardDeviceUsageSection 是同级兄弟，两处 key 必须互不相同。
+          兄弟级共用同一个 key 时，父级每次重渲染都会漏掉条件区块的卸载，旧 DOM 子树残留并叠加，
+          表现就是抽屉里「已派生卡片」整块重复出现多份。 */}
       {derivedCards.length > 0 && (
         <DerivedCardsSection
-          key={card.id}
+          key={`derived-${card.id}`}
           cards={derivedCards}
           onSelect={(dCard) =>
             navigate(
@@ -787,7 +790,7 @@ export function CardHeaderInfoCard({
       />
 
       {/* 卡片等待与定时自唤醒 */}
-      <CardDeviceUsageSection key={card.id} cardID={card.id} />
+      <CardDeviceUsageSection key={`device-${card.id}`} cardID={card.id} />
       <CardWatchersSection
         cardID={card.id}
         onChanged={() => {
