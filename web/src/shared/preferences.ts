@@ -335,6 +335,8 @@ const en = {
   来源卡片: "Source card",
   未命名卡片: "Untitled card",
   "查看来源会话: {{title}}": "View source session: {{title}}",
+  查看卡片: "View card",
+  "查看卡片: {{title}}": "View card: {{title}}",
   继续进入你的工作空间: "Continue to your workspace",
   使用: "Continue with",
   登录: "Sign in",
