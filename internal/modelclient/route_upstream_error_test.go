@@ -1,6 +1,7 @@
 package modelclient
 
 import (
+	"fmt"
 	"net/http"
 	"testing"
 )
@@ -8,6 +9,20 @@ import (
 // upstreamErrorBody 是生产 Trace 里 cpa.200399.xyz 中转原样返回的错误体形状：
 // 上游偶发失败被包装成 HTTP 400，code 明确写着 upstream_error。
 const upstreamErrorBody = `{"error":{"message":"upstream request failed: no available channel","type":"new_api_error","param":null,"code":"upstream_error"}}`
+
+func TestUpstreamRejectsClientTypes(t *testing.T) {
+	for _, typ := range []string{
+		"invalid_request_error", "invalid_request", "invalid_request_body",
+		"invalid_parameter", "context_length_exceeded", "model_not_found",
+	} {
+		t.Run(typ, func(t *testing.T) {
+			body := fmt.Sprintf(`{"error":{"type":%q,"message":"upstream error"}}`, typ)
+			if IsRouteUpstreamTransientError(&APIError{StatusCode: 400, Body: body}) {
+				t.Errorf("client type %q must override message", typ)
+			}
+		})
+	}
+}
 
 func TestIsRouteUpstreamTransientError(t *testing.T) {
 	for _, test := range []struct {
@@ -59,6 +74,30 @@ func TestIsRouteUpstreamTransientError(t *testing.T) {
 			name: "请求参数错误不能当成上游故障",
 			body: `{"error":{"message":"Missing required parameter: 'messages'","type":"invalid_request_error","param":"messages","code":null}}`,
 			want: false,
+		},
+		{
+			name: "client type overrides transient code",
+			body: `{"error":{"type":"invalid_request_error","code":"upstream_error"}}`,
+		},
+		{
+			name: "client code overrides generic type",
+			body: `{"error":{"type":"api_error","code":"invalid_parameter","message":"upstream timeout"}}`,
+		},
+		{
+			name: "generic wrapper cannot hide client type",
+			body: `{"type":"api_error","error":{"type":"invalid_request_error","message":"upstream timeout"}}`,
+		},
+		{
+			name: "outer client type overrides nested transient type",
+			body: `{"type":"invalid_request","error":{"type":"server_error","message":"upstream timeout"}}`,
+		},
+		{
+			name: "wrapper code cannot hide nested client code",
+			body: `{"code":"upstream_error","error":{"code":"model_not_found"}}`,
+		},
+		{
+			name: "generic type alone is inconclusive",
+			body: `{"error":{"type":"api_error","message":"missing parameter"}}`,
 		},
 		{
 			name: "客户端错误码优先级高于文本兜底",

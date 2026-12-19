@@ -38,21 +38,16 @@ var routeUpstreamTransientCodes = map[string]bool{
 
 // routeUpstreamTransientTypes 用于错误体只给 type 不给 code 的网关写法。
 //
-// 只收录明确指向上游内部故障的类型名；new_api_error、one_api_error 这类
+// 只收录明确指向上游内部故障的类型名；api_error、new_api_error 这类
 // 通用包裹类型故意不收，否则网关用同一 type 返回参数错误时会被误判。
 var routeUpstreamTransientTypes = map[string]bool{
 	"upstream_error":   true,
 	"provider_error":   true,
 	"overloaded_error": true,
-	"api_error":        true,
 	"server_error":     true,
 }
 
-// routeUpstreamClientErrorCodes 是「必须改请求才有救」的 400 错误码。
-//
-// 命中这些码时直接判为不可重试，避免被同一条错误体里的宽泛 type 或文本
-// 兜底带跑偏；context_length_exceeded 另有 IsContextTooLargeError 负责走
-// 上下文压缩路径。
+// 请求错误可能只给 type。code 和 type 共用同一份排除表，优先于上游标记和文本兜底。
 var routeUpstreamClientErrorCodes = map[string]bool{
 	"invalid_request_error":   true,
 	"invalid_request":         true,
@@ -88,7 +83,8 @@ func IsRouteUpstreamTransientError(err error) bool {
 		return false
 	}
 	failure := parseProviderFailure(apiErr.Body)
-	if routeUpstreamClientErrorCodes[failure.code] {
+	if routeUpstreamClientErrorCodes[failure.code] || routeUpstreamClientErrorCodes[failure.typeName] ||
+		routeUpstreamClientErrorCodes[failure.nestedCode] || routeUpstreamClientErrorCodes[failure.nestedType] {
 		return false
 	}
 	if routeUpstreamTransientCodes[failure.code] || routeUpstreamTransientTypes[failure.typeName] {
