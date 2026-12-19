@@ -375,6 +375,42 @@ func TestRenderProgramLayoutDiffersAcrossScenarios(t *testing.T) {
 	}
 }
 
+// 程序区块的条目上限必须与前端 maxSectionItems 同口径：超量只截断，不算“布局无效”。
+func TestProgramSectionsTruncateToSharedItemLimit(t *testing.T) {
+	now := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
+	// 前端 web/src/features/overview/overview-workbench.ts 的 MAX_SECTION_ITEMS 必须同为 8。
+	if maxSectionItems != 8 {
+		t.Fatalf("maxSectionItems drifted from frontend MAX_SECTION_ITEMS: %d", maxSectionItems)
+	}
+	cards := make([]store.OverviewCard, 0, 24)
+	for i := 0; i < 24; i++ {
+		card := newCard("ongoing", "active", fmt.Sprintf("巡检 %02d", i))
+		card.Health = "critical"
+		card.LastCheckinAt = now.Add(-time.Duration(i) * time.Minute)
+		cards = append(cards, card)
+	}
+	view := Render(newSource(cards...), store.ProjectOverviewSnapshot{}, false, now)
+	if view.Layout.Source != LayoutSourceProgram {
+		t.Fatalf("ai-unavailable render must fall back to program layout: %q", view.Layout.Source)
+	}
+	// 截断只影响单块展示条目；计数与汇总仍反映真实总量。
+	if view.Counts.Critical != 24 || view.Counts.AttentionTotal != 24 {
+		t.Fatalf("counts must keep real totals: %+v", view.Counts)
+	}
+	for _, section := range view.Layout.Sections {
+		if len(section.Items) > maxSectionItems {
+			t.Fatalf("section %s carries %d items, over limit %d", section.Component, len(section.Items), maxSectionItems)
+		}
+	}
+	alerts := sectionByComponent(view, ComponentAttentionList)
+	if len(alerts) != 1 || len(alerts[0].Items) != maxSectionItems {
+		t.Fatalf("alerts section must be truncated to the shared limit: %+v", alerts)
+	}
+	if alerts[0].Items[0].Status != StatusCritical {
+		t.Fatalf("truncated items must keep their real status: %+v", alerts[0].Items[0])
+	}
+}
+
 func TestParseModelOutputAcceptsControlledLayoutAndRejectsViolations(t *testing.T) {
 	alert := newCard("ongoing", "active", "磁盘巡检")
 	alert.Health = "critical"

@@ -965,6 +965,12 @@ func programSections(facts []Fact, runningFacts []Fact, items map[string]Section
 		if len(sectionItems) == 0 {
 			return
 		}
+		// 与前端渲染共用同一个条目上限（maxSectionItems）：程序区块也按上限截断，
+		// 否则正常项目只要某区块条目变多，前端就会把“超量”误判成“布局无效”。
+		// 真实总量仍体现在计数卡与各区块的分组标题里。
+		if len(sectionItems) > maxSectionItems {
+			sectionItems = sectionItems[:maxSectionItems]
+		}
 		sections = append(sections, ViewSection{
 			Component: component,
 			Emphasis:  emphasis,

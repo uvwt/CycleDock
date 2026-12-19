@@ -402,12 +402,14 @@ export default function OverviewPage() {
   const factsLabel = formatOverviewUpdatedAt(data.facts_as_of, t);
   const layoutSource = data.layout?.source === "ai" && model.source === "ai" ? "ai" : "program";
 
+  // data-degraded 只表示“布局里有非法内容被校正”；AI 不可用/过期回退程序布局见 data-layout-fallback。
   return (
     <main
       data-testid="overview-workbench"
       data-state={data.state}
       data-layout-source={layoutSource}
-      data-degraded={model.degraded ? "true" : "false"}
+      data-degraded={model.corrected ? "true" : "false"}
+      data-layout-fallback={model.fallback ? "true" : "false"}
       className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-canvas"
     >
       <div className="shrink-0 px-3 pt-3 sm:px-5 sm:pt-4">
@@ -451,13 +453,13 @@ export default function OverviewPage() {
           </div>
         </div>
 
-        {model.degraded && (
+        {model.corrected && (
           <div
             data-testid="overview-degraded"
             className="mt-2 flex items-center gap-1.5 text-[11px] text-amber-700 dark:text-amber-300"
           >
             <AlertTriangle className="size-3.5" />
-            {t("布局中有无效内容，已按受控组件规则校正或回退到程序布局。")}
+            {t("布局中有无效内容，已按受控组件规则校正。")}
           </div>
         )}
 

@@ -232,8 +232,17 @@ export type WorkbenchModel = {
   sections: WorkbenchSection[];
   entries: WorkbenchEntry[];
   counts: OverviewCounts;
-  /** 布局被丢弃/补全过时为 true，界面标注“布局已按规则校正”。 */
-  degraded: boolean;
+  /**
+   * 布局里有真正非法的内容（未知组件、越界枚举、缺必需组件、重复条目等），
+   * 已被按受控组件规则校正或丢弃。只有它为 true 才提示“布局中有无效内容”。
+   * 超过条目上限的截断不算非法，不计入这里。
+   */
+  corrected: boolean;
+  /**
+   * 后端 AI 编排不可用或过期，本次直接使用确定性的程序布局（正常回退，不是错误）。
+   * 状态行已经显示“程序默认布局”，因此不额外提示。
+   */
+  fallback: boolean;
 };
 
 const EMPTY_COUNTS: OverviewCounts = {
@@ -249,7 +258,9 @@ const EMPTY_COUNTS: OverviewCounts = {
   attention_total: 0,
 };
 
-const MAX_SECTION_ITEMS = 8;
+// 每块最多渲染的条目数。必须与后端 internal/overview/catalog.go 的 maxSectionItems 一致：
+// 后端拼接程序区块时按同一上限截断，前端只取前 N 条；超量属于“截断”而不是“布局无效”。
+export const MAX_SECTION_ITEMS = 8;
 
 function bucketFor(item: OverviewSectionItem): WorkbenchBucket {
   if (item.kind === "checkin") return "checkin";
@@ -335,18 +346,31 @@ function toEntry(
 
 /**
  * 解析后端返回的布局，得到受控组件区块与条目。
- * - 只渲染注册表认识的组件与强调级别；未知/越界的条目直接丢弃。
- * - 布局为空或全部非法时，按后端真实的 items/routine 生成确定性的程序布局（降级）。
+ * - 只渲染注册表认识的组件与强调级别；未知/越界的条目直接丢弃，并记为“已校正”。
+ * - 超出每块条目上限的部分只截断，不算非法内容（与后端 maxSectionItems 同口径）。
+ * - 布局里没有任何条目区块时，按后端真实的 items/routine 生成确定性的程序布局；
+ *   如果后端本来就是程序布局（AI 不可用/过期），这只是正常回退，不算校正。
  */
 export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchModel {
   const counts = { ...EMPTY_COUNTS, ...((data && data.counts) || {}) };
   if (!data) {
-    return { source: "program", intro: "", sections: [], entries: [], counts, degraded: false };
+    return {
+      source: "program",
+      intro: "",
+      sections: [],
+      entries: [],
+      counts,
+      corrected: false,
+      fallback: false,
+    };
   }
   const rawSections = Array.isArray(data.layout?.sections)
     ? data.layout.sections
     : [];
-  let dropped = !Array.isArray(data.layout?.sections);
+  // 后端可选地返回空 layout：sections 不是数组才算契约损坏，缺 layout 视为无布局。
+  let corrected = Boolean(data.layout) && !Array.isArray(data.layout?.sections);
+  // 后端明确给出程序布局（aiOK=false / 快照过期）时属于正常回退，不提示无效内容。
+  const fallback = !(data.layout && data.layout.source === "ai");
   let layoutSource: "ai" | "program" =
     data.layout && data.layout.source === "ai" ? "ai" : "program";
 
@@ -357,18 +381,18 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
 
   const pushSection = (raw: OverviewSection, index: number, aiSourced: boolean) => {
     if (!raw || typeof raw !== "object") {
-      dropped = true;
+      corrected = true;
       return;
     }
     const component = cleanText(raw.component);
     if (!isOverviewComponent(component)) {
-      dropped = true;
+      corrected = true;
       return;
     }
     const spec = COMPONENT_REGISTRY[component];
     const chosenEmphasis = raw.emphasis;
     if (!spec.emphases.includes(chosenEmphasis)) {
-      dropped = true;
+      corrected = true;
       return;
     }
     const title = cleanText(raw.title) || spec.title;
@@ -380,7 +404,7 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
     } else if (spec.widths.includes(raw.width as OverviewWidth)) {
       width = raw.width as OverviewWidth;
     } else {
-      dropped = true;
+      corrected = true;
     }
     let height: OverviewHeight = "normal";
     if (raw.height === undefined || raw.height === null || cleanText(raw.height) === "") {
@@ -388,12 +412,12 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
     } else if (spec.heights.includes(raw.height as OverviewHeight)) {
       height = raw.height as OverviewHeight;
     } else {
-      dropped = true;
+      corrected = true;
     }
     const body = spec.markdown ? cleanText(raw.body) : "";
     const bullets: string[] = [];
     if (spec.markdown && Array.isArray(raw.bullets)) {
-      if (raw.bullets.length > MAX_WORKBENCH_BULLETS) dropped = true;
+      // 超出上限只截断（防御性收敛），不算“布局无效”。
       for (const bullet of raw.bullets.slice(0, MAX_WORKBENCH_BULLETS)) {
         const text = cleanText(bullet);
         if (text) bullets.push(text);
@@ -421,25 +445,25 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
           }
         : null;
     if (component === "text_block" && !body) {
-      dropped = true;
+      corrected = true;
       return;
     }
     if (component === "bullet_list" && bullets.length === 0) {
-      dropped = true;
+      corrected = true;
       return;
     }
     if (component === "metric_card" && !metric) {
-      dropped = true;
+      corrected = true;
       return;
     }
     if (component === "progress_card" && !progress) {
-      dropped = true;
+      corrected = true;
       return;
     }
     const sectionEntries: WorkbenchEntry[] = [];
     if (componentListsEntries(spec)) {
       const items = Array.isArray(raw.items) ? raw.items : [];
-      if (items.length > MAX_SECTION_ITEMS) dropped = true;
+      // 每块只渲染前 MAX_SECTION_ITEMS 条（与后端 maxSectionItems 同口径），超量是截断不是非法。
       for (const item of items.slice(0, MAX_SECTION_ITEMS)) {
         const entry = toEntry(item, component, spec, {
           index,
@@ -447,11 +471,11 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
           emphasis: chosenEmphasis,
         });
         if (!entry) {
-          dropped = true;
+          corrected = true;
           continue;
         }
         if (seenKeys.has(entry.key)) {
-          dropped = true;
+          corrected = true;
           continue;
         }
         seenKeys.add(entry.key);
@@ -484,16 +508,18 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
   );
   const hasStatStrip = sections.some((section) => section.component === "stat_strip");
   if (!hasItemSection) {
-    // 后端布局非法/为空：按真实的 items 与 routine 生成确定性的程序布局。
+    // 布局里没有任何条目区块：按真实的 items 与 routine 生成确定性的程序布局。
     layoutSource = "program";
-    dropped = dropped || rawSections.length > 0;
+    // 只有“本该是 AI 布局却连一个条目区块都没有”才算非法；后端自己给的程序布局属于正常回退。
+    if (!fallback) corrected = corrected || rawSections.length > 0;
     appendProgramSections(sections, entries, seenKeys, data);
     if (!hasStatStrip && !sections.some((s) => s.component === "stat_strip")) {
       sections.push(programStatStrip());
     }
   } else if (!hasStatStrip) {
+    // 缺必需的实时计数条属于非法布局，按规则补上。
     sections.push(programStatStrip());
-    dropped = true;
+    corrected = true;
   }
 
   return {
@@ -502,7 +528,8 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
     sections,
     entries,
     counts,
-    degraded: dropped,
+    corrected,
+    fallback,
   };
 }
 

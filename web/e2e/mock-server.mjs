@@ -740,7 +740,7 @@ const failFirstComment = new Set();
 let failNextDiscussionCreate = false;
 
 // 首页「概要」夹具：默认给出异常 + 待审批 + 讨论新回复的混排，方便视觉与交互冒烟；
-// 通过 /api/v1/__fixture/overview-mode 切换场景：mixed/clear/single/warning/multi（AI 编排夹具）与 generating/outdated/failed/no_model/invalid/legacy（降级与旧快照夹具）。
+// 通过 /api/v1/__fixture/overview-mode 切换场景：mixed/clear/single/warning/multi（AI 编排夹具）与 generating/outdated/failed/no_model/invalid/legacy/program_many（降级、旧快照与超量程序条目夹具）。
 let overviewMode = "mixed";
 let overviewRequestCount = 0;
 
@@ -1205,6 +1205,63 @@ function mockOverview(projectID) {
         routine: mixedRoutine,
         layout: { version: 1, source: "program", sections: mixedProgramSections },
       };
+    case "program_many": {
+      // 修复前的主线后端：程序区块完全不截断，某块条目可能远超每块上限（待验收/新回复/巡检/例行都容易超）。
+      // 前端只能截断展示，不能因此报“布局中有无效内容”，也不该把程序布局本身当成错误。
+      const many = (base, key, extra = {}) => ({ ...base, key, ...extra });
+      const manyAttention = Array.from({ length: 11 }, (_, i) =>
+        many(alertItem, `ongoing_alert:critical:many-${i}`, {
+          status: i === 0 ? "warning" : "critical",
+          urgency: i === 0 ? "warning" : "critical",
+          title: `存储节点磁盘占用 ${90 - i}%，巡检报异常`,
+          card_id: `many-ongoing-${i}`,
+        }),
+      );
+      const manyCheckins = Array.from({ length: 10 }, (_, i) =>
+        many(checkinHealthy, `checkin:many-${i}`, {
+          card_id: `many-checkin-${i}`,
+          title: `例行巡检 ${i}`,
+        }),
+      );
+      const manyRoutines = Array.from({ length: 9 }, (_, i) =>
+        many(routineHealthy, `routine:many-${i}`, {
+          card_id: `many-routine-${i}`,
+          title: `例行任务 ${i}`,
+        }),
+      );
+      return {
+        ...base,
+        state: "ready",
+        summary: "33 个事项，部分区块超过每块 8 条的展示上限；布局由程序生成，没有非法内容。",
+        summary_source: "program",
+        generated_at: undefined,
+        counts: {
+          ...emptyCounts,
+          critical: 10,
+          warning: 1,
+          attention_total: 11,
+          checkin_total: 10,
+          checkin_alerts: 10,
+          routine_healthy: 9,
+        },
+        items: manyAttention,
+        routine: {
+          healthy_ongoings: manyRoutines.map((r) => ({ card_id: r.card_id, title: r.title })),
+          notes: [],
+        },
+        layout: {
+          version: 1,
+          source: "program",
+          sections: [
+            overviewSection("summary", "hero", "概要", [], { ai_sourced: false }),
+            overviewSection("attention_list", "primary", "需要处理的异常", manyAttention, { ai_sourced: false }),
+            overviewSection("checkin_board", "secondary", "巡检状态", manyCheckins, { ai_sourced: false }),
+            overviewSection("stat_strip", "compact", "实时计数", [], { ai_sourced: false }),
+            overviewSection("routine_list", "secondary", "例行正常", manyRoutines, { ai_sourced: false }),
+          ],
+        },
+      };
+    }
     case "invalid": {
       // 模拟后端/快照异常：AI 布局里混入未知组件、越权动作与不存在的条目，应被前端注册表丢弃并回退。
       const badLayout = [
