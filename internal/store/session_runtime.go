@@ -769,6 +769,10 @@ func (s *Store) CompleteAttempt(
 			return err
 		}
 	}
+	// 只有正常结算的 Attempt 才有资格兑现回执后的跟进交代；失败/取消/接管的半句话不算数。
+	if err := settleCardFollowupsOnAttemptCompletedTx(ctx, tx, workspaceID, cardID, attemptID, now); err != nil {
+		return err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}

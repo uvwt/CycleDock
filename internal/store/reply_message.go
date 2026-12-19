@@ -26,6 +26,9 @@ type ReplyMessage struct {
 	Images  []string      `json:"images,omitempty"`
 	Widget  *ChoiceWidget `json:"widget,omitempty"`
 	EndTurn bool          `json:"end_turn"`
+	// Followup 是回执后跟进的可选结构化交代：只在对某项跟进表态时填写，
+	// 普通回复不带它不会被当成已交代完整。具体语义见 internal/store/followups.go。
+	Followup *ReplyFollowup `json:"followup,omitempty"`
 }
 
 type ChoiceWidget struct {
@@ -74,6 +77,9 @@ func (m *ReplyMessage) Validate() error {
 	m.Alt, _ = agentdata.NormalizeText(strings.TrimSpace(m.Alt))
 	if len(m.Content) > 20000 || len(m.Alt) > 500 || len(m.Images) > 8 {
 		return fmt.Errorf("%w: reply exceeds size limit", domain.ErrConflict)
+	}
+	if err := m.Followup.normalizeAndValidate(); err != nil {
+		return err
 	}
 	if markdownImagePattern.MatchString(m.Content) {
 		return fmt.Errorf("%w: content must not embed Markdown images; put HTTPS image URLs in images and keep content as text", domain.ErrConflict)
@@ -229,6 +235,10 @@ func (s *Store) PublishReply(ctx context.Context, p PublishReplyParams) (uuid.UU
 		}
 		if command.RowsAffected() != 1 {
 			return uuid.Nil, false, domain.ErrAttemptNotCurrent
+		}
+		// 外部 MCP 以最后一条消息直接结算 Attempt，跟进交代也要在这条路径上被评估。
+		if err := settleCardFollowupsOnAttemptCompletedTx(ctx, tx, p.WorkspaceID, p.CardID, p.AttemptID, now); err != nil {
+			return uuid.Nil, false, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

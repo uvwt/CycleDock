@@ -237,6 +237,9 @@ func (d *Dispatcher) maintain(ctx context.Context) error {
 		if _, err := d.store.ProcessDueCardWatchers(ctx, workspaceID, now, 100); err != nil {
 			return fmt.Errorf("process card watchers for workspace %s: %w", workspaceID, err)
 		}
+		if _, err := d.store.ProcessDueCardFollowups(ctx, workspaceID, now, 100); err != nil {
+			return fmt.Errorf("process card followups for workspace %s: %w", workspaceID, err)
+		}
 		if !d.disableBuiltInAgent {
 			if _, err := d.store.ProcessBuiltInProactiveTurns(ctx, workspaceID, now); err != nil {
 				return fmt.Errorf("process built-in proactive turns for workspace %s: %w", workspaceID, err)

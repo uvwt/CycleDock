@@ -233,6 +233,18 @@ Scheduler 不直接调用 Agent。
 
 Session event 绝不能把 access token、refresh token、Cookie、API key、bearer token 作为普通上下文持久化。
 
+## 11.1 card_followups
+
+子任务确认进入待验收时，系统自动在主聊天上登记一条后续跟进事项，防止主聊天核对完却忘了安排合入等后续动作。它是内部记录，不出现在用户可见的待办清单里，也不改变卡片状态。
+
+- `source_card_id` 指向产生回调的子任务卡，`card_id` 是承接跟进的主聊天。
+- `status`：`open` 待处理、`waiting` 已登记事件等待、`awaiting_user` 等待用户决定、`settled` 已核实完结、`superseded` 被新一轮替代。
+- `review_idempotency_key` 记录是哪一次确认触发的。同一张卡返工后再次进入待验收会插入新行，旧行标记 `superseded`，旧的完成不能抵消新一轮。
+- `watcher_id` 关联 `card_watchers`：模型用 `cycledock_watch_event` 等待外部结果时，跟进事项挂到这个 watcher 上，事件到达或超时都会把主聊天叫回来。
+- `next_check_at` 是下一次核查时间。到期由维护循环入队一条主聊天轮次，幂等键按跟进 ID 与核查序号生成，重复扫描不会排出重复轮次。
+
+并发上，同一张子任务卡同一时刻最多一条未完结记录（部分唯一索引）；登记、状态迁移与催办入队都在事务内完成，工作区之间互不可见。
+
 ## 12. 并发不变量
 
 数据库与事务必须共同保证：
