@@ -50,7 +50,7 @@ VALUES (
     $13, $14,
     $15
 )
-RETURNING id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled, checkin_criteria, checkin_disabled, preferred_reasoning_effort
+RETURNING id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled, checkin_criteria, checkin_disabled, preferred_reasoning_effort, todo_notification_mode
 `
 
 type CreateAgentCardParams struct {
@@ -115,6 +115,7 @@ func (q *Queries) CreateAgentCard(ctx context.Context, arg CreateAgentCardParams
 		&i.CheckinCriteria,
 		&i.CheckinDisabled,
 		&i.PreferredReasoningEffort,
+		&i.TodoNotificationMode,
 	)
 	return i, err
 }
@@ -227,7 +228,7 @@ func (q *Queries) GetAgentEventRequest(ctx context.Context, arg GetAgentEventReq
 }
 
 const getCreatedCardRequest = `-- name: GetCreatedCardRequest :one
-SELECT id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled, checkin_criteria, checkin_disabled, preferred_reasoning_effort
+SELECT id, workspace_id, project_id, kind, title, description, discussion_state, todo_state, ongoing_state, source_discussion_id, required_confirmations, created_by_source_id, created_at, updated_at, create_idempotency_key, create_request_hash, pinned_at, confirmation_round, preferred_model_route_id, notifications_muted, builtin_agent_enabled, checkin_criteria, checkin_disabled, preferred_reasoning_effort, todo_notification_mode
 FROM cards
 WHERE workspace_id = $1
   AND created_by_source_id = $2
@@ -268,6 +269,7 @@ func (q *Queries) GetCreatedCardRequest(ctx context.Context, arg GetCreatedCardR
 		&i.CheckinCriteria,
 		&i.CheckinDisabled,
 		&i.PreferredReasoningEffort,
+		&i.TodoNotificationMode,
 	)
 	return i, err
 }
@@ -363,7 +365,7 @@ func (q *Queries) ListRecentCardTimeline(ctx context.Context, arg ListRecentCard
 
 const listWorkspaceCardSummaries = `-- name: ListWorkspaceCardSummaries :many
 SELECT
-    c.id, c.workspace_id, c.project_id, c.kind, c.title, c.description, c.discussion_state, c.todo_state, c.ongoing_state, c.source_discussion_id, c.required_confirmations, c.created_by_source_id, c.created_at, c.updated_at, c.create_idempotency_key, c.create_request_hash, c.pinned_at, c.confirmation_round, c.preferred_model_route_id, c.notifications_muted, c.builtin_agent_enabled, c.checkin_criteria, c.checkin_disabled, c.preferred_reasoning_effort,
+    c.id, c.workspace_id, c.project_id, c.kind, c.title, c.description, c.discussion_state, c.todo_state, c.ongoing_state, c.source_discussion_id, c.required_confirmations, c.created_by_source_id, c.created_at, c.updated_at, c.create_idempotency_key, c.create_request_hash, c.pinned_at, c.confirmation_round, c.preferred_model_route_id, c.notifications_muted, c.builtin_agent_enabled, c.checkin_criteria, c.checkin_disabled, c.preferred_reasoning_effort, c.todo_notification_mode,
     p.name AS project_name,
     COALESCE((
         SELECT
@@ -443,6 +445,7 @@ type ListWorkspaceCardSummariesRow struct {
 	CheckinCriteria          sqldb.Text        `json:"checkin_criteria"`
 	CheckinDisabled          bool              `json:"checkin_disabled"`
 	PreferredReasoningEffort string            `json:"preferred_reasoning_effort"`
+	TodoNotificationMode     string            `json:"todo_notification_mode"`
 	ProjectName              string            `json:"project_name"`
 	Health                   string            `json:"health"`
 	CurrentAttemptStatus     sqldb.Text        `json:"current_attempt_status"`
@@ -484,6 +487,7 @@ func (q *Queries) ListWorkspaceCardSummaries(ctx context.Context, workspaceID uu
 			&i.CheckinCriteria,
 			&i.CheckinDisabled,
 			&i.PreferredReasoningEffort,
+			&i.TodoNotificationMode,
 			&i.ProjectName,
 			&i.Health,
 			&i.CurrentAttemptStatus,

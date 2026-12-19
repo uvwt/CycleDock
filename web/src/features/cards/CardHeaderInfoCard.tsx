@@ -16,6 +16,11 @@ import {
   getCardClaim,
 } from "../../shared/lib/card-claim";
 import { useCardNotificationMute } from "../../shared/lib/useCardNotificationMute";
+import { useCardTodoNotificationMode } from "../../shared/lib/useCardTodoNotificationMode";
+import {
+  todoCompletionNotificationsEnabled,
+  useNotificationPreferences,
+} from "../../shared/lib/useNotificationPreferences";
 import { useAgentStatus } from "../models/useAgentStatus";
 import type { TaskProgress } from "../../shared/realtime/cardStreamState";
 import { Badge } from "../../shared/ui/badge";
@@ -189,6 +194,12 @@ function CardSettings({ card }: { card: Card }) {
   const globalBuiltInDisabled =
     agentStatus.data?.builtin_agent_enabled === false;
   const cardBuiltInEnabled = card.builtin_agent_enabled !== false;
+  const notificationPrefs = useNotificationPreferences();
+  const todoToggle = useCardTodoNotificationMode(card);
+  const todoNotificationEnabled = todoCompletionNotificationsEnabled(
+    card.todo_notification_mode,
+    notificationPrefs.data?.todo_completion_notifications_enabled ?? false,
+  );
 
   // 全局禁用优先解释原因，开关仍反映单卡偏好。
   let status = "";
@@ -295,6 +306,55 @@ function CardSettings({ card }: { card: Card }) {
             </button>
           </div>
         )}
+
+          {/* Todo 完成/待验收通知默认关闭；失败、超时、熔断与工具审批始终保留，仅只读说明不改变异常穿透。 */}
+          {card.kind === "todo" && (
+            <div
+              data-testid="card-todo-notification-row"
+              className="space-y-2 border-t border-line/40 px-3 py-2.5"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-foreground">
+                    {t("待验收/完成通知")}
+                  </div>
+                  <div className="text-[11px] text-muted-foreground">
+                    {todoNotificationEnabled
+                      ? t("已开启：待办完成或进入待验收时通知")
+                      : t("默认关闭；失败、超时、熔断和工具审批仍会通知")}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label={t("待验收/完成通知")}
+                  aria-checked={todoNotificationEnabled}
+                  disabled={todoToggle.isPending || notificationPrefs.isLoading}
+                  onClick={() =>
+                    todoToggle.mutate({
+                      id: card.id,
+                      mode: todoNotificationEnabled ? "off" : "on",
+                      projectID: card.project_id,
+                    })
+                  }
+                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50 ${
+                    todoNotificationEnabled
+                      ? "border-primary/80 bg-primary"
+                      : "border-line bg-muted"
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block size-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                      todoNotificationEnabled ? "translate-x-4.5" : "translate-x-0.5"
+                    }`}
+                  />
+                </button>
+              </div>
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                {t("为什么没收到完成通知？为减少重复打扰，完成/待验收默认静默；可在此卡或「设置 → 通知」开启，聊天回复与定时巡检不受影响。")}
+              </p>
+            </div>
+          )}
       </div>
     </div>
   );

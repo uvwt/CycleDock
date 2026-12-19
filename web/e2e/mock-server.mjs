@@ -25,6 +25,8 @@ const secondProject = {
 };
 const projects = [project, secondProject];
 let nexusConnected = true;
+// 工作区级「待办完成/待验收通知」默认开关，仅用于本地视觉核对。
+let todoNotificationDefault = false;
 const now = () => new Date().toISOString();
 const hoursAgo = (hours) =>
   new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
@@ -1071,6 +1073,17 @@ http
     try {
       if (p.startsWith("/api/v1")) {
         const route = p.slice(7);
+        if (route === "/notifications/preferences") {
+          if (req.method === "PUT") {
+            const input = await body(req);
+            todoNotificationDefault = Boolean(
+              input?.todo_completion_notifications_enabled,
+            );
+          }
+          return data(res, {
+            todo_completion_notifications_enabled: todoNotificationDefault,
+          });
+        }
         if (route === "/me") return data(res, session);
         if (route === "/workspaces" && req.method === "GET")
           return data(res, workspaces);
@@ -1644,7 +1657,20 @@ http
           }
           if (rest === "notifications" && req.method === "POST") {
             const input = await body(req);
-            card.notifications_muted = Boolean(input.muted);
+            // 同一端点同时承载静音与待办通知覆盖；缺省字段不覆盖已有值。
+            if (typeof input.muted === "boolean") {
+              card.notifications_muted = input.muted;
+            }
+            if (
+              input.todo_notification_mode === "default" ||
+              input.todo_notification_mode === "on" ||
+              input.todo_notification_mode === "off"
+            ) {
+              card.todo_notification_mode =
+                input.todo_notification_mode === "default"
+                  ? undefined
+                  : input.todo_notification_mode;
+            }
             card.updated_at = now();
             return data(res, card);
           }
