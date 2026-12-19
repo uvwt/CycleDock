@@ -30,7 +30,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { api } from "../../shared/api/client";
+import { APIError, api } from "../../shared/api/client";
 import { keys } from "../../app/query";
 import { useProject } from "../../app/project-context";
 import { Skeleton } from "../../shared/ui/components";
@@ -46,6 +46,8 @@ import {
   overviewCardPath,
   overviewKindKey,
   overviewMessagePath,
+  overviewRefreshBusy,
+  overviewRefreshFailureNotice,
   overviewStateNotice,
   overviewStatusMeta,
   overviewSummaryText,
@@ -237,6 +239,8 @@ export default function OverviewPage() {
     refetchInterval: (result) => {
       const data = result.state.data as ProjectOverview | undefined;
       if (!data) return 15_000;
+      // 有真实生成在途时必须更快跟上，页面才能在生成结束后立刻解除忙态。
+      if (data.refresh?.in_flight) return 2_000;
       if (data.refreshing || data.state === "generating") return 5_000;
       if (data.state === "outdated") return 10_000;
       return 20_000;
@@ -273,6 +277,45 @@ export default function OverviewPage() {
   );
   const hasAnyEntries = model.entries.length > 0;
   const hasData = Boolean(data);
+
+  // 手动刷新是显式写操作：POST 只负责受理，真实忙态来自服务端租约（refresh.in_flight）。
+  // 不能拿 refreshing 当在途状态——那只表示「按规则应该生成一次」。
+  const [pendingProject, setPendingProject] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<{
+    projectID: string;
+    code: string;
+  } | null>(null);
+  const refreshing = pendingProject === projectID || (data ? overviewRefreshBusy(data) : false);
+
+  async function triggerRefresh() {
+    if (!projectID) return;
+    setPendingProject(projectID);
+    setRefreshError(null);
+    try {
+      await api.refreshProjectOverview(projectID);
+    } catch (error) {
+      // 无模型、无权限或请求失败都要明确说出来，不能让按钮看起来「点了没反应」。
+      setRefreshError({
+        projectID,
+        code: error instanceof APIError ? error.code : "request_failed",
+      });
+    } finally {
+      // 忙态保持到这次回读落地：否则在轮询追上「在途」之前，按钮会闪一下又恢复可用。
+      void overview.refetch().finally(() => setPendingProject(null));
+    }
+  }
+
+  // 失败反馈优先用本次点击的结果，回落到服务端记录的上一次尝试结果；
+  // 两者都只取错误码大类，不带原始错误文本或模型输出。
+  let refreshFailureText = "";
+  if (refreshError && refreshError.projectID === projectID) {
+    refreshFailureText =
+      refreshError.code === "overview_no_model"
+        ? t("当前工作区没有可用的模型，无法生成 AI 概要。")
+        : t("刷新失败，请稍后再试。");
+  } else if (data) {
+    refreshFailureText = overviewRefreshFailureNotice(data, t);
+  }
 
   const updateParams = useCallback(
     (patch: Record<string, string | undefined>) => {
@@ -436,11 +479,14 @@ export default function OverviewPage() {
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
             <button
               type="button"
-              onClick={() => overview.refetch()}
-              aria-label={t("刷新工作台")}
-              className="inline-flex size-8 items-center justify-center rounded-lg border border-line bg-surface text-muted-foreground shadow-xs transition hover:bg-muted hover:text-foreground"
+              onClick={() => void triggerRefresh()}
+              disabled={refreshing}
+              aria-label={refreshing ? t("正在刷新工作台") : t("刷新工作台")}
+              data-testid="overview-refresh"
+              data-refreshing={refreshing ? "true" : "false"}
+              className="inline-flex size-8 items-center justify-center rounded-lg border border-line bg-surface text-muted-foreground shadow-xs transition hover:bg-muted hover:text-foreground disabled:cursor-default disabled:opacity-70"
             >
-              <RefreshCw className={`size-4 ${overview.isFetching ? "animate-spin" : ""}`} />
+              <RefreshCw className={`size-4 ${refreshing || overview.isFetching ? "animate-spin" : ""}`} />
             </button>
             <button
               type="button"
@@ -460,6 +506,26 @@ export default function OverviewPage() {
           >
             <AlertTriangle className="size-3.5" />
             {t("布局中有无效内容，已按受控组件规则校正。")}
+          </div>
+        )}
+
+        {refreshing && (
+          <div
+            data-testid="overview-refreshing"
+            className="mt-2 flex items-center gap-1.5 text-[11px] text-muted-foreground"
+          >
+            <LoaderCircle className="size-3.5 animate-spin" />
+            {t("正在刷新：正在为这个项目重新生成一次 AI 概要。")}
+          </div>
+        )}
+
+        {refreshFailureText && (
+          <div
+            data-testid="overview-refresh-failure"
+            className="mt-2 flex items-start gap-1.5 text-[11px] text-amber-700 dark:text-amber-300"
+          >
+            <AlertTriangle className="size-3.5 shrink-0" />
+            <span>{refreshFailureText}</span>
           </div>
         )}
 
@@ -601,10 +667,12 @@ export default function OverviewPage() {
                 <div className="flex flex-wrap justify-center gap-2">
                   <button
                     type="button"
-                    onClick={() => overview.refetch()}
-                    className="rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+                    onClick={() => void triggerRefresh()}
+                    disabled={refreshing}
+                    data-testid="overview-refresh-empty"
+                    className="rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground disabled:cursor-default disabled:opacity-70"
                   >
-                    {t("刷新")}
+                    {refreshing ? t("正在刷新") : t("刷新")}
                   </button>
                 </div>
               </div>

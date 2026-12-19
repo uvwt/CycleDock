@@ -179,6 +179,14 @@ export const api = {
     ),
   projectOverview: (project: string) =>
     request<ProjectOverview>(`/projects/${project}/overview`),
+  // 工作台「刷新」的显式写入口：只受理一次生成请求，不等待模型返回；
+  // 只读的 projectOverview 永远不触发生成。
+  refreshProjectOverview: (project: string) =>
+    request<{ status: "started" | "in_flight" }>(
+      `/projects/${project}/overview/refresh`,
+      "POST",
+      {},
+    ),
   projectSchedules: (project: string) =>
     request<ProjectSchedule[]>(`/projects/${project}/schedules`),
   activityAgents: (project: string) =>

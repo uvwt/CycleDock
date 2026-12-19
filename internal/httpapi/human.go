@@ -35,6 +35,8 @@ func (api *API) mountHumanRoutes(r chi.Router) {
 	r.Get("/projects/{projectID}/recent-chats", api.listProjectRecentChats)
 	r.Get("/projects/{projectID}/schedules", api.listProjectSchedules)
 	r.Get("/projects/{projectID}/overview", api.getProjectOverview)
+	// 工作台「刷新」是显式写操作：与上面的只读 GET 分开，避免读路径被当成生成触发点。
+	r.Post("/projects/{projectID}/overview/refresh", api.triggerProjectOverviewRefresh)
 	r.Get("/projects/{projectID}/activity", api.listProjectActivity)
 	r.Get("/projects/{projectID}/activity/agents", api.listProjectActivityAgents)
 	r.Post("/projects/{projectID}/discussions", api.createDiscussion)
