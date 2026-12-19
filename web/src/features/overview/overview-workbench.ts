@@ -230,6 +230,8 @@ export type WorkbenchModel = {
   source: "ai" | "program";
   intro: string;
   sections: WorkbenchSection[];
+  /** 宽屏右栏辅助区块：只在未选中事项时显示，为空时整列收起。 */
+  aside: WorkbenchSection[];
   entries: WorkbenchEntry[];
   counts: OverviewCounts;
   /**
@@ -261,6 +263,8 @@ const EMPTY_COUNTS: OverviewCounts = {
 // 每块最多渲染的条目数。必须与后端 internal/overview/catalog.go 的 maxSectionItems 一致：
 // 后端拼接程序区块时按同一上限截断，前端只取前 N 条；超量属于“截断”而不是“布局无效”。
 export const MAX_SECTION_ITEMS = 8;
+/** 右栏最多两个辅助区块（与后端 maxAsideSections 保持一致），超出部分直接丢弃。 */
+const MAX_RAIL_SECTIONS = 2;
 
 function bucketFor(item: OverviewSectionItem): WorkbenchBucket {
   if (item.kind === "checkin") return "checkin";
@@ -350,6 +354,7 @@ function toEntry(
  * - 超出每块条目上限的部分只截断，不算非法内容（与后端 maxSectionItems 同口径）。
  * - 布局里没有任何条目区块时，按后端真实的 items/routine 生成确定性的程序布局；
  *   如果后端本来就是程序布局（AI 不可用/过期），这只是正常回退，不算校正。
+ * - 右栏 aside 与主区共用同一套校验与去重，但瑕疵只丢弃该区块，不把整页标为已校正。
  */
 export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchModel {
   const counts = { ...EMPTY_COUNTS, ...((data && data.counts) || {}) };
@@ -358,6 +363,7 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
       source: "program",
       intro: "",
       sections: [],
+      aside: [],
       entries: [],
       counts,
       corrected: false,
@@ -379,22 +385,28 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
   const seenKeys = new Set<string>();
   const intro = cleanText(data.layout?.intro);
 
-  const pushSection = (raw: OverviewSection, index: number, aiSourced: boolean) => {
-    if (!raw || typeof raw !== "object") {
-      corrected = true;
-      return;
-    }
+  // buildSection 校验并收敛单个受控区块（主区与右栏共用）：
+  // 组件必须在注册表里、强调/宽高必须是受控枚举、正文走受限 Markdown、条目必须是真实且未用过的。
+  // rail=true 表示右栏：宽度由栅格固定，瑕疵直接丢弃，不把整页标记为“已校正”。
+  const buildSection = (
+    raw: OverviewSection,
+    index: number,
+    aiSourced: boolean,
+    rail: boolean,
+  ): WorkbenchSection | null => {
+    const softFail = () => {
+      if (!rail) corrected = true;
+    };
+    const fail = (): null => {
+      softFail();
+      return null;
+    };
+    if (!raw || typeof raw !== "object") return fail();
     const component = cleanText(raw.component);
-    if (!isOverviewComponent(component)) {
-      corrected = true;
-      return;
-    }
+    if (!isOverviewComponent(component)) return fail();
     const spec = COMPONENT_REGISTRY[component];
     const chosenEmphasis = raw.emphasis;
-    if (!spec.emphases.includes(chosenEmphasis)) {
-      corrected = true;
-      return;
-    }
+    if (!spec.emphases.includes(chosenEmphasis)) return fail();
     const title = cleanText(raw.title) || spec.title;
     const hint = cleanText(raw.hint);
     // 宽高是受控枚举：省略或越界时回落到 full/normal（并标记已校正），绝不透传任意样式。
@@ -404,15 +416,16 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
     } else if (spec.widths.includes(raw.width as OverviewWidth)) {
       width = raw.width as OverviewWidth;
     } else {
-      corrected = true;
+      softFail();
     }
+    if (rail) width = "full";
     let height: OverviewHeight = "normal";
     if (raw.height === undefined || raw.height === null || cleanText(raw.height) === "") {
       height = "normal";
     } else if (spec.heights.includes(raw.height as OverviewHeight)) {
       height = raw.height as OverviewHeight;
     } else {
-      corrected = true;
+      softFail();
     }
     const body = spec.markdown ? cleanText(raw.body) : "";
     const bullets: string[] = [];
@@ -444,22 +457,10 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
             total: cleanText(raw.progress.total),
           }
         : null;
-    if (component === "text_block" && !body) {
-      corrected = true;
-      return;
-    }
-    if (component === "bullet_list" && bullets.length === 0) {
-      corrected = true;
-      return;
-    }
-    if (component === "metric_card" && !metric) {
-      corrected = true;
-      return;
-    }
-    if (component === "progress_card" && !progress) {
-      corrected = true;
-      return;
-    }
+    if (component === "text_block" && !body) return fail();
+    if (component === "bullet_list" && bullets.length === 0) return fail();
+    if (component === "metric_card" && !metric) return fail();
+    if (component === "progress_card" && !progress) return fail();
     const sectionEntries: WorkbenchEntry[] = [];
     if (componentListsEntries(spec)) {
       const items = Array.isArray(raw.items) ? raw.items : [];
@@ -471,18 +472,20 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
           emphasis: chosenEmphasis,
         });
         if (!entry) {
-          corrected = true;
+          softFail();
           continue;
         }
         if (seenKeys.has(entry.key)) {
-          corrected = true;
+          softFail();
           continue;
         }
         seenKeys.add(entry.key);
         sectionEntries.push(entry);
       }
+      // 右栏不渲染没有任何可解析条目的列表块，避免留一个空壳。
+      if (rail && sectionEntries.length === 0) return null;
     }
-    sections.push({
+    return {
       component,
       emphasis: chosenEmphasis,
       width,
@@ -495,13 +498,25 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
       progress,
       aiSourced,
       entries: sectionEntries,
-    });
-    entries.push(...sectionEntries);
+    };
   };
 
-  rawSections.forEach((raw, index) =>
-    pushSection(raw, index, Boolean(raw && (raw as OverviewSection).ai_sourced)),
-  );
+  rawSections.forEach((raw, index) => {
+    const section = buildSection(raw, index, Boolean(raw && (raw as OverviewSection).ai_sourced), false);
+    if (!section) return;
+    sections.push(section);
+    entries.push(...section.entries);
+  });
+
+  // 右栏区块：只在未选中事项时显示；和主区共用 seenKeys，已出现在主区的条目不再重复。
+  const aside: WorkbenchSection[] = [];
+  const rawAside = Array.isArray(data.layout?.aside)
+    ? data.layout.aside.slice(0, MAX_RAIL_SECTIONS)
+    : [];
+  rawAside.forEach((raw) => {
+    const section = buildSection(raw, sections.length, true, true);
+    if (section) aside.push(section);
+  });
 
   const hasItemSection = sections.some((section) =>
     componentListsEntries(COMPONENT_REGISTRY[section.component]),
@@ -516,6 +531,8 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
     if (!hasStatStrip && !sections.some((s) => s.component === "stat_strip")) {
       sections.push(programStatStrip());
     }
+    // 程序布局不是 AI 编排，右栏 AI 区块一并收起。
+    aside.length = 0;
   } else if (!hasStatStrip) {
     // 缺必需的实时计数条属于非法布局，按规则补上。
     sections.push(programStatStrip());
@@ -526,6 +543,7 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
     source: layoutSource,
     intro,
     sections,
+    aside,
     entries,
     counts,
     corrected,

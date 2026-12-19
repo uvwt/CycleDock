@@ -51,7 +51,9 @@ const (
 // maxSectionItems 是“每块条目上限”的唯一定义：后端拼接程序区块时按它截断，
 // 前端渲染同样只取前 maxSectionItems 条，双方都把它当截断而不是非法内容。
 const (
-	maxSections          = 10
+	maxSections = 10
+	// maxAsideSections 是右栏（宽屏未选中事项时显示）允许的辅助区块数量上限。
+	maxAsideSections     = 2
 	maxSectionItems      = 8
 	maxSectionTitleRunes = 80
 	maxSectionHintRunes  = 160
