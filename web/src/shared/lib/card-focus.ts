@@ -61,6 +61,7 @@ type FocusCardFields = Pick<
   | "pending_tool_approval_count"
   | "notifications_muted"
   | "pinned_at"
+  | "checkin_disabled"
 >;
 
 function isArchived(
@@ -84,6 +85,10 @@ function getOngoingAlertReason(
   card: FocusCardFields,
 ): "critical" | "warning" | null {
   if (card.kind !== "ongoing" || isArchived(card)) {
+    return null;
+  }
+  // 关闭健康巡检后不再产生巡检结论：残留的旧 health 不能继续当现状提示异常/需留意。
+  if (card.checkin_disabled === true) {
     return null;
   }
   if (card.health === "critical") return "critical";
