@@ -49,8 +49,28 @@ const (
 	UrgencyLow      = "low"
 )
 
-// RetryBackoff 是当前事实指纹生成失败后的最小重试间隔，避免模型异常时反复空转。
+// RetryBackoff 是生成失败后的最小重试间隔，避免模型异常时反复空转。
 const RetryBackoff = 10 * time.Minute
+
+// MaxRetryBackoff 是连续失败后的退避上限，避免同一条失败路径长期高频重试。
+const MaxRetryBackoff = 60 * time.Minute
+
+// FailureBackoff 返回连续失败次数对应的退避间隔：从 RetryBackoff 起按次翻倍，封顶 MaxRetryBackoff。
+// 退避只看失败次数与最近一次尝试时间，不再要求事实指纹与失败时一致：
+// 活跃工作区里卡片进度会持续变化并改写指纹，用指纹相等作为条件会让退避在真实场景里永远不生效。
+func FailureBackoff(failures int) time.Duration {
+	backoff := RetryBackoff
+	for attempt := 1; attempt < failures; attempt++ {
+		backoff *= 2
+		if backoff >= MaxRetryBackoff {
+			return MaxRetryBackoff
+		}
+	}
+	if backoff > MaxRetryBackoff {
+		return MaxRetryBackoff
+	}
+	return backoff
+}
 
 const maxStoredItems = 12
 const maxRoutineNotes = 6
@@ -237,11 +257,12 @@ func Evaluate(snapshot store.ProjectOverviewSnapshot, fingerprint string, modelR
 		return StateResult{State: StateNoModel}
 	}
 	hasSummary := snapshot.Exists && !snapshot.GeneratedAt.IsZero() && snapshot.Summary != ""
+	// 退避判定不看指纹是否一致：失败期间事实还在变化（卡片进度、新消息）也不能立刻重试，
+	// 否则活跃工作区会退化成每一轮扫描都调用模型、每次都失败。
 	failedRecently := snapshot.Exists &&
-		snapshot.AttemptFingerprint == fingerprint &&
 		snapshot.ErrorCode != "" &&
 		!snapshot.AttemptedAt.IsZero() &&
-		now.Sub(snapshot.AttemptedAt) < RetryBackoff
+		now.Sub(snapshot.AttemptedAt) < FailureBackoff(snapshot.FailureCount)
 
 	if hasSummary && snapshot.ComputedFingerprint == fingerprint {
 		return StateResult{State: StateReady}
