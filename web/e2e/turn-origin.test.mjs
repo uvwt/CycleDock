@@ -10,6 +10,7 @@ after(() => server.close());
 await server.ssrLoadModule("/src/shared/preferences.ts");
 const { turnOriginRows } = await server.ssrLoadModule("/src/features/timeline/execution.ts");
 const { TurnOriginSuffix, TurnOriginDetail } = await server.ssrLoadModule("/src/features/timeline/TurnOriginLine.tsx");
+const { hasTurnOriginDetail } = await server.ssrLoadModule("/src/features/timeline/turnOriginDetail.ts");
 
 const review = { source: "system", kind: "review", card_id: "child", card_title: "<b>title</b>", content: "private until opened", created_at: "2026-12-19T06:00:00Z" };
 const attempts = [
@@ -65,4 +66,26 @@ test("trace detail: time, source, linked card and trimmed raw text open by defau
   // 无原文时只保留来源与卡片，不渲染空 pre。
   assert.doesNotMatch(render({ ...review, content: "" }), /<pre/);
   assert.equal(render({ source: "unknown" }), "");
+});
+
+test("trigger summary: readable digest instead of a bare timestamp", () => {
+  const render = (origin) => renderToStaticMarkup(createElement(MemoryRouter, null, createElement(TurnOriginDetail, { origin })));
+  const webhook = { source: "trigger", kind: "webhook", summary: true, content: "GitHub 事件：workflow_run/completed；CI 通过", created_at: "2026-12-19T06:00:00Z" };
+  const html = render(webhook);
+  assert.match(html, /事件触发 · Webhook/);
+  // 重算出来的描述标成「触发摘要」，不冒充触发原文。
+  assert.match(html, /触发摘要/);
+  assert.doesNotMatch(html, /触发原文/);
+  assert.match(html, /workflow_run\/completed/);
+  // 类别、摘要、关联任务三者齐全时才算有明细；只留来源 + 时间的系统触发不再渲染空壳。
+  assert.equal(render({ source: "system" }), "");
+  assert.equal(render({ source: "system", created_at: "2026-12-19T06:00:00Z" }), "");
+  assert.equal(hasTurnOriginDetail({ source: "system", created_at: "2026-12-19T06:00:00Z" }), false);
+  assert.equal(hasTurnOriginDetail(webhook), true);
+  // 只有类别（摘要确实取不到）时仍然展示类别，不硬凑内容。
+  const kindOnly = { source: "trigger", kind: "timeout", created_at: "2026-12-19T06:00:00Z" };
+  assert.match(render(kindOnly), /事件触发 · 等待事件超时/);
+  assert.doesNotMatch(render(kindOnly), /<pre|触发原文|触发摘要/);
+  // 人类发言与定时执行的来源标签本身就是事实，保持原样。
+  assert.match(render({ source: "human", created_at: "2026-12-19T06:00:00Z" }), /用户发言/);
 });

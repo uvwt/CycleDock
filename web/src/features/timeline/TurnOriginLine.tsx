@@ -2,6 +2,7 @@ import { CornerDownRight, Timer } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import type { TurnOrigin } from "../../shared/api/types";
+import { hasTurnOriginDetail } from "./turnOriginDetail";
 
 const sourceLabels: Record<string, string> = {
   human: "用户发言",
@@ -41,7 +42,7 @@ export function TurnOriginSuffix({ origin }: { origin: TurnOrigin }) {
   );
 }
 
-// 链路追踪的「本轮触发」明细：时间、来源类别、关联卡片与已裁剪的触发原文，
+// 链路追踪的「本轮触发」明细：时间、来源类别、关联卡片与已裁剪的触发事实，
 // 默认就是展开可见，不再提供二级折叠，也不把原文塞回聊天气泡。
 export function TurnOriginDetail({
   origin,
@@ -52,8 +53,9 @@ export function TurnOriginDetail({
 }) {
   const { t } = useTranslation();
   const label = sourceLabels[origin.source];
-  if (!label) return null;
+  if (!label || !hasTurnOriginDetail(origin)) return null;
   const kind = kindLabels[origin.kind ?? ""];
+  const contentLabel = origin.summary ? "触发摘要" : origin.filtered ? "触发原文（已过滤）" : "触发原文";
   const Icon = origin.source === "schedule" ? Timer : CornerDownRight;
   return (
     <div
@@ -87,7 +89,7 @@ export function TurnOriginDetail({
       {origin.content && (
         <>
           <div className="mt-2 text-[11px]">
-            {t(origin.filtered ? "触发原文（已过滤）" : "触发原文")}
+            {t(contentLabel)}
           </div>
           <pre
             tabIndex={0}

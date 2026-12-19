@@ -199,6 +199,8 @@ export type TurnOrigin = {
   created_at: string;
   content?: string;
   filtered?: boolean;
+  /** content 是按既有字段重算的可读摘要，不是触发原文本身。 */
+  summary?: boolean;
 };
 export type Attempt = {
   origin?: TurnOrigin;
