@@ -400,49 +400,72 @@ func (d *Dispatcher) refreshProjectOverview(
 			// 无变化或仍在失败退避窗口内：不调用模型。
 			return nil
 		}
-		facts := overview.BuildFacts(source)
-		stored, recovery, err := d.generateOverviewSummary(ctx, workspaceID, settings, source, facts, overview.PreviousStored(snapshot))
+		// 手动刷新可能已经先抢到租约：自动扫描这时必须让路，避免同一项目并发调用模型。
+		claimed, err := d.store.ClaimProjectOverviewAttempt(ctx, workspaceID, projectID, overview.AttemptLease)
 		if err != nil {
-			code := overviewErrorCode(err)
-			count, saveErr := session.SaveFailure(ctx, fingerprint, code)
-			if saveErr != nil {
-				d.logger.Error("Save overview failure state failed",
-					"workspace_id", workspaceID, "project_id", projectID, "error", saveErr)
-			} else {
-				failures = count
-			}
 			return err
 		}
-		layout := overview.StoredLayout{
-			Version: overview.LayoutVersion,
-			// 记录本次使用的版式主题，回看时能解释某天首页为什么换了排布。
-			Theme:    overview.LayoutThemeForDay(projectID, time.Now()).ID,
-			Intro:    stored.Intro,
-			Sections: stored.Sections,
-			Aside:    stored.Aside,
+		if !claimed {
+			return nil
 		}
-		if err := session.SaveResult(ctx, fingerprint, stored.Summary, stored.Items, stored.RoutineNotes, layout); err != nil {
-			// 落库失败与模型无关：单独标记 storage_error，便于区分数据库问题和模型问题。
-			return &overviewGenerationError{
-				code: overviewErrorStorage,
-				err:  fmt.Errorf("save overview snapshot: %w", err),
-				diag: &overviewFailureDiagnostics{
-					Stage:     overviewStageStore,
-					Reason:    overviewReasonSaveSnapshot,
-					ErrorKind: overviewKindStorage,
-				},
-			}
-		}
-		if recovery != nil && recovery.ParseRecovered {
-			// 兼容降级救回了一次输出：这是值得观测的异常成功，记一条 Info（不含任何原始文本），
-			// 普通成功不会走到这里，所以不会给正常路径增加日志。
-			args := []any{"workspace_id", workspaceID, "project_id", projectID}
-			d.logger.Info("Refresh project overview recovered incompatible output",
-				append(args, recovery.logArgs()...)...)
-		}
-		return nil
+		failures, err = d.generateProjectOverview(ctx, workspaceID, projectID, settings, session, source, snapshot, fingerprint)
+		return err
 	})
 	return failures, err
+}
+
+// generateProjectOverview 生成并落库一次概要：成功写新快照并清空租约，
+// 失败记录一次失败尝试用于退避。手动刷新与自动刷新共用这段逻辑，
+// 两者的区别只在「谁决定要不要生成、要不要看事实指纹与失败退避」。
+func (d *Dispatcher) generateProjectOverview(
+	ctx context.Context,
+	workspaceID, projectID uuid.UUID,
+	settings store.AgentSettings,
+	session store.OverviewSession,
+	source store.ProjectOverviewSource,
+	snapshot store.ProjectOverviewSnapshot,
+	fingerprint string,
+) (int, error) {
+	facts := overview.BuildFacts(source)
+	stored, recovery, err := d.generateOverviewSummary(ctx, workspaceID, settings, source, facts, overview.PreviousStored(snapshot))
+	if err != nil {
+		code := overviewErrorCode(err)
+		count, saveErr := session.SaveFailure(ctx, fingerprint, code)
+		if saveErr != nil {
+			d.logger.Error("Save overview failure state failed",
+				"workspace_id", workspaceID, "project_id", projectID, "error", saveErr)
+			return 0, err
+		}
+		return count, err
+	}
+	layout := overview.StoredLayout{
+		Version: overview.LayoutVersion,
+		// 记录本次使用的版式主题，回看时能解释某天首页为什么换了排布。
+		Theme:    overview.LayoutThemeForDay(projectID, time.Now()).ID,
+		Intro:    stored.Intro,
+		Sections: stored.Sections,
+		Aside:    stored.Aside,
+	}
+	if err := session.SaveResult(ctx, fingerprint, stored.Summary, stored.Items, stored.RoutineNotes, layout); err != nil {
+		// 落库失败与模型无关：单独标记 storage_error，便于区分数据库问题和模型问题。
+		return 0, &overviewGenerationError{
+			code: overviewErrorStorage,
+			err:  fmt.Errorf("save overview snapshot: %w", err),
+			diag: &overviewFailureDiagnostics{
+				Stage:     overviewStageStore,
+				Reason:    overviewReasonSaveSnapshot,
+				ErrorKind: overviewKindStorage,
+			},
+		}
+	}
+	if recovery != nil && recovery.ParseRecovered {
+		// 兼容降级救回了一次输出：这是值得观测的异常成功，记一条 Info（不含任何原始文本），
+		// 普通成功不会走到这里，所以不会给正常路径增加日志。
+		args := []any{"workspace_id", workspaceID, "project_id", projectID}
+		args = append(args, recovery.logArgs()...)
+		d.logger.Info("Refresh project overview recovered incompatible output", args...)
+	}
+	return 0, nil
 }
 
 // overviewGenerationBudget 返回单次概要生成的预算；测试可注入更短的预算。

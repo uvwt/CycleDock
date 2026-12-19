@@ -2971,7 +2971,12 @@ class CycleDockSmoke(unittest.TestCase):
         self.page.wait_for_url("**/overview/demo-project")
         expect(self.page.get_by_test_id("overview-workbench")).to_be_visible()
 
-    def test_workbench_groups_filter_preview_and_source_round_trip(self):
+    def refresh_generation(self):
+        return self.page.request.get(
+            BASE + "/api/v1/__fixture/overview-refresh"
+        ).json()["generation"]
+
+    def test_workbench_one_click_card_and_source_round_trip(self):
         self.set_overview_mode("mixed")
         self.page.goto(BASE + "/overview/demo-project")
         workbench = self.page.get_by_test_id("overview-workbench")
@@ -2984,16 +2989,23 @@ class CycleDockSmoke(unittest.TestCase):
         expect(entries.nth(1)).to_have_attribute("data-status", "pending")
         expect(entries.nth(2)).to_have_attribute("data-status", "new_reply")
 
-        # 首屏即可看到最紧急的一条；点它就地预览上下文与下一步（不离开工作台）。
+        # 首屏即可看到最紧急的一条；点一次直接进卡片，中间没有详情侧栏或预览抽屉。
         first_box = entries.nth(0).bounding_box()
         self.assertLess(first_box["y"] + first_box["height"], 860)
+        expect(self.page.get_by_test_id("overview-preview")).to_have_count(0)
+        expect(self.page.get_by_test_id("overview-preview-panel")).to_have_count(0)
+        expect(self.page.get_by_test_id("overview-preview-sheet")).to_have_count(0)
+        generation_before = self.refresh_generation()
         entries.nth(0).click()
-        preview = self.page.get_by_test_id("overview-preview")
-        expect(preview).to_contain_text("存储节点磁盘占用 92%")
-        expect(preview).to_contain_text("先确认告警，再安排清理，避免写入失败。")
-        self.assertIn("focus=ongoing_alert%3Acritical%3Aongoing-1", self.page.url)
+        self.page.wait_for_url("**/plans/demo-project/ongoing-1")
+        # 点事项既不是 AI 刷新也不是确认验收：生成次数一条都不涨。
+        self.assertEqual(self.refresh_generation(), generation_before)
+        # 返回工作台正常，筛选与全部条目都在。
+        self.page.go_back()
+        self.page.wait_for_url("**/overview/demo-project")
+        expect(self.page.get_by_test_id("overview-entry")).to_have_count(7)
 
-        # 分组联动：切到异常只剩一条，筛选写进 URL（刷新可还原）。
+        # 分组联动：切到异常只剩一条，筛选写进 URL（刷新可还原），点条也直接进卡片。
         self.page.locator('[data-testid="overview-group"][data-group="critical"]').click()
         expect(self.page.get_by_test_id("overview-entry")).to_have_count(1)
         expect(
@@ -3001,6 +3013,11 @@ class CycleDockSmoke(unittest.TestCase):
         ).to_have_attribute("aria-current", "true")
         self.assertIn("group=critical", self.page.url)
         self.page.reload()
+        expect(self.page.get_by_test_id("overview-entry")).to_have_count(1)
+        self.page.get_by_test_id("overview-entry").nth(0).click()
+        self.page.wait_for_url("**/plans/demo-project/ongoing-1")
+        self.page.go_back()
+        self.page.wait_for_url("**/overview/demo-project**")
         expect(self.page.get_by_test_id("overview-entry")).to_have_count(1)
 
         # 空分组给出空态并能一键跳到例行正常（mixed 夹具里例行正常有 2 条）。
@@ -3014,47 +3031,66 @@ class CycleDockSmoke(unittest.TestCase):
         self.page.locator('[data-testid="overview-group"][data-group="all"]').click()
         expect(self.page.get_by_test_id("overview-entry")).to_have_count(7)
 
-        # 就地预览：选中待确认那条，右侧立即显示下一步与真实执行状态。
+        # 待确认那条：一次点击进卡片，不再先看一层详情。
         self.page.get_by_test_id("overview-entry").nth(1).click()
-        preview = self.page.get_by_test_id("overview-preview")
-        expect(preview).to_contain_text("等待你放行清理脚本")
-        expect(preview).to_contain_text("运行中")
-        # 待审批卡片的状态与下一句都来自后端事实：状态标签是「待确认」，说明写明在等人工确认。
-        expect(preview).to_contain_text("待确认")
-        expect(preview).to_contain_text("挂起的设备命令在等人工确认")
-        self.assertIn("focus=", self.page.url)
-
-        # 打开卡片再返回：分组筛选与就地预览都保留。
-        self.page.get_by_test_id("overview-preview-open").click()
         self.page.wait_for_url("**/cards/demo-project/todo-1")
         self.page.go_back()
-        self.page.wait_for_url("**/overview/demo-project?**focus=**")
-        expect(self.page.get_by_test_id("overview-preview")).to_contain_text(
-            "等待你放行清理脚本"
-        )
+        self.page.wait_for_url("**/overview/demo-project**")
         expect(self.page.get_by_test_id("overview-entry")).to_have_count(7)
 
-        # 新回复可定位来源消息并高亮，返回仍保留预览。
+        # 键盘激活同一语义：焦点落在条上回车也是直接进卡片。
+        self.page.get_by_test_id("overview-entry").nth(4).focus()
+        self.page.keyboard.press("Enter")
+        self.page.wait_for_url("**/plans/demo-project/ongoing-2")
+        self.page.go_back()
+        self.page.wait_for_url("**/overview/demo-project**")
+        expect(self.page.get_by_test_id("overview-entry")).to_have_count(7)
+
+        # 搜索结果一致：命中后同样一次点击直达，返回时搜索词与列表都保留。
+        self.page.get_by_test_id("overview-search").fill("磁盘")
+        expect(self.page.get_by_test_id("overview-entry")).to_have_count(1)
+        self.page.get_by_test_id("overview-entry").nth(0).click()
+        self.page.wait_for_url("**/plans/demo-project/ongoing-1")
+        self.page.go_back()
+        self.page.wait_for_url("**/overview/demo-project**")
+        expect(self.page.get_by_test_id("overview-entry")).to_have_count(1)
+        self.page.get_by_test_id("overview-search").fill("")
+        expect(self.page.get_by_test_id("overview-entry")).to_have_count(7)
+
+        # 新回复：整条点击进卡片；卡内「回到原消息」是独立键，不冒泡进整行导航。
         self.page.get_by_test_id("overview-entry").nth(2).click()
-        self.page.get_by_test_id("overview-preview-message").click()
+        self.page.wait_for_url("**/chat/demo-project/discussion-1")
+        self.assertNotIn("event=", self.page.url)
+        self.page.go_back()
+        self.page.wait_for_url("**/overview/demo-project**")
+        self.page.locator(
+            '[data-testid="overview-entry-message"][data-key="message:discussion-1"]'
+        ).click()
         self.page.wait_for_url("**/chat/demo-project/discussion-1?event=event-2")
         self.page.locator('[data-event-id="event-2"].quote-jump-highlight').wait_for(
             state="attached"
         )
         self.page.go_back()
-        self.page.wait_for_url("**/overview/demo-project?**")
-        expect(self.page.get_by_test_id("overview-preview")).to_contain_text(
-            "服务器巡检计划有新回复"
-        )
-
-        # 搜索与分组叠加过滤。
-        self.page.get_by_test_id("overview-search").fill("磁盘")
-        expect(self.page.get_by_test_id("overview-entry")).to_have_count(1)
-        expect(self.page.get_by_test_id("overview-entry").nth(0)).to_contain_text(
-            "存储节点磁盘占用 92%"
-        )
-        self.page.get_by_test_id("overview-search").fill("")
+        self.page.wait_for_url("**/overview/demo-project**")
         expect(self.page.get_by_test_id("overview-entry")).to_have_count(7)
+        # 全程没有触发 AI 刷新。
+        self.assertEqual(self.refresh_generation(), generation_before)
+
+        # 无卡片目标的事项保持纯展示，点了不乱跳。
+        self.set_overview_mode("no_target")
+        self.page.goto(BASE + "/overview/demo-project")
+        workbench = self.page.get_by_test_id("overview-workbench")
+        workbench.wait_for()
+        no_target = self.page.locator(
+            '[data-testid="overview-entry"][data-key="note:program-1"]'
+        )
+        expect(no_target).to_have_count(1)
+        self.assertIsNone(no_target.evaluate("(el) => el.getAttribute('data-openable')"))
+        self.assertEqual(no_target.evaluate("(el) => el.tagName"), "DIV")
+        no_target.click()
+        self.assertIn("/overview/demo-project", self.page.url)
+        expect(self.page.get_by_test_id("overview-workbench")).to_be_visible()
+        self.set_overview_mode("mixed")
 
     def test_workbench_empty_state_and_ai_state_fallbacks(self):
         self.set_overview_mode("clear")
@@ -3131,7 +3167,7 @@ class CycleDockSmoke(unittest.TestCase):
         ).json()["count"]
         self.assertGreater(after, before, "后台概要轮询没有命中 /overview 接口")
 
-    def test_workbench_narrow_layout_preview_sheet_and_mobile_nav(self):
+    def test_workbench_narrow_layout_one_click_and_mobile_nav(self):
         self.set_overview_mode("mixed")
         self.page.set_viewport_size({"width": 375, "height": 812})
         self.page.goto(BASE + "/overview/demo-project")
@@ -3151,15 +3187,17 @@ class CycleDockSmoke(unittest.TestCase):
             '[data-testid="overview-group-chip"][data-group="new_reply"]'
         ).click()
         expect(self.page.get_by_test_id("overview-entry")).to_have_count(1)
-        # 点事项就地弹出底部预览，不必离开工作台。
+        # 窄屏不再弹底部预览：轻触事项直接进卡片。
+        expect(self.page.get_by_test_id("overview-preview-sheet")).to_have_count(0)
         self.page.get_by_test_id("overview-entry").nth(0).click()
-        sheet = self.page.get_by_test_id("overview-preview-sheet")
-        expect(sheet).to_be_visible()
-        expect(sheet.get_by_test_id("overview-preview-title")).to_contain_text(
-            "服务器巡检计划有新回复"
-        )
-        self.page.keyboard.press("Escape")
-        expect(sheet).to_have_count(0)
+        self.page.wait_for_url("**/chat/demo-project/discussion-1")
+        # 返回工作台正常，触屏筛选与条目都保留。
+        self.page.go_back()
+        self.page.wait_for_url("**/overview/demo-project**")
+        expect(self.page.get_by_test_id("overview-workbench")).to_be_visible()
+        expect(self.page.get_by_test_id("overview-entry")).to_have_count(1)
+        self.page.locator("[data-testid=\"overview-group-chip\"][data-group=\"all\"]").click()
+        expect(self.page.get_by_test_id("overview-entry")).to_have_count(7)
         # 手机抽屉里的底部导航也能在工作台与主聊天之间切换。
         self.page.get_by_role("button", name="打开侧栏").click()
         mobile_nav = self.page.get_by_role("navigation", name="工作区导航")
