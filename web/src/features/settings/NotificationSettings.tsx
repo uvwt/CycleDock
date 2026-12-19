@@ -3,6 +3,10 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Field } from "../../shared/ui/components";
 import {
+  useNotificationPreferences,
+  useNotificationPreferencesMutation,
+} from "../../shared/lib/useNotificationPreferences";
+import {
   disableNotifications,
   enableNotifications,
   homeScreenRequired,
@@ -16,6 +20,10 @@ export function NotificationSettings() {
   const { t } = useTranslation();
   const enabled = useNotificationsEnabled();
   const pushPublicKey = usePushPublicKey();
+  const notificationPrefs = useNotificationPreferences();
+  const saveNotificationPrefs = useNotificationPreferencesMutation();
+  const todoCompletionEnabled =
+    notificationPrefs.data?.todo_completion_notifications_enabled ?? false;
   const [pending, setPending] = useState(false);
   const [permission, setPermission] = useState(() =>
     notificationsSupported() ? Notification.permission : "denied",
@@ -54,6 +62,7 @@ export function NotificationSettings() {
   }
 
   return (
+    <>
     <Field label={t("浏览器通知")}>
       <div className="space-y-2">
         <div className="flex min-h-8 items-center justify-between gap-4">
@@ -107,5 +116,39 @@ export function NotificationSettings() {
           )}
       </div>
     </Field>
+    <Field label={t("待办完成/待验收通知")}>
+      <div className="space-y-2">
+        <div className="flex min-h-8 items-center justify-between gap-4">
+          <span className="text-sm text-muted-foreground">
+            {t(todoCompletionEnabled ? "默认开启" : "默认关闭")}
+          </span>
+          <button
+            type="button"
+            role="switch"
+            data-testid="workspace-todo-notification-switch"
+            aria-label={t("待办完成/待验收通知")}
+            aria-checked={todoCompletionEnabled}
+            disabled={notificationPrefs.isLoading || saveNotificationPrefs.isPending}
+            onClick={() => saveNotificationPrefs.mutate(!todoCompletionEnabled)}
+            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:cursor-not-allowed disabled:opacity-40 ${
+              todoCompletionEnabled ? "bg-primary" : "bg-muted-foreground/30"
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className={`block size-5 rounded-full bg-white shadow-sm transition-transform ${
+                todoCompletionEnabled ? "translate-x-5" : "translate-x-0.5"
+              }`}
+            />
+          </button>
+        </div>
+        <p className="text-sm text-muted-foreground">
+          {t(
+            "待办完成或进入待验收默认不发通知，减少重复提醒；失败、超时、连续失败熔断和待人工确认的工具审批始终保留。定时任务巡检、聊天回复与站内状态不受影响。单张待办卡可在卡片详情或菜单里单独覆盖此默认。",
+          )}
+        </p>
+      </div>
+    </Field>
+    </>
   );
 }

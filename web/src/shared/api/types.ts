@@ -47,6 +47,10 @@ export type Project = {
   created_at: string;
   updated_at: string;
 };
+export type NotificationPreferences = {
+  todo_completion_notifications_enabled: boolean;
+};
+
 export type CardKind = "discussion" | "todo" | "ongoing";
 export type TodoState = "todo" | "working" | "review" | "done";
 export type OngoingState = "active" | "paused" | "archived";
@@ -81,6 +85,8 @@ export type Card = {
   attachments?: AttachmentMeta[];
   pinned_at?: string;
   notifications_muted?: boolean;
+  /** 待办完成/待验收通知的卡片级覆盖：default 跟随工作区默认，on/off 显式覆盖。 */
+  todo_notification_mode?: "default" | "on" | "off";
   builtin_agent_enabled?: boolean;
   /** Ongoing 卡已保存的巡检判定条件（自然语言一句话）；未配置为 null/缺省。 */
   checkin_disabled?: boolean;

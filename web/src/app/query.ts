@@ -17,6 +17,7 @@ export const keys = {
   agent: ["agent-settings"] as const,
   toolGuard: ["tool-guard"] as const,
   agentStatus: ["agent-status"] as const,
+  notificationPreferences: ["notification-preferences"] as const,
   auth: ["model-auth"] as const,
   authorizedAIClients: ["authorized-ai-clients"] as const,
   models: (provider: string, credentialID = "") =>

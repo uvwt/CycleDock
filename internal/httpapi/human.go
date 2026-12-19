@@ -44,6 +44,8 @@ func (api *API) mountHumanRoutes(r chi.Router) {
 
 	r.Get("/cards/updates/stream", api.streamCardUpdates)
 	r.Get("/notifications/push", api.getPushConfig)
+	r.Get("/notifications/preferences", api.getNotificationPreferences)
+	r.Put("/notifications/preferences", api.setNotificationPreferences)
 	r.Put("/notifications/push/subscription", api.savePushSubscription)
 	r.Delete("/notifications/push/subscription", api.deletePushSubscription)
 	r.Post("/notifications/push/presence", api.touchPushPresence)
@@ -189,10 +191,11 @@ type cardResponse struct {
 	// PreferredReasoningEffort 是该卡会话级思考强度覆盖，空串表示跟随路由默认。
 	PreferredReasoningEffort string `json:"preferred_reasoning_effort"`
 	// ReasoningLevels 是当前生效模型可选的档位，输入框选择器只列这些值；为空表示该模型没有档位证据。
-	ReasoningLevels     []string   `json:"reasoning_levels,omitempty"`
-	PinnedAt            *time.Time `json:"pinned_at,omitempty"`
-	NotificationsMuted  bool       `json:"notifications_muted"`
-	BuiltinAgentEnabled bool       `json:"builtin_agent_enabled"`
+	ReasoningLevels      []string   `json:"reasoning_levels,omitempty"`
+	PinnedAt             *time.Time `json:"pinned_at,omitempty"`
+	NotificationsMuted   bool       `json:"notifications_muted"`
+	TodoNotificationMode string     `json:"todo_notification_mode"`
+	BuiltinAgentEnabled  bool       `json:"builtin_agent_enabled"`
 	// CheckinCriteria 是 Ongoing 卡的巡检判定条件（自然语言），未配置时返回 null。
 	CheckinCriteria *string   `json:"checkin_criteria"`
 	CheckinDisabled bool      `json:"checkin_disabled"`
@@ -1358,13 +1361,26 @@ func (api *API) toggleCardNotifications(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var request struct {
-		Muted bool `json:"muted"`
+		Muted                *bool   `json:"muted"`
+		TodoNotificationMode *string `json:"todo_notification_mode"`
 	}
 	if !decodeJSON(w, r, &request) {
 		return
 	}
+	if request.Muted == nil && request.TodoNotificationMode == nil {
+		writeError(w, http.StatusBadRequest, "invalid_notification_preferences", "muted or todo_notification_mode is required")
+		return
+	}
+	if request.TodoNotificationMode != nil {
+		mode, err := store.NormalizeTodoNotificationMode(*request.TodoNotificationMode)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_notification_preferences", "unsupported todo_notification_mode")
+			return
+		}
+		request.TodoNotificationMode = &mode
+	}
 	identity := identityFromRequest(r)
-	card, err := api.store.SetCardNotificationsMuted(r.Context(), identity.WorkspaceID, cardID, request.Muted)
+	card, err := api.store.SetCardNotificationPreferences(r.Context(), identity.WorkspaceID, cardID, request.Muted, request.TodoNotificationMode)
 	if err != nil {
 		api.handleError(w, err)
 		return
@@ -2168,11 +2184,19 @@ func applyCardReadState(response *cardResponse, state store.CardReadState) {
 	response.Unread = &unread
 }
 
+func todoNotificationModeOrDefault(mode string) string {
+	if mode == "" {
+		return store.TodoNotificationModeDefault
+	}
+	return mode
+}
+
 func cardToResponse(card db.Card) cardResponse {
 	response := cardResponse{
 		ID: card.ID.String(), ProjectID: card.ProjectID.String(), Kind: card.Kind,
 		Title: card.Title, Description: card.Description,
 		NotificationsMuted:       card.NotificationsMuted,
+		TodoNotificationMode:     todoNotificationModeOrDefault(card.TodoNotificationMode),
 		BuiltinAgentEnabled:      card.BuiltinAgentEnabled,
 		CheckinDisabled:          card.CheckinDisabled,
 		PreferredReasoningEffort: card.PreferredReasoningEffort,
@@ -2237,10 +2261,11 @@ func cardSummaryToResponse(card db.ListProjectCardSummariesRow) cardResponse {
 	response := cardResponse{
 		ID: card.ID.String(), ProjectID: card.ProjectID.String(), Kind: card.Kind,
 		Title: card.Title, Description: card.Description,
-		NotificationsMuted:  card.NotificationsMuted,
-		BuiltinAgentEnabled: card.BuiltinAgentEnabled,
-		CheckinDisabled:     card.CheckinDisabled,
-		Health:              card.Health, CreatedAt: card.CreatedAt.Time, UpdatedAt: card.UpdatedAt.Time,
+		NotificationsMuted:   card.NotificationsMuted,
+		TodoNotificationMode: todoNotificationModeOrDefault(card.TodoNotificationMode),
+		BuiltinAgentEnabled:  card.BuiltinAgentEnabled,
+		CheckinDisabled:      card.CheckinDisabled,
+		Health:               card.Health, CreatedAt: card.CreatedAt.Time, UpdatedAt: card.UpdatedAt.Time,
 		LatestMessageSequence:    &latestMessageSequence,
 		LastReadMessageSequence:  &lastReadMessageSequence,
 		MarkedUnread:             &markedUnread,

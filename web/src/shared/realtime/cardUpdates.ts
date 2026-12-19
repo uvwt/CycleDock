@@ -20,6 +20,9 @@ export type CardUpdate = {
   notifications_muted?: boolean;
   builtin_agent_enabled?: boolean;
   notification_suppressed?: boolean;
+  todo_notification_mode?: "default" | "on" | "off";
+  todo_completion_notifications_enabled?: boolean;
+  todo_completion_notification?: boolean;
 };
 
 export function hasCardSnapshotChanged(
@@ -42,9 +45,14 @@ export function cardNotificationBody(
     return "";
   }
   const isToolApproval = card.notification_kind === "tool_approval";
+  const todoCompletionDisabled =
+    card.todo_completion_notification === true &&
+    card.todo_completion_notifications_enabled !== true;
   if (
     !isToolApproval &&
-    (card.notifications_muted || card.notification_suppressed)
+    (card.notifications_muted ||
+      card.notification_suppressed ||
+      todoCompletionDisabled)
   ) {
     return "";
   }

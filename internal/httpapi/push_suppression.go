@@ -11,13 +11,27 @@ import (
 	"github.com/uvwt/CycleDock/internal/store"
 )
 
-// shouldSuppressCardNotification 判断本次卡片更新是否应静默推进推送快照而不发送 Web Push。
-// 卡片静音或监督回调静默收口都会抑制普通消息推送，但待人工确认工具审批（tool_approval）始终穿透静音与静默收口。
-func shouldSuppressCardNotification(update cardUpdate) bool {
+// cardPushSuppressionReason 返回本次卡片更新被静默的原因；空字符串表示允许通知。
+// 优先级：工具审批始终穿透；随后依次检查旧卡静音、Todo 完成通知默认偏好、监督回调静默收口。
+func cardPushSuppressionReason(update cardUpdate) string {
 	if update.NotificationKind == "tool_approval" {
-		return false
+		return ""
 	}
-	return update.NotificationsMuted || update.NotificationSuppressed
+	if update.NotificationsMuted {
+		return "muted"
+	}
+	if update.TodoCompletionNotification && !update.TodoCompletionNotificationsEnabled {
+		return "todo_completion_disabled"
+	}
+	if update.NotificationSuppressed {
+		return "supervisor_callback"
+	}
+	return ""
+}
+
+// shouldSuppressCardNotification 判断本次卡片更新是否应静默推进推送快照而不发送 Web Push。
+func shouldSuppressCardNotification(update cardUpdate) bool {
+	return cardPushSuppressionReason(update) != ""
 }
 
 type discussionNotificationInfo struct {
@@ -92,13 +106,21 @@ func (api *API) applySupervisorNotificationSuppressionBatch(
 	}
 
 	var (
-		candidates      []supervisorCandidate
-		reviewCardIDs   []uuid.UUID
-		supervisorIDSet = make(map[uuid.UUID]struct{})
-		callbackKeySet  = make(map[string]struct{})
+		candidates          []supervisorCandidate
+		reviewCardIDs       []uuid.UUID
+		classificationCards = make(map[uuid.UUID]struct{})
+		supervisorIDSet     = make(map[uuid.UUID]struct{})
+		callbackKeySet      = make(map[string]struct{})
 	)
 
 	for _, row := range rows {
+		if row.kind == string(domain.CardKindTodo) &&
+			row.eventType == "message" &&
+			row.messageType != "choice" &&
+			row.messageSeq > 0 &&
+			(row.todoState == string(domain.TodoStateReview) || row.todoState == string(domain.TodoStateDone)) {
+			classificationCards[row.cardID] = struct{}{}
+		}
 		if row.pendingApprovalCount > 0 || row.eventType == "tool_approval" {
 			continue
 		}
@@ -153,13 +175,25 @@ func (api *API) applySupervisorNotificationSuppressionBatch(
 		}
 	}
 
-	if len(candidates) == 0 {
+	if len(candidates) == 0 && len(classificationCards) == 0 {
 		return nil
 	}
 
 	type reviewTransition struct {
 		seq       int64
 		attemptID uuid.NullUUID
+	}
+	for id := range classificationCards {
+		found := false
+		for _, existing := range reviewCardIDs {
+			if existing == id {
+				found = true
+				break
+			}
+		}
+		if !found {
+			reviewCardIDs = append(reviewCardIDs, id)
+		}
 	}
 	reviewByCard := make(map[uuid.UUID]reviewTransition, len(reviewCardIDs))
 	if len(reviewCardIDs) > 0 {
@@ -268,6 +302,47 @@ WHERE workspace_id = $1
 			HasFailureCallback:        cand.failureKey != "" && hasFailure,
 		}
 		updates[cand.row.updateIdx].NotificationSuppressed = isSupervisorNotificationSuppressed(facts)
+	}
+
+	for _, row := range rows {
+		update := &updates[row.updateIdx]
+		// 统一判定本次触发的分类与去重键：审批与失败/超时是紧急通知，默认保留；
+		// Todo 进入待验收/完成只在开关打开时通知，其余普通消息不受影响。
+		switch {
+		case update.NotificationKind == "tool_approval":
+			update.NotificationUrgent = true
+			approvalID := update.LatestApprovalID
+			if approvalID == "" {
+				approvalID = update.EventSequence
+			}
+			update.NotificationTriggerKey = "tool-approval:" + update.ID + ":" + approvalID
+		case (update.AttemptStatus == string(domain.AttemptStatusFailed) || update.AttemptStatus == string(domain.AttemptStatusExpired)) && update.LatestAttemptID != "":
+			update.NotificationUrgent = true
+			update.NotificationTriggerKey = "attempt-failure:" + update.ID + ":" + update.LatestAttemptID
+		default:
+			rt := reviewByCard[row.cardID]
+			facts := cardNotificationFacts{
+				CardID:           row.cardID,
+				Kind:             row.kind,
+				TodoState:        row.todoState,
+				EventType:        row.eventType,
+				MessageType:      row.messageType,
+				MessageSeq:       row.messageSeq,
+				MessageAttemptID: row.messageAttemptID,
+				ReviewEventSeq:   rt.seq,
+				ReviewAttemptID:  rt.attemptID,
+			}
+			if row.kind == string(domain.CardKindTodo) &&
+				row.eventType == "message" &&
+				row.messageType != "choice" &&
+				(row.todoState == string(domain.TodoStateReview) || row.todoState == string(domain.TodoStateDone)) &&
+				isReviewTransitionMessage(facts) {
+				update.TodoCompletionNotification = true
+				update.NotificationTriggerKey = "todo-review:" + update.ID + ":" + strconv.FormatInt(rt.seq, 10)
+			} else {
+				update.NotificationTriggerKey = "message:" + update.ID + ":" + update.EventSequence
+			}
+		}
 	}
 	return nil
 }
