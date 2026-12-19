@@ -617,6 +617,10 @@ type Completion struct {
 	ToolCalls     []ToolCall
 	Usage         *TokenUsage
 	ResponseModel string
+	// FinishReason 是上游给出的结束原因（例如 stop / length / content_filter）。
+	// 它区分「模型正常写完」和「被输出上限截断」：两者都会返回部分正文，
+	// 不记录这一项时，截断只能在下游以「内容不合规」的形式暴露，无法归因。
+	FinishReason string
 }
 
 type APIError struct {
@@ -973,7 +977,8 @@ func (c *Client) Complete(
 		var decoded struct {
 			Model   string `json:"model"`
 			Choices []struct {
-				Message struct {
+				FinishReason string `json:"finish_reason"`
+				Message      struct {
 					Content          string     `json:"content"`
 					ReasoningContent string     `json:"reasoning_content"`
 					Reasoning        string     `json:"reasoning"`
@@ -994,6 +999,7 @@ func (c *Client) Complete(
 			ToolCalls:     decoded.Choices[0].Message.ToolCalls,
 			Usage:         decoded.Usage.toTokenUsage(),
 			ResponseModel: strings.TrimSpace(decoded.Model),
+			FinishReason:  strings.TrimSpace(decoded.Choices[0].FinishReason),
 		}, nil
 	}
 }
