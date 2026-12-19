@@ -533,7 +533,18 @@ base AS MATERIALIZED (
           AND (
             COALESCE(e.message->>'end_turn', '') = 'true'
             OR COALESCE(e.message->>'type', '') = 'choice'
-            OR COALESCE(la.latest_attempt_status, '') IN ('completed', 'failed')
+            -- 消息是否“已定稿”只看它自己所属的 Attempt：运行中的 Attempt 只放行显式收尾的气泡，
+            -- Attempt 结束后最后一条气泡才成为卡片摘要。不能借用卡片最新 Attempt 的状态做代理：
+            -- 同一张卡的两个 Attempt 可能落在同一个毫秒（SQLite 精度只到毫秒），此时“最新 Attempt”
+            -- 会退化成 UUID 随机序，把运行中的中间气泡误判成已定稿。
+            OR EXISTS (
+              SELECT 1
+              FROM turn_attempts na
+              WHERE na.workspace_id = e.workspace_id
+                AND na.card_id = e.card_id
+                AND na.id = e.attempt_id
+                AND na.status IN ('completed', 'failed')
+            )
           )
         )
         OR (
@@ -664,7 +675,16 @@ WITH card_base AS (
             AND (
               COALESCE(json_extract(e.message, '$.end_turn'), 0) IN (1, 'true')
               OR COALESCE(json_extract(e.message, '$.type'), '') = 'choice'
-              OR COALESCE(la.latest_attempt_status, '') IN ('completed', 'failed')
+              -- 与 PostgreSQL 路径一致：气泡是否“已定稿”只看它自己所属的 Attempt，
+              -- 不借用卡片最新 Attempt 的状态，避免同毫秒创建的两个 Attempt 随机决定预览。
+              OR EXISTS (
+                SELECT 1
+                FROM turn_attempts na
+                WHERE na.workspace_id = e.workspace_id
+                  AND na.card_id = e.card_id
+                  AND na.id = e.attempt_id
+                  AND na.status IN ('completed', 'failed')
+              )
             )
           )
           OR (
