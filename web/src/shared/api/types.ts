@@ -293,7 +293,7 @@ export type CardTimelinePaged = {
 };
 
 /**
- * 快速切换「最近聊过」的一行：会话 + 当前用户本人最后那条可见消息。
+ * 快速切换「最近」的一行：会话 + 当前用户本人最后那条可见消息。
  * sequence/message_id 指向 Timeline 里真实存在的事件，用来定位回原对话。
  */
 export type RecentChat = {

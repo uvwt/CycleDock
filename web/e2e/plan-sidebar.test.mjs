@@ -534,7 +534,7 @@ test("PlanSidebar SSR 渲染：顶栏搜索与总览可见、运行中胶囊降�
   assert.ok(htmlPausedActive.includes("已暂停"));
 });
 
-test("快速切换器 Tab 顺序严格满足 焦点 -> 最近聊过 -> 讨论 -> 定时 排在前四位", () => {
+test("快速切换器 Tab 顺序严格满足 焦点 -> 最近 -> 讨论 -> 定时 排在前四位", () => {
   assert.equal(QUICK_SWITCHER_TAB_ORDER[0], "focus");
   assert.equal(QUICK_SWITCHER_TAB_ORDER[1], "recent");
   assert.equal(QUICK_SWITCHER_TAB_ORDER[2], "discussion");

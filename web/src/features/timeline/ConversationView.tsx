@@ -268,9 +268,9 @@ export type ChoiceSelection = {
 };
 
 const MAX_QUOTE_JUMP_HISTORY_PAGES = 10;
-/** 「最近聊过」定位本人发言的回溯页数上限：定时任务会堆很多非本人消息，需要比引用跳转更大的预算。 */
+/** 「最近」定位本人发言的回溯页数上限：定时任务会堆很多非本人消息，需要比引用跳转更大的预算。 */
 const MAX_RECENT_CHAT_ANCHOR_PAGES = 60;
-/** 「最近聊过」定位时给卡片详情里 has_more_before 留的到位时间；到点仍找不到才判为找不到。 */
+/** 「最近」定位时给卡片详情里 has_more_before 留的到位时间；到点仍找不到才判为找不到。 */
 const FOCUS_MESSAGE_SETTLE_MS = 500;
 
 type ExecutionActions = {
@@ -1613,7 +1613,7 @@ export function ConversationView({
   unreadDividerAfterSequence?: number | null;
   /** 向外同步消息列表是否接近底部，供翻看历史时判断新到消息是否触发未读分隔符。 */
   onNearBottomChange?: (nearBottom: boolean) => void;
-  /** 「最近聊过」点选带来的定位请求：回到本人那条发言并把视图居中，而不是停在最新消息。 */
+  /** 「最近」点选带来的定位请求：回到本人那条发言并把视图居中，而不是停在最新消息。 */
   focusMessage?: { eventID: string; nonce: string } | null;
   /** 首页概要深链带来的来源消息 ID：会话首次出现消息后定位并高亮一次。 */
   initialJumpEventID?: string;
@@ -2213,7 +2213,7 @@ export function ConversationView({
     [findEventElement, flashTargetMessage, t],
   );
 
-  // 「最近聊过」点选进来：先把吸底状态让出来，再定位本人那条发言。
+  // 「最近」点选进来：先把吸底状态让出来，再定位本人那条发言。
   // 复用引用跳转的查找逻辑，因此即使消息还没被加载进首屏也能往回翻页找回，
   // 也不受「打开会话一律停在最新消息」的吸底逻辑覆盖。
   const focusMessageEventID = focusMessage?.eventID ?? "";

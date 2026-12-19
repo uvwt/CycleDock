@@ -2332,7 +2332,7 @@ class CycleDockSmoke(unittest.TestCase):
                 }
             )
 
-        # 有本人发言记录，「最近聊过」才有内容可检查：旧实现此时会在标签上显示条数
+        # 有本人发言记录，「最近」才有内容可检查：旧实现此时会在标签上显示条数
         mock_recent_chats = [
             {
                 "card_id": "todo-1",
@@ -2360,14 +2360,21 @@ class CycleDockSmoke(unittest.TestCase):
                 lambda route: route.fulfill(json=mock_cards),
             )
 
-        def check_tabs(panel):
+        def check_tabs(panel, recent_label="最近", other_labels=None):
             expect(panel.locator("[data-switcher-card-row]")).to_have_count(2)
             recent = panel.locator('[data-switcher-tab="recent"]')
-            expect(recent).to_have_text("最近聊过")
+            expect(recent).to_have_text(recent_label)
+            expect(recent).to_have_accessible_name(recent_label)
+            box = recent.bounding_box()
+            self.assertIsNotNone(box)
+            self.assertGreaterEqual(box["width"], 24)
+            self.assertGreaterEqual(box["height"], 24)
             expect(recent.locator("svg")).to_have_count(1)
             expect(recent.locator(":scope > *")).to_have_count(2)  # 只有图标和名称
-            for tab, text in [("focus", "焦点13"), ("discussion", "讨论1"),
-                              ("ongoing", "定时任务1"), ("working", "进行中11")]:
+            for tab, text in (other_labels or [
+                ("focus", "焦点13"), ("discussion", "讨论1"),
+                ("ongoing", "定时任务1"), ("working", "进行中11"),
+            ]):
                 expect(panel.locator(f'[data-switcher-tab="{tab}"]')).to_have_text(text)
 
         mock_switcher(self.page)
@@ -2381,9 +2388,9 @@ class CycleDockSmoke(unittest.TestCase):
 
         search_input = switcher.get_by_label("搜索卡片标题或描述...")
         expect(search_input).to_be_focused()
-        # 「最近聊过」只显示图标与名称，有内容也不带数字角标；其他标签计数照旧
+        # 「最近」只显示图标与名称，有内容也不带数字角标；其他标签计数照旧
         expect(switcher.locator('[data-switcher-tab="recent"]')).to_have_text(
-            "最近聊过"
+            "最近"
         )
         hints = switcher.locator('[data-switcher-keyboard-hints="true"]')
         expect(hints).to_be_visible()
@@ -2427,7 +2434,7 @@ class CycleDockSmoke(unittest.TestCase):
         self.assertGreater(scroll_top, 0)
 
         # 3. 搜索框为空时 ← / → 循环切换顶部 Tab，并重置高亮到新 Tab 首项
-        # 顶部顺序固定为 焦点 → 最近聊过 → 讨论 → 定时：先在「最近聊过」停一拍，
+        # 顶部顺序固定为 焦点 → 最近 → 讨论 → 定时：先在「最近」停一拍，
         # 本人最后发言最新的 todo-1 排在首项并高亮。
         self.page.keyboard.press("ArrowRight")
         expect(switcher.locator('[data-switcher-tab="recent"]')).to_have_attribute(
@@ -2509,7 +2516,7 @@ class CycleDockSmoke(unittest.TestCase):
                 "el => el.scrollWidth > el.clientWidth + 1"
             )
             self.assertFalse(overflow)
-            # 点选「最近聊过」的行：核对实际高亮的消息 ID，滚动位置不在此断言范围内
+            # 点选「最近」的行：核对实际高亮的消息 ID，滚动位置不在此断言范围内
             mswitcher.locator('[data-switcher-card-row="todo-1"]').click()
             mpage.wait_for_url("**/cards/demo-project/todo-1")
             expect(mpage.locator("#event-event-9")).to_have_class(
@@ -2518,6 +2525,45 @@ class CycleDockSmoke(unittest.TestCase):
             self.assertEqual(merrors, [], "Browser JS errors on mobile quick switcher")
         finally:
             mobile_ctx.close()
+
+        # 7. 英文界面：「最近」显示为 Recent，无障碍名称一致、无数量，点选仍定位原消息
+        en_ctx = self.browser.new_context(
+            viewport={"width": 1280, "height": 860},
+        )
+        try:
+            epage = en_ctx.new_page()
+            eerrors = []
+            epage.on("pageerror", lambda error: eerrors.append(str(error)))
+            epage.add_init_script(
+                "localStorage.setItem('cycledock.language', 'en')"
+            )
+            mock_switcher(epage)
+            epage.goto(BASE + "/chat")
+            epage.get_by_role(
+                "heading", name="What would you like to move forward today?"
+            ).wait_for()
+            epage.keyboard.press("Control+k")
+            eswitcher = epage.get_by_role("dialog")
+            eswitcher.wait_for()
+            eswitcher.locator('[data-switcher-tab="recent"]').click()
+            check_tabs(
+                eswitcher,
+                "Recent",
+                [
+                    ("focus", "Focus13"),
+                    ("discussion", "Discussion1"),
+                    ("ongoing", "Scheduled tasks1"),
+                    ("working", "Working11"),
+                ],
+            )
+            eswitcher.locator('[data-switcher-card-row="todo-1"]').click()
+            epage.wait_for_url("**/cards/demo-project/todo-1")
+            expect(epage.locator("#event-event-9")).to_have_class(
+                re.compile(r"quote-jump-highlight")
+            )
+            self.assertEqual(eerrors, [], "Browser JS errors on English quick switcher")
+        finally:
+            en_ctx.close()
 
     def test_card_builtin_agent_switch_flow(self):
         # 创建独立待办卡验证单卡开关，避免污染共享的 todo-1 夹具状态。

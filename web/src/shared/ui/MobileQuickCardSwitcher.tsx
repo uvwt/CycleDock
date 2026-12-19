@@ -99,7 +99,7 @@ import {
   stepSwitcherTab,
 } from "../lib/quick-switcher-keyboard";
 
-/** 「最近聊过」点选时要回到的本人发言位置：Timeline 事件 ID 与事件序号。 */
+/** 「最近」点选时要回到的本人发言位置：Timeline 事件 ID 与事件序号。 */
 type RecentChatFocus = { eventID: string; sequence: number };
 
 export interface QuickCardSwitcherTriggerProps {
@@ -370,7 +370,7 @@ export function QuickCardSwitcherModal({
   });
   const mainDiscussionID = mainDiscussion.data?.id || "";
 
-  // 「最近聊过」和卡片列表是两条独立查询：面板打开时才拉取本人发言，
+  // 「最近」和卡片列表是两条独立查询：面板打开时才拉取本人发言，
   // 不在每次卡片列表刷新时额外增加请求。
   const recentChatsQuery = useQuery({
     queryKey: keys.recentChats(projectID),
@@ -437,7 +437,7 @@ export function QuickCardSwitcherModal({
           : targetCard.kind === "ongoing"
             ? `/plans/${targetCard.project_id}/${targetCard.id}`
             : `/cards/${targetCard.project_id}/${targetCard.id}`;
-      // 「最近聊过」要回到本人那条发言：把定位随导航带过去，
+      // 「最近」要回到本人那条发言：把定位随导航带过去，
       // 会话页据此在时间线里找回它，而不是照常停在最新消息。
       navigate(
         path,
@@ -454,7 +454,7 @@ export function QuickCardSwitcherModal({
   );
 
   // 所有入口（鼠标点选、键盘、悬停跳转）统一走这里：
-  // 「最近聊过」带上本人最后一条发言的位置，其余 Tab 维持原有直接跳转。
+  // 「最近」带上本人最后一条发言的位置，其余 Tab 维持原有直接跳转。
   const handleActivateCard = useCallback(
     (targetCard: Card) => {
       const chat =
@@ -620,7 +620,7 @@ export function QuickCardSwitcherModal({
       },
       {
         id: "recent",
-        label: t("最近聊过"),
+        label: t("最近"),
         icon: History,
         colorClasses:
           "data-[state=active]:text-teal-600 dark:data-[state=active]:text-teal-400",
@@ -1241,7 +1241,7 @@ export function QuickCardSwitcherModal({
                 const cardIndex = visibleCardIndexMap.get(card.id);
                 const isHighlighted =
                   cardIndex !== undefined && cardIndex === highlightedIndex;
-                // 「最近聊过」的每一行都带本人那条发言的预览与时间；
+                // 「最近」的每一行都带本人那条发言的预览与时间；
                 // 其它 Tab 仍按原样只显示标题。
                 const recentChat =
                   activeTab === "recent"
