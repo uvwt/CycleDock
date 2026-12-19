@@ -114,6 +114,7 @@ export type ToolApproval = {
   scope_target?: string;
   scope_label?: string;
   allow_session_whitelist?: boolean;
+  purpose?: string;
   status: "pending" | "approved" | "rejected" | "superseded";
   resolution_comment?: string;
   resolved_at?: string;
@@ -276,6 +277,7 @@ export type CardDeviceUsagePage = {
     observed_at: string;
     status: "succeeded" | "failed";
     duration_ms: number;
+    purpose?: string;
     attempt_status: string;
     error_summary?: string;
     turn_id: string;
@@ -909,18 +911,14 @@ export type QRConnectSession = {
   updated_at: string;
 };
 
-// 首页「概要」：程序核实的待处理事实 + 最近一次可信的 AI 短摘要。
+// 首页「概要」：程序核实的当前事实 + AI 受控编排（只在事实指纹一致时生效）。
 export type OverviewState =
   | "ready"
   | "outdated"
   | "generating"
   | "failed"
   | "no_model";
-export type OverviewItemCategory =
-  | "alert"
-  | "approval"
-  | "review"
-  | "message";
+export type OverviewItemCategory = "alert" | "approval" | "review" | "message" | "activity";
 export type OverviewItemStatus =
   | "critical"
   | "warning"
@@ -928,6 +926,96 @@ export type OverviewItemStatus =
   | "review"
   | "new_reply";
 export type OverviewItemUrgency = "critical" | "high" | "normal" | "low";
+/** 受控组件 ID：由后端注册表定义，前端只认识这些组件；未知值不渲染。 */
+export type OverviewComponentID =
+  | "summary"
+  | "stat_strip"
+  | "attention_list"
+  | "checkin_board"
+  | "running_list"
+  | "routine_list"
+  | "text_block"
+  | "bullet_list"
+  | "timeline"
+  | "metric_card"
+  | "progress_card";
+export type OverviewEmphasis = "hero" | "primary" | "secondary" | "compact";
+/** 受控摆放枚举：跨整行/半栏、高矮档位；窄屏半栏自动降为整行。 */
+export type OverviewWidth = "full" | "half";
+export type OverviewHeight = "short" | "normal" | "tall";
+export type OverviewMetricTone = "critical" | "warning" | "info" | "neutral" | "ok";
+/** 后端算出的单数字卡值：模型只能选键，数值永远来自后端。 */
+export type OverviewMetric = { key: string; value: number; tone: OverviewMetricTone | string };
+/** 后端算出的进度/计时卡：ratio 带百分比，elapsed 是已持续时长。 */
+export type OverviewProgress = {
+  key: string;
+  kind: "ratio" | "elapsed" | string;
+  percent?: number;
+  value: string;
+  total?: string;
+};
+export type OverviewActionID = "open_card" | "open_message";
+/** 后端按当前数据实时解析出的状态：关闭巡检不返回旧 health，已确认归为 acknowledged。 */
+export type OverviewResolvedStatus =
+  | "critical"
+  | "warning"
+  | "acknowledged"
+  | "pending"
+  | "review"
+  | "new_reply"
+  | "running"
+  | "queued"
+  | "healthy"
+  | "disabled"
+  | "unknown"
+  | "note";
+export type OverviewSectionItem = {
+  key: string;
+  kind: "attention" | "checkin" | "running" | "routine";
+  category?: OverviewItemCategory;
+  status: OverviewResolvedStatus | string;
+  urgency?: OverviewItemUrgency | string;
+  title: string;
+  detail?: string;
+  card_id?: string;
+  card_kind?: CardKind;
+  message_event_id?: string;
+  updated_at?: string;
+  execution_status?: string;
+  execution_started_at?: string;
+  checkin_at?: string;
+  checkin_disabled?: boolean;
+  ai_refined?: boolean;
+  actions: OverviewActionID[];
+};
+export type OverviewSection = {
+  component: OverviewComponentID;
+  emphasis: OverviewEmphasis;
+  width?: OverviewWidth | string;
+  height?: OverviewHeight | string;
+  title: string;
+  hint?: string;
+  /** 自由文本块正文（受限 Markdown，后端已校验，前端仍按白名单渲染）。 */
+  body?: string;
+  /** 要点列表（受限 Markdown 行内片段）。 */
+  bullets?: string[];
+  metric?: OverviewMetric;
+  progress?: OverviewProgress;
+  ai_sourced: boolean;
+  items: OverviewSectionItem[];
+};
+export type OverviewCounts = {
+  critical: number;
+  warning: number;
+  pending_approvals: number;
+  review: number;
+  new_replies: number;
+  running: number;
+  checkin_total: number;
+  checkin_alerts: number;
+  routine_healthy: number;
+  attention_total: number;
+};
 export type ProjectOverviewItem = {
   key: string;
   category: OverviewItemCategory;
@@ -945,9 +1033,17 @@ export type ProjectOverview = {
   state: OverviewState;
   error_code?: string;
   summary: string;
-  summary_source: "ai" | "fallback";
+  summary_source: "ai" | "program";
   generated_at?: string;
+  facts_as_of?: string;
   refreshing: boolean;
+  layout: {
+    version: number;
+    source: "ai" | "program";
+    intro?: string;
+    sections: OverviewSection[];
+  };
+  counts: OverviewCounts;
   items: ProjectOverviewItem[];
   routine: {
     healthy_ongoings: Array<{ card_id: string; title: string }>;

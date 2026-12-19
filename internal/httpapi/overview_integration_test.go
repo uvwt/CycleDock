@@ -76,8 +76,21 @@ func TestProjectOverviewEndpoint_NoModelFallbackAndWorkspaceIsolation(t *testing
 		t.Fatalf("overview status=%d body=%s", resp.Code, resp.Body.String())
 	}
 	view := decodeOverviewView(t, resp.Body.Bytes())
-	if view.State != overview.StateNoModel || view.SummarySource != "fallback" || view.Summary != "" {
-		t.Fatalf("expected no_model fallback, got %+v", view)
+	if view.State != overview.StateNoModel || view.SummarySource != overview.SummarySourceProgram || view.Layout.Source != overview.LayoutSourceProgram {
+		t.Fatalf("expected no_model program fallback, got %+v", view)
+	}
+	if view.Summary != "1 项巡检异常待处理，1 项任务待验收。" || view.GeneratedAt != nil {
+		t.Fatalf("no-model summary must be factual and have no AI timestamp: %+v", view)
+	}
+	if view.Counts.Critical != 1 || view.Counts.Review != 1 || view.Counts.CheckinTotal != 2 || view.Counts.RoutineHealthy != 1 {
+		t.Fatalf("program counts wrong: %+v", view.Counts)
+	}
+	sections := make([]string, 0)
+	for _, section := range view.Layout.Sections {
+		sections = append(sections, section.Component+":"+section.Title)
+	}
+	if len(sections) < 4 || sections[1] != "attention_list:需要处理的异常" {
+		t.Fatalf("program layout order wrong: %v", sections)
 	}
 	if len(view.Items) != 2 || view.Items[0].CardID != alert.ID.String() || view.Items[0].Status != overview.StatusCritical {
 		t.Fatalf("program facts must show without model: %+v", view.Items)
@@ -115,7 +128,8 @@ func TestProjectOverviewEndpoint_NoModelFallbackAndWorkspaceIsolation(t *testing
 		Title: "磁盘只剩 3%", NextStep: "先确认写入已暂停",
 	}}
 	if err := dataStore.WithProjectOverviewLock(ctx, workspaceID, project.ID, func(ctx context.Context, session store.OverviewSession) error {
-		return session.SaveResult(ctx, fingerprint, "磁盘空间告急，另有验收等你确认。", storedItems, []overview.StoredRoutineNote{})
+		sections := []overview.LayoutSection{{Component: overview.ComponentAttentionList, Emphasis: overview.EmphasisPrimary, Title: "需要处理的异常", ItemIDs: []string{facts[0].Key}, Actions: []string{overview.ActionOpenCard}}}
+		return session.SaveResult(ctx, fingerprint, "磁盘空间告急，另有验收等你确认。", storedItems, []overview.StoredRoutineNote{}, sections)
 	}); err != nil {
 		t.Fatalf("seed overview snapshot: %v", err)
 	}

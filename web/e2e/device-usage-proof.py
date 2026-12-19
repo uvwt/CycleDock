@@ -21,7 +21,8 @@ OUT.mkdir(parents=True, exist_ok=True)
 JARGON = ["轮次", "第 1 轮", "第 2 轮", "次执行", "收到回执", "排程", "Turn", "Attempt"]
 
 STATES = {
-    "all-success": ("demo-project", "todo-1", 3, ["succeeded", "succeeded", "succeeded"]),
+    # todo-1：同一目的连续两步合并一行 + 换目的另起一行 + 两条没写目的的动作记录。
+    "all-success": ("demo-project", "todo-1", 4, ["succeeded", "succeeded", "succeeded", "succeeded"]),
     "has-failure": ("demo-project", "ongoing-1", 3, ["succeeded", "succeeded", "failed"]),
     "empty": ("demo-project-b", "todo-b", 0, []),
 }
@@ -100,13 +101,27 @@ class DeviceUsageProof(unittest.TestCase):
         self.assertEqual(statuses, expected_statuses)
         self.assertTrue(summary.strip(), "collapsed summary should never be empty")
 
+        purposes = [
+            records.nth(index).locator('[data-testid="device-usage-purpose"]').count()
+            for index in range(records.count())
+        ]
         if state == "all-success":
             self.assertNotIn("重试", text)
             self.assertIn("耗时", text)
+            # 前两条是带目的的阶段（同一目的两步已归并成一行，换目的另起一行），后两条没写目的。
+            self.assertEqual(purposes, [1, 1, 0, 0])
+            self.assertIn("改用增量同步后重跑备份", records.nth(0).inner_text())
+            self.assertIn("先确认备份脚本卡在哪一步", records.nth(1).inner_text())
+            self.assertNotIn("先确认备份脚本卡在哪一步", records.nth(2).inner_text())
+            # 同一轮次同一设备换目的后分成两行，不再合成一条。
+            self.assertEqual(records.nth(0).locator('[data-testid="device-usage-purpose"]').inner_text(), "改用增量同步后重跑备份")
+            self.assertEqual(records.nth(1).locator('[data-testid="device-usage-purpose"]').inner_text(), "先确认备份脚本卡在哪一步")
         if state == "has-failure":
             self.assertIn("重试后成功", text)
             self.assertIn("失败", text)
             self.assertIn("磁盘空间", text)
+            self.assertEqual(purposes, [0, 0, 1])
+            self.assertIn("排查备份目录为什么写不进去", records.nth(2).inner_text())
         if state == "empty":
             self.assertIn("暂无执行记录", summary)
             self.assertIn("暂无执行记录", text)

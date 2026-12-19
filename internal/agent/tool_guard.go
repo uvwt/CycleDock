@@ -806,6 +806,8 @@ func consumeApprovedMatchingToolCall(
 	if storeInstance == nil {
 		return false
 	}
+	// 审批参数只覆盖上游真实参数：模型重发时带不带 purpose 都应匹配同一条审批记录。
+	args = stripToolPurpose(args)
 	approvals, err := storeInstance.ListUnconsumedApprovedToolApprovals(ctx, workspaceID, cardID, toolName)
 	if err != nil || len(approvals) == 0 {
 		return false
@@ -1749,6 +1751,11 @@ func ToolGuardCallback(
 			cardDescription = ""
 		}
 
+		// purpose 只用于审批记录与界面展示：从参数里摘掉后再做守卫判定，
+		// 既避免模型借这句说明影响放行结论，也让审批参数与转发上游的参数保持一致。
+		purpose := extractToolPurpose(args)
+		guardArgs := stripToolPurpose(args)
+
 		// 执行安全守卫评估（支持继承 cardContext.DeviceNodeID、当前轮次序游标与设备名展示）
 		decision := evaluateToolGuardWithSequence(
 			ctx,
@@ -1764,7 +1771,7 @@ func ToolGuardCallback(
 			cardContext.CardTitle,
 			cardDescription,
 			toolName,
-			args,
+			guardArgs,
 		)
 
 		if decision.Decision == "allow" {
@@ -1789,6 +1796,7 @@ func ToolGuardCallback(
 			ScopeTarget:           decision.ScopeTarget,
 			ScopeLabel:            decision.ScopeLabel,
 			AllowSessionWhitelist: &allowSessionWhitelist,
+			Purpose:               purpose,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("create tool approval record: %w", err)

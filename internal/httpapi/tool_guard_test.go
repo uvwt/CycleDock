@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/uvwt/CycleDock/internal/auth"
 	"github.com/uvwt/CycleDock/internal/store"
+	"github.com/uvwt/CycleDock/internal/store/db"
 )
 
 func TestSaveDeviceToolGuard_RequestValidationWithoutDB(t *testing.T) {
@@ -358,5 +360,42 @@ func TestResolveSupersededToolApprovalReturnsConflictHTTPIntegration(t *testing.
 	}
 	if !strings.Contains(resolveResp.Body.String(), "superseded") {
 		t.Fatalf("expected superseded message in 409 body, got %s", resolveResp.Body.String())
+	}
+}
+
+func TestToolApprovalResponseExposesPurposeOnlyWhenPresent(t *testing.T) {
+	withPurpose := toolApprovalFromDB(db.CardToolApproval{
+		ID:         uuid.New(),
+		ToolName:   "exec_command",
+		Arguments:  []byte(`{"node_id":"node_a","cmd":"docker restart nginx"}`),
+		RiskLevel:  "high",
+		Reason:     "需人工确认",
+		Status:     "pending",
+		Purpose:    "应用新配置后重启网关",
+	})
+	if withPurpose.Purpose != "应用新配置后重启网关" {
+		t.Fatalf("purpose missing from approval response: %+v", withPurpose)
+	}
+	encoded, err := json.Marshal(withPurpose)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"purpose":"应用新配置后重启网关"`) {
+		t.Fatalf("purpose not serialized: %s", encoded)
+	}
+
+	legacy := toolApprovalFromDB(db.CardToolApproval{
+		ID:        uuid.New(),
+		ToolName:  "exec_command",
+		Arguments: []byte(`{"cmd":"echo hi"}`),
+		RiskLevel: "high",
+		Status:    "pending",
+	})
+	encodedLegacy, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encodedLegacy), `"purpose"`) {
+		t.Fatalf("legacy approval should not emit purpose: %s", encodedLegacy)
 	}
 }

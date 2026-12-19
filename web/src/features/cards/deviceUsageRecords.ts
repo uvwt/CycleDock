@@ -1,11 +1,13 @@
-// 设备执行记录的合并逻辑：同一轮次（turn）里同一台设备的多条命令回执，对使用者来说是
-// 一次「它做了这件事」，所以合并成一条，只保留最早开始、整体结果和是否有重试。
+// 设备执行记录的合并逻辑：同一轮次（turn）里同一台设备、同一目的下的多条命令回执，
+// 对使用者来说是一次「它做了这件事」，所以合并成一条，只保留最早开始、整体结果和是否有重试。
+// 目的换了（换方案/转入验证）就另起一行，按阶段归并；没写目的的记录保持只显示动作。
 export type DeviceUsageRow = {
   device_name?: string;
   device_node_id: string;
   observed_at: string;
   status: "succeeded" | "failed";
   duration_ms?: number;
+  purpose?: string;
   attempt_status?: string;
   attempt_number?: number;
   error_summary?: string;
@@ -18,6 +20,8 @@ export type DeviceUsageRecord = {
   key: string;
   deviceName: string;
   deviceNodeID: string;
+  /** 模型写下的「这一步为什么做」；空串表示没写目的，界面只显示动作。 */
+  purpose: string;
   /** 没有完整的时间证据时，不把回执时间当作开始时间。 */
   startTime: number | null;
   /** 最后一次命令的结束时间。 */
@@ -57,6 +61,81 @@ function oneLineReason(summary?: string): string | null {
     : collapsed;
 }
 
+function purposeText(row: DeviceUsageRow): string {
+  return (row.purpose ?? "").replace(/\s+/g, " ").trim();
+}
+
+/** 按连续相同目的切阶段：同一目的下连续的查日志、截图、轮询与重试共用一行。 */
+function splitPhases(ordered: DeviceUsageRow[]): DeviceUsageRow[][] {
+  const phases: DeviceUsageRow[][] = [];
+  for (const row of ordered) {
+    const purpose = purposeText(row);
+    const last = phases[phases.length - 1];
+    if (last && purposeText(last[last.length - 1]) === purpose) {
+      last.push(row);
+    } else {
+      phases.push([row]);
+    }
+  }
+  return phases;
+}
+
+function buildDeviceUsageRecord(
+  key: string,
+  ordered: DeviceUsageRow[],
+  purpose: string,
+): DeviceUsageRecord | null {
+  let startTime = Number.POSITIVE_INFINITY;
+  let endTime = 0;
+  let hasCompleteTiming = true;
+  for (const row of ordered) {
+    const observed = observedTime(row);
+    const duration = knownDuration(row);
+    if (observed <= 0 || duration <= 0 || duration >= observed) {
+      hasCompleteTiming = false;
+    } else {
+      startTime = Math.min(startTime, observed - duration);
+    }
+    endTime = Math.max(endTime, observed);
+  }
+  if (endTime <= 0) {
+    return null;
+  }
+
+  const latest = ordered[ordered.length - 1];
+  const attempts = new Map<number, DeviceUsageRow>();
+  for (const row of ordered) {
+    if (row.attempt_number && row.attempt_number > 0) {
+      attempts.set(row.attempt_number, row);
+    }
+  }
+  const byAttempt = [...attempts.entries()].sort(([left], [right]) => left - right);
+  const finalRow = byAttempt.at(-1)?.[1] ?? latest;
+  const running = RUNNING_ATTEMPT_STATUSES.has(finalRow.attempt_status ?? "");
+  const status: DeviceUsageStatus = running
+    ? "running"
+    : finalRow.status === "failed"
+      ? "failed"
+      : "succeeded";
+  const priorFailures = byAttempt.slice(0, -1).filter(
+    ([, row]) => row.attempt_status === "failed" || row.status === "failed",
+  ).length;
+
+  return {
+    key,
+    deviceName: ordered[0].device_name?.trim() || ordered[0].device_node_id,
+    deviceNodeID: ordered[0].device_node_id,
+    purpose,
+    startTime: hasCompleteTiming ? startTime : null,
+    endTime,
+    durationMS: hasCompleteTiming && !running ? endTime - startTime : null,
+    status,
+    runs: ordered.length,
+    retries: status === "succeeded" ? priorFailures : 0,
+    reason: status === "failed" ? oneLineReason(finalRow.error_summary) : null,
+  };
+}
+
 export function buildDeviceUsageRecords(rows: DeviceUsageRow[]): DeviceUsageRecord[] {
   const groups = new Map<string, DeviceUsageRow[]>();
   for (const row of rows) {
@@ -72,53 +151,16 @@ export function buildDeviceUsageRecords(rows: DeviceUsageRow[]): DeviceUsageReco
   const records: DeviceUsageRecord[] = [];
   for (const [key, bucket] of groups) {
     const ordered = [...bucket].sort((left, right) => observedTime(left) - observedTime(right));
-    let startTime = Number.POSITIVE_INFINITY;
-    let endTime = 0;
-    let hasCompleteTiming = true;
-    for (const row of ordered) {
-      const observed = observedTime(row);
-      const duration = knownDuration(row);
-      if (observed <= 0 || duration <= 0 || duration >= observed) {
-        hasCompleteTiming = false;
-      } else {
-        startTime = Math.min(startTime, observed - duration);
+    const phases = splitPhases(ordered);
+    phases.forEach((phase, index) => {
+      const record = buildDeviceUsageRecord(
+        phases.length === 1 ? key : `${key}\u0000${index}`,
+        phase,
+        purposeText(phase[0]),
+      );
+      if (record) {
+        records.push(record);
       }
-      endTime = Math.max(endTime, observed);
-    }
-    if (endTime <= 0) {
-      continue;
-    }
-
-    const latest = ordered[ordered.length - 1];
-    const attempts = new Map<number, DeviceUsageRow>();
-    for (const row of ordered) {
-      if (row.attempt_number && row.attempt_number > 0) {
-        attempts.set(row.attempt_number, row);
-      }
-    }
-    const byAttempt = [...attempts.entries()].sort(([left], [right]) => left - right);
-    const finalRow = byAttempt.at(-1)?.[1] ?? latest;
-    const running = RUNNING_ATTEMPT_STATUSES.has(finalRow.attempt_status ?? "");
-    const status: DeviceUsageStatus = running
-      ? "running"
-      : finalRow.status === "failed"
-        ? "failed"
-        : "succeeded";
-    const priorFailures = byAttempt.slice(0, -1).filter(([, row]) =>
-      row.attempt_status === "failed" || row.status === "failed",
-    ).length;
-
-    records.push({
-      key,
-      deviceName: ordered[0].device_name?.trim() || ordered[0].device_node_id,
-      deviceNodeID: ordered[0].device_node_id,
-      startTime: hasCompleteTiming ? startTime : null,
-      endTime,
-      durationMS: hasCompleteTiming && !running ? endTime - startTime : null,
-      status,
-      runs: ordered.length,
-      retries: status === "succeeded" ? priorFailures : 0,
-      reason: status === "failed" ? oneLineReason(finalRow.error_summary) : null,
     });
   }
 

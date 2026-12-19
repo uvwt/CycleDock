@@ -41,6 +41,12 @@ func TestNexusDockConversation_设备和Cloud工具全部通过MCP执行(t *test
 				if name == "exec_command" && (input["node_id"] != "node_a" || input["cmd"] != "docker ps") {
 					t.Errorf("设备路由和命令必须交给 MCP: %#v", input)
 				}
+				if name == "exec_command" {
+					// purpose 只属于 CycleDock 模型侧契约，不得转发给上游 NexusDock 工具。
+					if _, hasPurpose := input["purpose"]; hasPurpose {
+						t.Errorf("purpose 必须在上游调用前摘除: %#v", input)
+					}
+				}
 				mu.Lock()
 				called[name] = true
 				mu.Unlock()
@@ -126,12 +132,16 @@ func (m *nexusDockConversationTestModel) GenerateContent(_ context.Context, requ
 					return
 				}
 			}
+			if !strings.Contains(string(declarations), `"purpose"`) {
+				yield(nil, fmt.Errorf("设备工具应向模型暴露可选 purpose 字段"))
+				return
+			}
 			if strings.Contains(string(declarations), `"name":"agentdock_context"`) {
 				yield(nil, fmt.Errorf("已完成 bootstrap 的内部工具不应重复向模型提供"))
 				return
 			}
 			yield(&model.LLMResponse{Content: &genai.Content{Role: genai.RoleModel, Parts: []*genai.Part{
-				{FunctionCall: &genai.FunctionCall{ID: "device", Name: "exec_command", Args: map[string]any{"node_id": "node_a", "cmd": "docker ps"}}},
+				{FunctionCall: &genai.FunctionCall{ID: "device", Name: "exec_command", Args: map[string]any{"node_id": "node_a", "cmd": "docker ps", "purpose": "查看正在运行的容器"}}},
 				{FunctionCall: &genai.FunctionCall{ID: "recall", Name: "recall_search", Args: map[string]any{"query": "deploy"}}},
 				{FunctionCall: &genai.FunctionCall{ID: "workflow", Name: "workflow_template_manage", Args: map[string]any{"action": "list"}}},
 			}}}, nil)
