@@ -146,6 +146,24 @@ type callbackSnapshot struct {
 	kind, text, instruction string
 }
 
+// 触发事实之后可能追加给 Agent 的内部操作规则（历史轮次已落库、新轮次执行时补回），
+// 不同版本文案略有出入，因此按规则起始句识别并整段裁掉，只保留事实行本身。
+var internalInstructionLeads = []string{
+	"请先核实实际进展",
+	"请向用户总结结果。这是完成回调",
+	"请用自然的一句中文向用户说明",
+}
+
+func trimInternalInstruction(content string) string {
+	cut := len(content)
+	for _, lead := range internalInstructionLeads {
+		if i := strings.Index(content, "\n"+lead); i >= 0 && i < cut {
+			cut = i
+		}
+	}
+	return content[:cut]
+}
+
 // 摘要依据写入方的命名空间及本卡身份重算，不信任外部 Turn 传入的同名幂等键。
 func callbackFacts(ws, card, actor uuid.UUID, key, hash, content string) callbackSnapshot {
 	if strings.HasPrefix(key, "card-followup:") {
@@ -163,9 +181,9 @@ func callbackFacts(ws, card, actor uuid.UUID, key, hash, content string) callbac
 		prefix := "card-followup:" + m[3] + ":"
 		switch {
 		case m[1] == "后续跟进核查" && strings.HasPrefix(key, prefix+"check:"):
-			return callbackSnapshot{id, "followup", strings.TrimSuffix(content, "\n"+checkInstruction), checkInstruction}
+			return callbackSnapshot{id, "followup", trimInternalInstruction(content), checkInstruction}
 		case m[1] == "后续跟进待人工确认" && key == prefix+"notice":
-			return callbackSnapshot{id, "notice", strings.TrimSuffix(content, "\n"+noticeInstruction), noticeInstruction}
+			return callbackSnapshot{id, "notice", trimInternalInstruction(content), noticeInstruction}
 		}
 		return callbackSnapshot{}
 	}
