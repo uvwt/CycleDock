@@ -40,4 +40,4 @@ DROP INDEX IF EXISTS card_notification_deliveries_created_idx;
 DROP TABLE IF EXISTS card_notification_deliveries;
 DROP TABLE IF EXISTS workspace_notification_settings;
 ALTER TABLE cards
-    DROP COLUMN IF EXISTS todo_notification_mode;
+    DROP COLUMN todo_notification_mode;

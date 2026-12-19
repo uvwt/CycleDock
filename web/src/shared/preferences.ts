@@ -170,6 +170,23 @@ const en = {
     "Notifications are unavailable. Use HTTPS or localhost in a supported browser.",
   "通知权限已被阻止，请在浏览器的网站设置中允许通知。":
     "Notifications are blocked. Allow them in your browser's site settings.",
+  "待办完成/待验收通知": "Todo completion / review notifications",
+  默认开启: "On by default",
+  默认关闭: "Off by default",
+  "待办完成或进入待验收默认不发通知，减少重复提醒；失败、超时、连续失败熔断和待人工确认的工具审批始终保留。定时任务巡检、聊天回复与站内状态不受影响。单张待办卡可在卡片详情或菜单里单独覆盖此默认。":
+    "Completion and review notifications are off by default to reduce duplicate alerts. Failures, timeouts, circuit-breaking consecutive failures, and tool approvals awaiting human confirmation are always delivered. Scheduled check-ins, chat replies, and in-app state are unaffected. Each Todo card can override this default from its details or menu.",
+  "已开启待验收/完成通知": "Todo review/completion notifications enabled",
+  "已关闭待验收/完成通知": "Todo review/completion notifications disabled",
+  通知设置保存失败: "Failed to save notification settings",
+  "待验收/完成通知": "Review/completion notifications",
+  "已开启：待办完成或进入待验收时通知":
+    "On: notify when this Todo completes or enters review",
+  "默认关闭；失败、超时、熔断和工具审批仍会通知":
+    "Off by default; failures, timeouts, circuit breaking, and tool approvals still notify",
+  "为什么没收到完成通知？为减少重复打扰，完成/待验收默认静默；可在此卡或「设置 → 通知」开启，聊天回复与定时巡检不受影响。":
+    "Why no completion notification? Review and completion are silent by default to reduce duplicate interruptions. Enable it on this card or in Settings → Notifications. Chat replies and scheduled check-ins are unaffected.",
+  "关闭待验收/完成通知": "Turn off review/completion notifications",
+  "开启待验收/完成通知": "Turn on review/completion notifications",
   聊天: "Chat",
   看板: "Board",
   工作: "Work",

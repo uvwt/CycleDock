@@ -175,10 +175,6 @@ func (api *API) applySupervisorNotificationSuppressionBatch(
 		}
 	}
 
-	if len(candidates) == 0 && len(classificationCards) == 0 {
-		return nil
-	}
-
 	type reviewTransition struct {
 		seq       int64
 		attemptID uuid.NullUUID
