@@ -96,6 +96,7 @@ const en = {
   "等待事件超时": "Event timeout",
   "延时自唤醒": "Scheduled wake-up",
   "执行超时": "Timed out",
+  "关联任务": "Linked task",
   "查看任务": "View task",
   "触发原文": "Original trigger",
   "触发原文（已过滤）": "Original trigger (filtered)",
