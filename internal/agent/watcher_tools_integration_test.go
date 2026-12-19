@@ -54,6 +54,8 @@ func TestBuiltInWatcherTools_WatchEventAndScheduleWakeup(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch step.Add(1) {
 		case 1:
+			writeModelResponse(t, w, "", []modelclient.ToolCall{replyCall("direction-1", "direction-1", "我先登记并核对等待条件。", false)})
+		case 2:
 			watchArgs, _ := json.Marshal(map[string]any{
 				"match_key":       "github:uvwt/CycleDock:pr:88:ci_completed",
 				"note":            "PR #88 CI 完成后继续验证",
@@ -83,7 +85,7 @@ func TestBuiltInWatcherTools_WatchEventAndScheduleWakeup(t *testing.T) {
 					},
 				},
 			})
-		case 2:
+		case 3:
 			writeModelResponse(t, w, "", []modelclient.ToolCall{
 				{
 					ID:   "list-1",
@@ -94,7 +96,7 @@ func TestBuiltInWatcherTools_WatchEventAndScheduleWakeup(t *testing.T) {
 					},
 				},
 			})
-		case 3:
+		case 4:
 			rawMessages, _ := json.Marshal(body.Messages)
 			if !strings.Contains(string(rawMessages), "github:uvwt/cycledock:pr:88:ci_completed") {
 				t.Errorf("expected normalized match_key in list_watchers output: %s", string(rawMessages))

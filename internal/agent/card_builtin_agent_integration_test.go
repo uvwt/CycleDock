@@ -197,6 +197,8 @@ func TestDispatcherCardBuiltInAgentSwitch_WakeGuardAndTools(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch toolStep.Add(1) {
 		case 1:
+			writeModelResponse(t, w, "", []modelclient.ToolCall{replyCall("direction-1", "direction-1", "我先创建任务并检查配置。", false)})
+		case 2:
 			genArgs, _ := json.Marshal(map[string]any{
 				"kind":                  "todo",
 				"title":                 "外部执行任务",
@@ -213,7 +215,7 @@ func TestDispatcherCardBuiltInAgentSwitch_WakeGuardAndTools(t *testing.T) {
 					Arguments: string(genArgs),
 				},
 			}})
-		case 2:
+		case 3:
 			// 从上一轮工具结果取出刚生成的 card_id，并验证 cycledock_list_cards 返回 builtin_agent_enabled=false。
 			for _, msg := range body.Messages {
 				if msg.Role == "tool" && msg.ToolCallID == "call-gen" {

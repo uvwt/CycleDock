@@ -148,6 +148,42 @@ test("完成但没有结果时保留状态，不展示旧进度", () => {
   assert.doesNotMatch(html, /正在生成卡片/);
 });
 
+test("用户轮次尚无可见回复时保持三点加载态，不出现阶段文案或等待秒数", () => {
+  const running = {
+    ...attempt,
+    status: "running",
+    progress_summary: undefined,
+    current_stage: undefined,
+    finished_at: undefined,
+  };
+  const html = render([comment], running);
+  // 等待期间气泡只有原来的三点加载态：不显示“等待模型响应 / 正在执行工具 / 已等待 x 秒”等阶段文案。
+  assert.equal((html.match(/chat-loading-dot/g) || []).length, 3);
+  assert.match(html, /aria-label="正在思考并生成回复"/);
+  assert.equal(html.includes("data-waiting"), false);
+  for (const text of ["等待模型响应", "正在执行工具", "已等待", "等待执行"]) {
+    assert.equal(html.includes(text), false, `不应出现等待阶段文案: ${text}`);
+  }
+
+  // 方向气泡发出后沿用原行为：方向内容可见，等待仍在继续时同样只有三点加载态。
+  const direction = {
+    id: "direction",
+    type: "message",
+    actor_kind: "cycle_agent",
+    actor_name: "Cycle",
+    content: "我先检查卡片和环境，再回报结论。",
+    message: { type: "text", content: "我先检查卡片和环境，再回报结论。", end_turn: false },
+    priority: 0,
+    sequence: 2,
+  };
+  const withDirection = render([comment, direction], running);
+  assert.match(withDirection, /我先检查卡片和环境，再回报结论。/);
+  assert.equal((withDirection.match(/chat-loading-dot/g) || []).length, 3);
+  for (const text of ["等待模型响应", "正在执行工具", "已等待"]) {
+    assert.equal(withDirection.includes(text), false, `方向气泡后不应出现阶段文案: ${text}`);
+  }
+});
+
 test("已完成和被替代执行的问题正文仍可见", () => {
   for (const status of ["completed", "superseded"]) {
     const prompt = { ...result, type: "comment", content: "请确认卡片标题" };
