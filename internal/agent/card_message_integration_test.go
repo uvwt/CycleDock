@@ -56,7 +56,9 @@ func TestBuiltInCardMessageQueuesAndRunsIsolatedTargetSession(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		current := calls.Add(1)
 		switch current {
-		case 1, 2:
+		case 1:
+			writeModelResponse(t, w, "", []modelclient.ToolCall{replyCall("direction-1", "direction-1", "我先核对目标并发送任务。", false)})
+		case 2, 3:
 			if !requestIncludesTool(body, "cycledock_send_card_message") {
 				t.Error("built-in model did not receive the cross-card message tool")
 			}
@@ -67,9 +69,9 @@ func TestBuiltInCardMessageQueuesAndRunsIsolatedTargetSession(t *testing.T) {
 				ID: fmt.Sprintf("handoff-%d", current), Type: "function",
 				Function: modelclient.ToolFunction{Name: "cycledock_send_card_message", Arguments: string(args)},
 			}})
-		case 3:
-			writeModelResponse(t, w, "The target task has been queued.", nil)
 		case 4:
+			writeModelResponse(t, w, "The target task has been queued.", nil)
+		case 5:
 			messages, _ := json.Marshal(body.Messages)
 			if !strings.Contains(string(messages), "handoff-only") || strings.Contains(string(messages), "source-private-context") {
 				t.Error("target session must receive the handoff without source session history")
@@ -143,7 +145,7 @@ func TestBuiltInCardMessageQueuesAndRunsIsolatedTargetSession(t *testing.T) {
 			found = true
 		}
 	}
-	if !found || calls.Load() != 4 {
+	if !found || calls.Load() != 5 {
 		t.Fatalf("target did not execute handoff: found=%v model_calls=%d", found, calls.Load())
 	}
 
