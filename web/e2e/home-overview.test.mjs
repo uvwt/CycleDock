@@ -574,3 +574,88 @@ test("受限 Markdown 白名单：只放行标题/列表/加粗/行内代码/站
   const manyParagraphs = parseMarkdown(Array.from({ length: 60 }, (_, i) => `段落 ${i}`).join("\n\n"));
   assert.ok(manyParagraphs.length <= 24);
 });
+
+// 右栏（宽屏第三列）只在 AI 编排里出现：受控组件、真实条目、数量上限沿用主区规则，
+// 它的瑕疵不会把整页标记为“已校正”，也不会污染主区的条目列表。
+function withAside(aside) {
+  const base = makeOverview();
+  return resolveWorkbench(makeOverview({ layout: { ...base.layout, aside } }));
+}
+
+test("右栏区块：通过校验的辅助区块渲染为整栏，且不并入主区条目列表", () => {
+  const model = withAside([
+    section("checkin_board", "compact", "巡检一览", [
+      entryItem("checkin:rail-1", "checkin", "warning"),
+    ], { width: "half", height: "short" }),
+    section("bullet_list", "secondary", "今日重点", [], {
+      bullets: ["先处理磁盘异常", "审批卡住发布"],
+      height: "normal",
+    }),
+  ]);
+  assert.equal(model.aside.length, 2);
+  assert.equal(model.aside[0].component, "checkin_board");
+  // 右栏宽度由栅格固定（桌面 330px），模型给 half 也归为整栏。
+  assert.equal(model.aside[0].width, "full");
+  assert.equal(model.aside[0].height, "short");
+  assert.deepEqual(model.aside[0].entries.map((e) => e.key), ["checkin:rail-1"]);
+  assert.equal(model.aside[1].component, "bullet_list");
+  assert.deepEqual(model.aside[1].bullets, ["先处理磁盘异常", "审批卡住发布"]);
+  // 主区条目列表不包含右栏条目：搜索/筛选仍只作用于主区。
+  assert.equal(model.entries.some((e) => e.key === "checkin:rail-1"), false);
+  assert.equal(model.degraded, false);
+});
+
+test("右栏区块：越权或重复的区块直接丢弃，且不把整页标记为已校正", () => {
+  const cases = [
+    // 未知组件
+    section("markdown_html", "compact", "x"),
+    // 主区不接受的强调级别
+    section("checkin_board", "hero", "巡检", [entryItem("checkin:rail-2", "checkin", "healthy")]),
+    // 条目已在主区出现过（checkin:ongoing-1 属于主区的巡检区块）
+    section("checkin_board", "compact", "巡检", [entryItem("checkin:ongoing-1", "checkin", "critical")]),
+    // 组件条目类型不匹配（例行条目塞进异常列表；后端还会做条目存在性校验）
+    section("attention_list", "primary", "异常", [entryItem("routine:ongoing-2", "routine", "healthy")]),
+    // 空壳列表块：没有解析出任何真实条目
+    section("attention_list", "primary", "空的", []),
+    // 非法 Markdown 正文（空正文的文本块）
+    section("text_block", "compact", "空文本", [], { body: "" }),
+  ];
+  for (const aside of cases) {
+    const model = withAside([aside]);
+    assert.equal(model.aside.length, 0, aside.component);
+    assert.equal(model.degraded, false);
+    // 主区不受影响：原布局照旧渲染。
+    assert.equal(model.sections[0].component, "summary");
+    assert.ok(model.sections.some((s) => s.component === "attention_list"));
+  }
+});
+
+test("右栏区块：最多两个，超出的部分丢弃", () => {
+  const model = withAside([
+    section("bullet_list", "compact", "一", [], { bullets: ["甲"] }),
+    section("bullet_list", "compact", "二", [], { bullets: ["乙"] }),
+    section("bullet_list", "compact", "三", [], { bullets: ["丙"] }),
+  ]);
+  assert.deepEqual(model.aside.map((s) => s.title), ["一", "二"]);
+});
+
+test("右栏区块：布局回退到程序布局时右栏一并收起，没有内容就不占位", () => {
+  // 主区没有任何条目区块 → 走程序布局，右栏的 AI 区块不再显示。
+  const fallback = resolveWorkbench(
+    makeOverview({
+      layout: {
+        version: 1,
+        source: "ai",
+        sections: [section("summary", "hero", "概要"), section("stat_strip", "compact", "计数")],
+        aside: [section("bullet_list", "compact", "今日重点", [], { bullets: ["甲"] })],
+      },
+    }),
+  );
+  assert.equal(fallback.source, "program");
+  assert.equal(fallback.aside.length, 0);
+
+  // 没有 aside 字段、或 aside 为空：右栏为空，界面据此整列收起。
+  assert.equal(resolveWorkbench(makeOverview()).aside.length, 0);
+  assert.equal(resolveWorkbench(undefined).aside.length, 0);
+  assert.equal(withAside([]).aside.length, 0);
+});

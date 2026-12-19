@@ -43,9 +43,13 @@ type LayoutSection struct {
 // StoredLayout 是持久化布局的当前格式：整页导语 + 受控区块。
 // 早期版本直接存 []LayoutSection 数组，DecodeStoredLayout 两种都认。
 type StoredLayout struct {
-	Version  int             `json:"version,omitempty"`
+	Version int `json:"version,omitempty"`
+	// Theme 记录本次编排采用的版式主题 ID（按天轮换），便于回看某天的首页为什么长这样。
+	Theme    string          `json:"theme,omitempty"`
 	Intro    string          `json:"intro,omitempty"`
 	Sections []LayoutSection `json:"sections"`
+	// Aside 是宽屏右栏的辅助区块：只在未选中事项时显示，点选事项后让位给详情。
+	Aside []LayoutSection `json:"aside,omitempty"`
 }
 
 // DecodeStoredLayout 读取快照里的布局：对象格式取导语与区块；旧数组格式只当区块，导语为空；
@@ -261,19 +265,30 @@ type ModelMessage struct {
 
 // ModelInput 是概要编排生成的完整模型输入：受控组件目录 + 程序核实事实 + 上次布局。
 type ModelInput struct {
-	ProjectName      string          `json:"project_name"`
-	Now              string          `json:"now"`
-	Components       []ComponentSpec `json:"components"`
-	Items            []ModelItem     `json:"items"`
-	Checkins         []ModelCheckin  `json:"checkins"`
-	Routine          []ModelRoutine  `json:"routine"`
-	ContextMessages  []ModelMessage  `json:"context_messages"`
-	PreviousSummary  string          `json:"previous_summary,omitempty"`
-	PreviousIntro    string          `json:"previous_intro,omitempty"`
-	PreviousSections []LayoutSection `json:"previous_sections,omitempty"`
-	Metrics          []string        `json:"metrics"`
-	ProgressKeys     []string        `json:"progress_keys"`
-	Limits           map[string]int  `json:"limits"`
+	ProjectName      string           `json:"project_name"`
+	Now              string           `json:"now"`
+	Components       []ComponentSpec  `json:"components"`
+	Items            []ModelItem      `json:"items"`
+	Checkins         []ModelCheckin   `json:"checkins"`
+	Routine          []ModelRoutine   `json:"routine"`
+	ContextMessages  []ModelMessage   `json:"context_messages"`
+	LayoutPreference LayoutPreference `json:"layout_preference"`
+	PreviousSummary  string           `json:"previous_summary,omitempty"`
+	PreviousIntro    string           `json:"previous_intro,omitempty"`
+	PreviousSections []LayoutSection  `json:"previous_sections,omitempty"`
+	PreviousAside    []LayoutSection  `json:"previous_aside,omitempty"`
+	Metrics          []string         `json:"metrics"`
+	ProgressKeys     []string         `json:"progress_keys"`
+	Limits           map[string]int   `json:"limits"`
+}
+
+// LayoutPreference 是本次编排的版式偏好：按 UTC 自然日轮换的主题提示，
+// 加上同日可自由组合的备选主题。它只是“鼓励怎么排”的建议，不改变受控组件与引用校验。
+type LayoutPreference struct {
+	Theme    string        `json:"theme"`
+	Name     string        `json:"name"`
+	Guidance string        `json:"guidance"`
+	Themes   []LayoutTheme `json:"themes"`
 }
 
 // CheckinStatus 返回最新巡检在展示层的有效状态：
@@ -311,13 +326,16 @@ func BuildModelInput(source store.ProjectOverviewSource, facts []Fact, previous 
 		Checkins:         make([]ModelCheckin, 0),
 		Routine:          make([]ModelRoutine, 0),
 		ContextMessages:  make([]ModelMessage, 0),
+		LayoutPreference: layoutPreferenceForDay(source.ProjectID, now),
 		PreviousSummary:  cleanText(previous.Summary, maxSummaryRunes),
 		PreviousIntro:    cleanText(previous.Intro, maxIntroRunes),
 		PreviousSections: previous.Sections,
+		PreviousAside:    previous.Aside,
 		Metrics:          append([]string(nil), metricKeys...),
 		ProgressKeys:     append([]string(nil), progressKeys...),
 		Limits: map[string]int{
 			"max_sections":       maxSections,
+			"max_aside_sections": maxAsideSections,
 			"max_section_items":  maxSectionItems,
 			"max_items":          maxStoredItems,
 			"max_routine_notes":  maxRoutineNotes,
@@ -494,6 +512,7 @@ type modelOutput struct {
 	Intro        string               `json:"intro"`
 	Items        []modelOutputItem    `json:"items"`
 	Sections     []modelOutputSection `json:"sections"`
+	Aside        []modelOutputSection `json:"aside"`
 	RoutineNotes []modelOutputRoutine `json:"routine_notes"`
 }
 
@@ -597,49 +616,84 @@ func ParseModelOutput(raw string, source store.ProjectOverviewSource, facts []Fa
 	if len(output.Sections) > maxSections {
 		return Stored{}, fmt.Errorf("overview layout exceeds %d sections", maxSections)
 	}
+	if len(output.Aside) > maxAsideSections {
+		return Stored{}, fmt.Errorf("overview aside exceeds %d sections", maxAsideSections)
+	}
 	sectionCounts := make(map[string]int)
 	placed := make(map[string]bool)
-	for _, entry := range output.Sections {
+	sections, err := validateSections(output.Sections, false, set, resolver, noteIDs, sectionCounts, placed)
+	if err != nil {
+		return Stored{}, err
+	}
+	aside, err := validateSections(output.Aside, true, set, resolver, noteIDs, sectionCounts, placed)
+	if err != nil {
+		return Stored{}, err
+	}
+	stored.Sections = sections
+	stored.Aside = aside
+	return stored, nil
+}
+
+// validateSections 逐个校验模型给出的受控区块：主区与右栏共用同一套白名单。
+//   - 组件必须在受控目录里且允许 AI 选择，强调级别与宽高必须命中该组件的受控枚举；
+//   - 标题/提示/正文/要点走受限 Markdown，未知 HTML、外部链接与超长文本直接判非法；
+//   - 条目 ID 必须真实存在、种类匹配，且整页（主区 + 右栏）只允许出现一次；
+//   - 动作只能来自组件允许的子集。rail 只把宽度固定为整栏，不放宽任何枚举。
+func validateSections(
+	entries []modelOutputSection,
+	rail bool,
+	set candidateSet,
+	resolver markdownResolver,
+	noteIDs map[string]bool,
+	sectionCounts map[string]int,
+	placed map[string]bool,
+) ([]LayoutSection, error) {
+	out := make([]LayoutSection, 0, len(entries))
+	for _, entry := range entries {
 		spec, ok := componentSpec(strings.TrimSpace(entry.Component))
 		if !ok || !spec.AIEnabled {
-			return Stored{}, fmt.Errorf("overview layout references unknown component %q", entry.Component)
+			return nil, fmt.Errorf("overview layout references unknown component %q", entry.Component)
 		}
 		sectionCounts[spec.ID]++
 		if sectionCounts[spec.ID] > spec.MaxSections {
-			return Stored{}, fmt.Errorf("overview layout exceeds %d sections for %s", spec.MaxSections, spec.ID)
+			return nil, fmt.Errorf("overview layout exceeds %d sections for %s", spec.MaxSections, spec.ID)
 		}
 		emphasis := strings.TrimSpace(entry.Emphasis)
 		if !containsString(spec.Emphases, emphasis) {
-			return Stored{}, fmt.Errorf("overview layout uses disallowed emphasis %q for %s", entry.Emphasis, spec.ID)
+			return nil, fmt.Errorf("overview layout uses disallowed emphasis %q for %s", entry.Emphasis, spec.ID)
 		}
 		width, err := validateLayoutEnum("section width", entry.Width, spec.Widths, WidthFull)
 		if err != nil {
-			return Stored{}, err
+			return nil, err
+		}
+		if rail {
+			// 右栏宽度由栅格固定（宽屏 330px），模型给的宽度只校验、不参与渲染。
+			width = WidthFull
 		}
 		height, err := validateLayoutEnum("section height", entry.Height, spec.Heights, HeightNormal)
 		if err != nil {
-			return Stored{}, err
+			return nil, err
 		}
 		title, err := validateModelText("section title", entry.Title, maxSectionTitleRunes, true)
 		if err != nil {
-			return Stored{}, err
+			return nil, err
 		}
 		hint, err := sanitizeMarkdown("section hint", entry.Hint, maxSectionHintRunes, resolver)
 		if err != nil {
-			return Stored{}, err
+			return nil, err
 		}
 		// 文案/指标键只属于对应组件：其他组件带上这些字段即判非法，避免借道塞入未校验文本。
 		if spec.ID != ComponentTextBlock && strings.TrimSpace(entry.Body) != "" {
-			return Stored{}, fmt.Errorf("overview section %s does not accept body", spec.ID)
+			return nil, fmt.Errorf("overview section %s does not accept body", spec.ID)
 		}
 		if spec.ID != ComponentBulletList && len(entry.Bullets) > 0 {
-			return Stored{}, fmt.Errorf("overview section %s does not accept bullets", spec.ID)
+			return nil, fmt.Errorf("overview section %s does not accept bullets", spec.ID)
 		}
 		if spec.ID != ComponentMetricCard && strings.TrimSpace(entry.Metric) != "" {
-			return Stored{}, fmt.Errorf("overview section %s does not accept metric", spec.ID)
+			return nil, fmt.Errorf("overview section %s does not accept metric", spec.ID)
 		}
 		if spec.ID != ComponentProgressCard && strings.TrimSpace(entry.Progress) != "" {
-			return Stored{}, fmt.Errorf("overview section %s does not accept progress", spec.ID)
+			return nil, fmt.Errorf("overview section %s does not accept progress", spec.ID)
 		}
 		section := LayoutSection{Component: spec.ID, Emphasis: emphasis, Width: width, Height: height, Title: title, Hint: hint}
 
@@ -647,71 +701,71 @@ func ParseModelOutput(raw string, source store.ProjectOverviewSource, facts []Fa
 		case "stats":
 			// 计数条不引用条目，也不允许动作，数量由后端实时计算。
 			if len(entry.ItemIDs) > 0 || len(entry.Actions) > 0 {
-				return Stored{}, fmt.Errorf("overview section %s does not accept item_ids or actions", spec.ID)
+				return nil, fmt.Errorf("overview section %s does not accept item_ids or actions", spec.ID)
 			}
-			stored.Sections = append(stored.Sections, section)
+			out = append(out, section)
 			continue
 		case "text":
 			if len(entry.ItemIDs) > 0 || len(entry.Actions) > 0 {
-				return Stored{}, fmt.Errorf("overview section %s does not accept item_ids or actions", spec.ID)
+				return nil, fmt.Errorf("overview section %s does not accept item_ids or actions", spec.ID)
 			}
 			body, err := sanitizeMarkdown("section body", entry.Body, maxTextBlockRunes, resolver)
 			if err != nil {
-				return Stored{}, err
+				return nil, err
 			}
 			if body == "" {
-				return Stored{}, fmt.Errorf("overview section %s requires body", spec.ID)
+				return nil, fmt.Errorf("overview section %s requires body", spec.ID)
 			}
 			section.Body = body
-			stored.Sections = append(stored.Sections, section)
+			out = append(out, section)
 			continue
 		case "bullets":
 			if len(entry.ItemIDs) > 0 || len(entry.Actions) > 0 {
-				return Stored{}, fmt.Errorf("overview section %s does not accept item_ids or actions", spec.ID)
+				return nil, fmt.Errorf("overview section %s does not accept item_ids or actions", spec.ID)
 			}
 			if len(entry.Bullets) == 0 || len(entry.Bullets) > maxBullets {
-				return Stored{}, fmt.Errorf("overview section %s requires 1..%d bullets", spec.ID, maxBullets)
+				return nil, fmt.Errorf("overview section %s requires 1..%d bullets", spec.ID, maxBullets)
 			}
 			for _, rawBullet := range entry.Bullets {
 				bullet, err := sanitizeMarkdown("bullet", rawBullet, maxBulletRunes, resolver)
 				if err != nil {
-					return Stored{}, err
+					return nil, err
 				}
 				if bullet == "" {
-					return Stored{}, fmt.Errorf("overview section %s has an empty bullet", spec.ID)
+					return nil, fmt.Errorf("overview section %s has an empty bullet", spec.ID)
 				}
 				section.Bullets = append(section.Bullets, bullet)
 			}
-			stored.Sections = append(stored.Sections, section)
+			out = append(out, section)
 			continue
 		case "metric":
 			if len(entry.ItemIDs) > 0 || len(entry.Actions) > 0 {
-				return Stored{}, fmt.Errorf("overview section %s does not accept item_ids or actions", spec.ID)
+				return nil, fmt.Errorf("overview section %s does not accept item_ids or actions", spec.ID)
 			}
 			key := strings.TrimSpace(entry.Metric)
 			if !isMetricKey(key) {
-				return Stored{}, fmt.Errorf("overview section %s uses unknown metric %q", spec.ID, entry.Metric)
+				return nil, fmt.Errorf("overview section %s uses unknown metric %q", spec.ID, entry.Metric)
 			}
 			section.Metric = key
-			stored.Sections = append(stored.Sections, section)
+			out = append(out, section)
 			continue
 		case "progress":
 			if len(entry.ItemIDs) > 0 || len(entry.Actions) > 0 {
-				return Stored{}, fmt.Errorf("overview section %s does not accept item_ids or actions", spec.ID)
+				return nil, fmt.Errorf("overview section %s does not accept item_ids or actions", spec.ID)
 			}
 			key := strings.TrimSpace(entry.Progress)
 			if !isProgressKey(key) {
-				return Stored{}, fmt.Errorf("overview section %s uses unknown progress key %q", spec.ID, entry.Progress)
+				return nil, fmt.Errorf("overview section %s uses unknown progress key %q", spec.ID, entry.Progress)
 			}
 			section.Progress = key
-			stored.Sections = append(stored.Sections, section)
+			out = append(out, section)
 			continue
 		}
 		if len(entry.ItemIDs) == 0 {
-			return Stored{}, fmt.Errorf("overview section %s has no item_ids", spec.ID)
+			return nil, fmt.Errorf("overview section %s has no item_ids", spec.ID)
 		}
 		if len(entry.ItemIDs) > spec.MaxItems {
-			return Stored{}, fmt.Errorf("overview section %s exceeds %d items", spec.ID, spec.MaxItems)
+			return nil, fmt.Errorf("overview section %s exceeds %d items", spec.ID, spec.MaxItems)
 		}
 		for _, rawID := range entry.ItemIDs {
 			id := strings.TrimSpace(rawID)
@@ -723,10 +777,10 @@ func ParseModelOutput(raw string, source store.ProjectOverviewSource, facts []Fa
 				allowed = true
 			}
 			if !allowed {
-				return Stored{}, fmt.Errorf("overview section %s references unknown or disallowed item %q", spec.ID, rawID)
+				return nil, fmt.Errorf("overview section %s references unknown or disallowed item %q", spec.ID, rawID)
 			}
 			if placed[id] {
-				return Stored{}, fmt.Errorf("overview layout references item %q more than once", rawID)
+				return nil, fmt.Errorf("overview layout references item %q more than once", rawID)
 			}
 			placed[id] = true
 			section.ItemIDs = append(section.ItemIDs, id)
@@ -734,16 +788,15 @@ func ParseModelOutput(raw string, source store.ProjectOverviewSource, facts []Fa
 		for _, rawAction := range entry.Actions {
 			action := strings.TrimSpace(rawAction)
 			if !containsString(spec.Actions, action) {
-				return Stored{}, fmt.Errorf("overview section %s uses disallowed action %q", spec.ID, rawAction)
+				return nil, fmt.Errorf("overview section %s uses disallowed action %q", spec.ID, rawAction)
 			}
 			if !containsString(section.Actions, action) {
 				section.Actions = append(section.Actions, action)
 			}
 		}
-		stored.Sections = append(stored.Sections, section)
+		out = append(out, section)
 	}
-
-	return stored, nil
+	return out, nil
 }
 
 // OverviewSystemPrompt 是概要编排使用的系统指令：明确数据边界、受控组件与禁止事项。
@@ -757,7 +810,12 @@ const OverviewSystemPrompt = "You are the home workbench orchestrator for a proj
 	"Text fields (intro, section hint, text_block body, bullet_list bullets) accept only a restricted Markdown subset: headings (#, ##, ###), ordered/unordered lists, **bold**, `inline code`, and in-site links like [label](/chat/<project_id>/<card_id>) or with ?event=<event_id> that point to cards/messages present in the input. Never output HTML: raw HTML, images, external URLs, scripts, styles and attributes are forbidden; links to unknown targets are discarded as plain text. " +
 	"Keep text short and factual: intro at most 200 characters, section title at most 80, hint at most 160, text_block body at most 400, at most 6 bullets of 120 characters each. " +
 	"Only reference item_ids, card ids and action ids that appear in the input and are allowed for the chosen component; never invent ids, cards, facts or numbers. " +
-	"Prefer previous_sections and previous_intro to keep the arrangement stable when facts are similar; change the arrangement only when current facts call for it. " +
+	"Keep the same facts authoritative but let the arrangement feel different every day: facts and their importance ranking come first, while the block mix, order, width and height should vary from previous_sections whenever the facts allow it. " +
+	"The app rotates layout_preference.theme daily; treat it as a suggestion for this run and you may combine the themes listed in layout_preference.themes on the same day. Never copy previous_sections verbatim unless no compliant alternative exists. " +
+	"Freshness never overrides correctness: never add, drop, merge or contradict a real fact to make the page look new. " +
+	"aside is the right-hand rail shown on wide screens while no item is selected: fill it with at most " +
+	"a couple of auxiliary blocks from the same catalog (for example today's focus, a risk radar, or what is waiting on you). " +
+	"Rail blocks must reference real item_ids, must not repeat an item already used in sections, and should stay compact; leave aside empty when it would only repeat the main area, because the rail collapses on its own when it is empty. " +
 	"Write summary as one short factual conclusion in the same language as the messages (at most 160 characters) consistent with the given statuses; items may refine title/next_step without contradicting the given status. " +
 	"Put exceptional or user-blocking items (critical/warning check-ins, pending approvals, review tasks) in prominent sections; routine healthy items go in secondary sections. " +
 	"You may add short routine_notes for minor progress that needs no immediate action. Return only a JSON object matching the schema."
@@ -794,6 +852,29 @@ func OverviewOutputSchema() map[string]any {
 	stringArray := func(enums []string) map[string]any {
 		return map[string]any{"type": "array", "items": map[string]any{"type": "string"}}
 	}
+	// 主区区块与右栏区块共用同一份受控 schema：组件与枚举完全相同，只有数量上限不同。
+	sectionSchema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"component": map[string]any{"type": "string", "enum": componentEnums},
+			"emphasis":  map[string]any{"type": "string", "enum": emphasisEnums},
+			"width":     map[string]any{"type": "string", "enum": widthEnums},
+			"height":    map[string]any{"type": "string", "enum": heightEnums},
+			"title":     map[string]any{"type": "string"},
+			"hint":      map[string]any{"type": "string"},
+			"body":      map[string]any{"type": "string"},
+			"bullets":   stringArray(nil),
+			"metric":    map[string]any{"type": "string", "enum": metricKeys},
+			"progress":  map[string]any{"type": "string", "enum": progressKeys},
+			"item_ids":  stringArray(nil),
+			"actions": map[string]any{
+				"type":  "array",
+				"items": map[string]any{"type": "string", "enum": actionEnums},
+			},
+		},
+		"required":             []string{"component", "emphasis", "width", "height", "title"},
+		"additionalProperties": false,
+	}
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -812,31 +893,8 @@ func OverviewOutputSchema() map[string]any {
 					"additionalProperties": false,
 				},
 			},
-			"sections": map[string]any{
-				"type": "array",
-				"items": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"component": map[string]any{"type": "string", "enum": componentEnums},
-						"emphasis":  map[string]any{"type": "string", "enum": emphasisEnums},
-						"width":     map[string]any{"type": "string", "enum": widthEnums},
-						"height":    map[string]any{"type": "string", "enum": heightEnums},
-						"title":     map[string]any{"type": "string"},
-						"hint":      map[string]any{"type": "string"},
-						"body":      map[string]any{"type": "string"},
-						"bullets":   stringArray(nil),
-						"metric":    map[string]any{"type": "string", "enum": metricKeys},
-						"progress":  map[string]any{"type": "string", "enum": progressKeys},
-						"item_ids":  stringArray(nil),
-						"actions": map[string]any{
-							"type":  "array",
-							"items": map[string]any{"type": "string", "enum": actionEnums},
-						},
-					},
-					"required":             []string{"component", "emphasis", "width", "height", "title"},
-					"additionalProperties": false,
-				},
-			},
+			"sections": map[string]any{"type": "array", "items": sectionSchema},
+			"aside":    map[string]any{"type": "array", "items": sectionSchema},
 			"routine_notes": map[string]any{
 				"type": "array",
 				"items": map[string]any{
@@ -867,5 +925,6 @@ func PreviousStored(snapshot store.ProjectOverviewSnapshot) Stored {
 		Items:        DecodeStoredItems(snapshot.ItemsJSON),
 		RoutineNotes: DecodeStoredRoutine(snapshot.RoutineJSON),
 		Sections:     layout.Sections,
+		Aside:        layout.Aside,
 	}
 }

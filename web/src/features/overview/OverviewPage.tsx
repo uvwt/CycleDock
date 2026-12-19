@@ -508,7 +508,13 @@ export default function OverviewPage() {
         </div>
       </div>
 
-      <div className="grid min-h-0 flex-1 gap-4 px-3 pt-3 pb-3 sm:px-5 xl:grid-cols-[196px_minmax(0,1fr)_330px]">
+      <div
+        className={`grid min-h-0 flex-1 gap-4 px-3 pt-3 pb-3 sm:px-5 ${
+          focusEntry || model.aside.length > 0
+            ? "xl:grid-cols-[196px_minmax(0,1fr)_330px]"
+            : "xl:grid-cols-[196px_minmax(0,1fr)]"
+        }`}
+      >
         {/* 桌面左侧分组导航。 */}
         <nav
           aria-label={t("工作台分组")}
@@ -679,32 +685,66 @@ export default function OverviewPage() {
           </div>
         </div>
 
-        {/* 宽屏：就地预览。 */}
-        <aside
-          data-testid="overview-preview-panel"
-          className="hidden min-h-0 overflow-y-auto xl:block"
-        >
-          {focusEntry ? (
-            <div
-              data-testid="overview-preview"
-              className="rounded-2xl border border-line/80 bg-surface p-4 shadow-2xs"
-            >
-              <PreviewContent
-                entry={focusEntry}
-                t={t}
-                onClose={closeFocus}
-                onOpenCard={openCard}
-                onOpenMessage={openMessage}
-              />
-            </div>
-          ) : (
-            <div className="flex h-full flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-line px-4 py-10 text-center">
-              <p className="text-xs text-muted-foreground">
-                {t("点选一条事项即可在此查看上下文与来源。")}
-              </p>
-            </div>
-          )}
-        </aside>
+        {/* 宽屏第三列：选中事项放详情，未选中放 AI 编排的辅助区块；两者都没有时整列收起。 */}
+        {(focusEntry || model.aside.length > 0) && (
+          <aside
+            data-testid="overview-preview-panel"
+            className="hidden min-h-0 space-y-3 overflow-y-auto xl:block"
+          >
+            {focusEntry ? (
+              <div
+                data-testid="overview-preview"
+                className="rounded-2xl border border-line/80 bg-surface p-4 shadow-2xs"
+              >
+                <PreviewContent
+                  entry={focusEntry}
+                  t={t}
+                  onClose={closeFocus}
+                  onOpenCard={openCard}
+                  onOpenMessage={openMessage}
+                />
+              </div>
+            ) : (
+              model.aside.map((section, index) => {
+                const spec = isOverviewComponent(section.component)
+                  ? COMPONENT_REGISTRY[section.component]
+                  : null;
+                if (!spec) return null;
+                return (
+                  <div
+                    key={`rail-${section.component}-${index}`}
+                    data-testid="overview-rail-block"
+                  >
+                    <SectionBlock
+                      component={section.component}
+                      emphasis={section.emphasis}
+                      width="full"
+                      height={section.height}
+                      title={section.title}
+                      hint={section.hint}
+                      body={section.body}
+                      bullets={section.bullets}
+                      metric={section.metric}
+                      progress={section.progress}
+                      intro={section.component === "summary" ? model.intro : ""}
+                      aiSourced={section.aiSourced}
+                      counts={model.counts}
+                      summaryText={summaryText}
+                      summarySource={data.summary_source}
+                      generatedLabel={generatedLabel}
+                      factsLabel={factsLabel}
+                      entries={section.entries}
+                      focusKey={focusKey}
+                      t={t}
+                      onSelect={selectEntry}
+                      onOpenCard={openCard}
+                    />
+                  </div>
+                );
+              })
+            )}
+          </aside>
+        )}
       </div>
 
       {/* 窄屏：底部预览弹层。 */}

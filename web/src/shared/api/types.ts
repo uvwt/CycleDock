@@ -1042,6 +1042,11 @@ export type ProjectOverview = {
     source: "ai" | "program";
     intro?: string;
     sections: OverviewSection[];
+    /**
+     * 宽屏右栏的辅助区块：未选中事项时显示，选中后让位给详情；为空时右栏整列收起。
+     * 与 sections 共用同一套受控组件与条目校验，宽度由前端栅格固定（不来自模型）。
+     */
+    aside?: OverviewSection[];
   };
   counts: OverviewCounts;
   items: ProjectOverviewItem[];

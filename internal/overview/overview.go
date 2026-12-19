@@ -244,6 +244,11 @@ func Evaluate(snapshot store.ProjectOverviewSnapshot, fingerprint string, modelR
 		now.Sub(snapshot.AttemptedAt) < RetryBackoff
 
 	if hasSummary && snapshot.ComputedFingerprint == fingerprint {
+		// 事实安静的项目也要每天换样：跨过 UTC 自然日边界后允许再生成一次；
+		// 今天已经尝试过（无论成功失败）就不再触发，因此每项目每天最多一次，也不会提高轮询频率。
+		if !failedRecently && dailyRefreshDue(snapshot, now) {
+			return StateResult{State: StateOutdated, Refreshing: true}
+		}
 		return StateResult{State: StateReady}
 	}
 	if hasSummary {
@@ -282,6 +287,8 @@ type Stored struct {
 	RoutineNotes []StoredRoutineNote `json:"routine_notes"`
 	// Sections 是校验通过的受控布局引用；只保存组件/强调级别/短标题/条目 ID/动作 ID。
 	Sections []LayoutSection `json:"sections,omitempty"`
+	// Aside 是宽屏右栏辅助区块（最多 maxAsideSections 个），与主区共用同一套校验与去重。
+	Aside []LayoutSection `json:"aside,omitempty"`
 }
 
 // DecodeStoredItems 读取快照中的 AI 条目；损坏数据按空处理，不影响程序事实回退。

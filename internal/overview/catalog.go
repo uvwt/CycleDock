@@ -49,7 +49,9 @@ const (
 // 布局与文本上限：限制单次模型输出与前端渲染的规模，避免成本与渲染无界。
 // 前端 shared/lib/home-overview.ts 里的同名常量必须与这里保持一致。
 const (
-	maxSections          = 10
+	maxSections = 10
+	// maxAsideSections 是右栏（宽屏未选中事项时显示）允许的辅助区块数量上限。
+	maxAsideSections     = 2
 	maxSectionItems      = 8
 	maxSectionTitleRunes = 80
 	maxSectionHintRunes  = 160

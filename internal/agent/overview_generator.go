@@ -138,7 +138,14 @@ func (d *Dispatcher) refreshProjectOverview(
 			}
 			return err
 		}
-		layout := overview.StoredLayout{Version: overview.LayoutVersion, Intro: stored.Intro, Sections: stored.Sections}
+		layout := overview.StoredLayout{
+			Version: overview.LayoutVersion,
+			// 记录本次使用的版式主题，回看时能解释某天首页为什么换了排布。
+			Theme:    overview.LayoutThemeForDay(projectID, time.Now()).ID,
+			Intro:    stored.Intro,
+			Sections: stored.Sections,
+			Aside:    stored.Aside,
+		}
 		if err := session.SaveResult(ctx, fingerprint, stored.Summary, stored.Items, stored.RoutineNotes, layout); err != nil {
 			return fmt.Errorf("save overview snapshot: %w", err)
 		}

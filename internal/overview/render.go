@@ -120,6 +120,9 @@ type LayoutView struct {
 	Source   string        `json:"source"` // ai | program
 	Intro    string        `json:"intro,omitempty"`
 	Sections []ViewSection `json:"sections"`
+	// Aside 是宽屏右栏区块：只在未选中事项时显示，点选事项后前端让位给详情；
+	// 为空时右栏整列收起，不再留空框。宽度由前端栅格固定，模型不能指定。
+	Aside []ViewSection `json:"aside,omitempty"`
 }
 
 // ViewCounts 是程序实时计算的事实计数，不接受模型改写。
@@ -224,6 +227,7 @@ func Render(source store.ProjectOverviewSource, snapshot store.ProjectOverviewSn
 			resolver,
 			buildMetricViews(view.Counts),
 			buildProgressViews(source, set, sectionItems, now),
+			nil,
 		)
 	}
 	placed := make(map[string]bool)
@@ -253,6 +257,17 @@ func Render(source store.ProjectOverviewSource, snapshot store.ProjectOverviewSn
 	// 程序补全：AI 未提及但仍需要用户处理的事实、运行态、巡检、计数与例行信息。
 	layoutSections = append(layoutSections, programSections(facts, runningFacts, sectionItems, placed)...)
 	view.Layout.Sections = layoutSections
+	if aiOK {
+		// 右栏只放主区没有的辅助区块：整页已出现的条目不再重复渲染，避免同一事项出现两处。
+		view.Layout.Aside = resolveAISections(
+			doc.Aside,
+			sectionItems,
+			resolver,
+			buildMetricViews(view.Counts),
+			buildProgressViews(source, set, sectionItems, now),
+			placed,
+		)
+	}
 	return view
 }
 
@@ -760,9 +775,14 @@ func resolveAISections(
 	resolver markdownResolver,
 	metrics map[string]ViewMetric,
 	progresses map[string]ViewProgress,
+	// skip 是已经出现在整页其他位置的条目键（主区已渲染的），右栏不再重复。
+	skip map[string]bool,
 ) []ViewSection {
 	resolved := make([]ViewSection, 0, len(layoutSections))
-	used := make(map[string]bool)
+	used := make(map[string]bool, len(skip))
+	for key := range skip {
+		used[key] = true
+	}
 	statStripPlaced := false
 	for _, saved := range layoutSections {
 		spec, ok := componentSpec(saved.Component)
