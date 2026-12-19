@@ -127,6 +127,7 @@ type CardDeviceUsage struct {
 	ObservedAtUs int64     `json:"observed_at_us"`
 	Status       string    `json:"status"`
 	DurationMs   int64     `json:"duration_ms"`
+	Purpose      string    `json:"purpose"`
 }
 
 type CardFollowup struct {
@@ -220,6 +221,7 @@ type CardToolApproval struct {
 	ScopeLabel            string            `json:"scope_label"`
 	AllowSessionWhitelist bool              `json:"allow_session_whitelist"`
 	ConsumedAt            sqldb.Timestamptz `json:"consumed_at"`
+	Purpose               string            `json:"purpose"`
 }
 
 type CardToolWhitelist struct {

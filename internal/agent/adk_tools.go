@@ -65,7 +65,7 @@ type attemptToolRuntime struct {
 	context            store.AgentCardContext
 	publicBaseURL      string
 	mcpSessions        *mcpclient.SessionSet
-	recordCommand      func(context.Context, *mcpclient.CommandReceipt)
+	recordCommand      func(context.Context, *mcpclient.CommandReceipt, string)
 	artifactService    artifact.Service
 	historyService     *agentsession.PostgresService
 	attachments        *attachments.Service
@@ -123,6 +123,10 @@ func buildADKTools(runtime attemptToolRuntime) ([]tool.Tool, error) {
 		if err != nil {
 			return nil, err
 		}
+		if definition.Function.Name == "call_mcp_tool" {
+			// 外部 MCP 工具也接受可选的 purpose，由 CycleDock 在转发前摘掉。
+			definition = withToolPurposeSchema(definition)
+		}
 		converted, err := definitionToADKTool(definition, handler)
 		if err != nil {
 			return nil, err
@@ -133,17 +137,20 @@ func buildADKTools(runtime attemptToolRuntime) ([]tool.Tool, error) {
 	if runtime.mcpSessions != nil {
 		for _, definition := range runtime.mcpSessions.NativeToolDefinitions() {
 			name := definition.Function.Name
+			definition = withToolPurposeSchema(definition)
 			converted, err := definitionToADKTool(
 				definition,
 				func(ctx adkagent.Context, args map[string]any) (map[string]any, error) {
-					callRes, err := runtime.mcpSessions.CallStructured(ctx, name, args)
+					// purpose 只属于 CycleDock 模型侧契约：先取出给设备执行记录，再摘掉后转发上游。
+					purpose := extractToolPurpose(args)
+					callRes, err := runtime.mcpSessions.CallStructured(ctx, name, stripToolPurpose(args))
 					if err != nil {
 						// 通道错误是这一次调用的结果，交回模型用白话说明。
 						// 标成整轮失败会停在上一条进度，用户看不到这次为什么没做成。
 						return map[string]any{"error": err.Error()}, nil
 					}
 					if callRes.CommandReceipt != nil && runtime.recordCommand != nil {
-						runtime.recordCommand(ctx, callRes.CommandReceipt)
+						runtime.recordCommand(ctx, callRes.CommandReceipt, purpose)
 					}
 					if decoded, err := decodeADKToolResult(callRes.Payload); err == nil {
 						runtime.publishNexusTask(name, decoded)
@@ -1429,6 +1436,8 @@ func (r attemptToolRuntime) callMCPToolTool(ctx adkagent.Context, args map[strin
 		return nil, errors.New("store is not configured")
 	}
 
+	// purpose 是 CycleDock 侧的可选说明字段，不转发给上游 MCP 工具。
+	args = stripToolPurpose(args)
 	toolID := stringArg(args, "tool_id")
 	if toolID == "" {
 		return map[string]any{

@@ -223,6 +223,14 @@ export function CardDeviceUsageSection({ cardID }: { cardID: string }) {
                   {t(statusLabel[record.status])}
                 </span>
               </div>
+              {record.purpose && (
+                <div
+                  data-testid="device-usage-purpose"
+                  className="text-xs leading-relaxed text-foreground"
+                >
+                  {record.purpose}
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground">
                 {record.startTime !== null && <button
                   type="button"
