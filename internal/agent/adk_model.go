@@ -317,6 +317,17 @@ func (m *adkRouteModel) withAttachmentsService(service *attachments.Service) *ad
 //   - 单条路由请求超时改用压缩级别，而不是复用回复的 120s；
 //   - 单路由失败后不再重试，直接切到备用路由。
 func (m *adkRouteModel) withCompactionProfile(timeout time.Duration) *adkRouteModel {
+	return m.withSingleAttemptProfile(timeout)
+}
+
+// withSingleAttemptProfile 把实例切换为后台任务策略：单条路由一个比总预算小得多的
+// 请求超时，且每条路由只请求一次。
+//
+// 概要与元数据这类后台生成不能用「回复」策略：回复策略是单路由 120s、同路由重试 2 次，
+// 合计 240s，比后台任务的总预算（130s）还长。一旦第一条路由挂起，第一次超时后同路由
+// 重试会直接把剩余预算吃光，备用路由的 failover 永远没有时间，最终表现为
+// 「duration 正好等于总预算、output_bytes=0」。压缩链路已按这个结论改过，这里同一处理。
+func (m *adkRouteModel) withSingleAttemptProfile(timeout time.Duration) *adkRouteModel {
 	if m == nil {
 		return nil
 	}
