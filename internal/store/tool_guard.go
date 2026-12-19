@@ -30,6 +30,7 @@ type CreateToolApprovalParams struct {
 	ScopeTarget           string
 	ScopeLabel            string
 	AllowSessionWhitelist *bool
+	Purpose               string
 }
 
 type ToolApproval struct {
@@ -91,6 +92,7 @@ func (s *Store) CreateToolApproval(ctx context.Context, p CreateToolApprovalPara
 		ScopeTarget:           strings.TrimSpace(p.ScopeTarget),
 		ScopeLabel:            strings.TrimSpace(p.ScopeLabel),
 		AllowSessionWhitelist: allowSessionWhitelist,
+		Purpose:               deviceUsagePurposeLine(p.Purpose),
 	})
 	if err == nil {
 		s.notifyWorkspaceChanged(p.WorkspaceID)

@@ -29,6 +29,7 @@ type toolApprovalResponse struct {
 	ScopeTarget           string          `json:"scope_target,omitempty"`
 	ScopeLabel            string          `json:"scope_label,omitempty"`
 	AllowSessionWhitelist bool            `json:"allow_session_whitelist"`
+	Purpose               string          `json:"purpose,omitempty"`
 	Status                string          `json:"status"`
 	ResolutionComment     string          `json:"resolution_comment,omitempty"`
 	ResolvedAt            *time.Time      `json:"resolved_at,omitempty"`
@@ -47,6 +48,7 @@ func toolApprovalFromDB(row db.CardToolApproval) *toolApprovalResponse {
 		ScopeTarget:           row.ScopeTarget,
 		ScopeLabel:            row.ScopeLabel,
 		AllowSessionWhitelist: row.AllowSessionWhitelist,
+		Purpose:               row.Purpose,
 		Status:                row.Status,
 		ResolutionComment:     row.ResolutionComment,
 		CreatedAt:             row.CreatedAt.Time,

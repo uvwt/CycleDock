@@ -108,6 +108,7 @@ export type ToolApproval = {
   scope_target?: string;
   scope_label?: string;
   allow_session_whitelist?: boolean;
+  purpose?: string;
   status: "pending" | "approved" | "rejected" | "superseded";
   resolution_comment?: string;
   resolved_at?: string;
@@ -260,6 +261,7 @@ export type CardDeviceUsagePage = {
     observed_at: string;
     status: "succeeded" | "failed";
     duration_ms: number;
+    purpose?: string;
     attempt_status: string;
     error_summary?: string;
     turn_id: string;

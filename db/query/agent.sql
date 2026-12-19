@@ -257,13 +257,13 @@ INSERT INTO card_tool_approvals (
     id, workspace_id, card_id, turn_id, attempt_id,
     tool_call_id, tool_name, arguments, risk_level,
     reversible, reason, status,
-    scope_type, scope_target, scope_label, allow_session_whitelist
+    scope_type, scope_target, scope_label, allow_session_whitelist, purpose
 )
 VALUES (
     $1, $2, $3, $4, $5,
     $6, $7, $8, $9,
     $10, $11, 'pending',
-    $12, $13, $14, $15
+    $12, $13, $14, $15, $16
 )
 RETURNING *;
 

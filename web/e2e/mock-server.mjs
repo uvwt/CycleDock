@@ -83,18 +83,21 @@ const deviceUsageSamples = (cardID) => {
         device_node_id: "node_macmini",
         status: "failed",
         duration_ms: 95000,
+        purpose: "排查备份目录为什么写不进去",
         error_summary: "云端备份目录不可写，检查磁盘空间是否已满",
         turn_id: "turn-demo-19",
         turn_number: 19,
       }),
     ];
   }
+  // 默认样例覆盖三种展示：同一目的下连续两步合并为一行、换目的另起一行、没写目的只显示动作。
   return [
-    deviceUsageRow(34, {
+    deviceUsageRow(36, {
       device_name: "MacMini",
       device_node_id: "node_macmini",
       status: "succeeded",
-      duration_ms: 1500,
+      duration_ms: 1200,
+      purpose: "先确认备份脚本卡在哪一步",
       turn_id: "turn-demo-12",
       turn_number: 12,
     }),
@@ -102,7 +105,17 @@ const deviceUsageSamples = (cardID) => {
       device_name: "MacMini",
       device_node_id: "node_macmini",
       status: "succeeded",
-      duration_ms: 2000,
+      duration_ms: 1500,
+      purpose: "先确认备份脚本卡在哪一步",
+      turn_id: "turn-demo-12",
+      turn_number: 12,
+    }),
+    deviceUsageRow(34, {
+      device_name: "MacMini",
+      device_node_id: "node_macmini",
+      status: "succeeded",
+      duration_ms: 1800,
+      purpose: "改用增量同步后重跑备份",
       turn_id: "turn-demo-12",
       turn_number: 12,
     }),
@@ -681,6 +694,7 @@ const events = {
         scope_target: "node-rn",
         scope_label: "RN Server",
         allow_session_whitelist: true,
+        purpose: "重启网关并清掉旧日志，让新配置生效",
         status: "pending",
         created_at: now(),
       },
