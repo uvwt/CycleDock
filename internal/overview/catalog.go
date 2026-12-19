@@ -47,7 +47,9 @@ const (
 )
 
 // 布局与文本上限：限制单次模型输出与前端渲染的规模，避免成本与渲染无界。
-// 前端 shared/lib/home-overview.ts 里的同名常量必须与这里保持一致。
+// 前端 web/src/features/overview/overview-workbench.ts 里的同名常量必须与这里保持一致；
+// maxSectionItems 是“每块条目上限”的唯一定义：后端拼接程序区块时按它截断，
+// 前端渲染同样只取前 maxSectionItems 条，双方都把它当截断而不是非法内容。
 const (
 	maxSections          = 10
 	maxSectionItems      = 8

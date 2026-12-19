@@ -110,7 +110,7 @@ async function shot(name) {
 }
 
 const snapshot = `(() => {
-  const q = (s) => Array.from(document.querySelectorAll(s));
+  const q = (s, root = document) => Array.from(root.querySelectorAll(s));
   const txt = (el) => (el ? el.textContent.replace(/\\s+/g, " ").trim() : "");
   const main = document.querySelector('[data-testid="overview-workbench"]');
   const overflowX = document.documentElement.scrollWidth - document.documentElement.clientWidth;
@@ -119,6 +119,7 @@ const snapshot = `(() => {
     state: main?.dataset.state,
     layoutSource: main?.dataset.layoutSource,
     degraded: main?.dataset.degraded,
+    fallback: main?.dataset.layoutFallback,
     summary: txt(document.querySelector('[data-testid="overview-summary"]')),
     updated: txt(document.querySelector('[data-testid="overview-updated"]')),
     notice: txt(document.querySelector('[data-testid="overview-status"]')),
@@ -192,6 +193,10 @@ const scenarios = {
   failed: { state: "failed", source: "program", degraded: "false" },
   no_model: { state: "no_model", source: "program", degraded: "false" },
   invalid: { state: "ready", source: "ai", degraded: "true" },
+  program_many: {
+    state: "ready", source: "program", degraded: "false", fallback: "true",
+    sections: ["summary", "attention_list", "checkin_board", "stat_strip", "routine_list"], entries: 24,
+  },
   legacy: {
     state: "ready", source: "ai", degraded: "false",
     sections: ["summary", "attention_list", "checkin_board", "stat_strip", "routine_list"],
@@ -208,6 +213,7 @@ for (const [mode, exp] of Object.entries(scenarios)) {
   if (exp.state) assert(s.state === exp.state, `${mode}: state=${s.state}`);
   if (exp.source) assert(s.layoutSource === exp.source, `${mode}: layoutSource=${s.layoutSource}`);
   if (exp.degraded) assert(s.degraded === exp.degraded, `${mode}: degraded=${s.degraded}`);
+  if (exp.fallback) assert(s.fallback === exp.fallback, `${mode}: fallback=${s.fallback}`);
   if (exp.sections) {
     assert(JSON.stringify(s.sections.map((x) => x.component)) === JSON.stringify(exp.sections), `${mode}: sections=${s.sections.map((x) => x.component).join(",")}`);
   }
@@ -305,6 +311,23 @@ assert(invalid.markdown.text.includes("<img src=x onerror="), "html payload show
 assert(invalid.markdown.text.includes("外链") && invalid.markdown.text.includes("脚本"), "external/js links degraded to labels: " + invalid.markdown.text);
 assert(JSON.stringify(invalid.markdown.links) === JSON.stringify(["/chat/demo-project/discussion-1"]), "only in-site link stays clickable: " + JSON.stringify(invalid.markdown.links));
 assert(invalid.xss === null, "injected handler never executed: " + invalid.xss);
+// 校正提示只说“已按受控组件规则校正”，不再把回退程序布局混进同一句。
+assert(!invalid.degradedNote.includes("回退到程序布局"), "invalid note drops fallback wording: " + invalid.degradedNote);
+
+// 超量条目（修复前的后端照原样下发 11/10/9 条）只截断展示：不弹“无效内容”，也不把程序布局当错误。
+const many = snaps.program_many;
+assert(many.degradedNote === "", "program_many shows no invalid-content note: " + many.degradedNote);
+assert(many.fallback === "true", "program_many is a program-layout fallback");
+assert(many.entries.length === 24, "program_many renders 8 entries per section: " + many.entries.length);
+for (const component of ["attention_list", "checkin_board", "routine_list"]) {
+  const count = many.entries.filter((e) => e.component === component).length;
+  assert(count === 8, `program_many caps ${component} at 8: ` + count);
+}
+// AI 不可用/过期回退程序布局时同样没有任何“无效内容”提示。
+for (const mode of ["generating", "outdated", "failed", "no_model"]) {
+  assert(snaps[mode].degradedNote === "", `${mode}: no invalid-content note: ` + snaps[mode].degradedNote);
+  assert(snaps[mode].fallback === "true", `${mode}: program layout marked as fallback`);
+}
 
 // 不同编排场景的布局确实不同（同一构建、不同事实）
 assert(JSON.stringify(snaps.mixed.sections.map((s) => s.component)) !== JSON.stringify(snaps.clear.sections.map((s) => s.component)), "mixed vs clear layout differs");
@@ -364,7 +387,7 @@ const orderB = (await evaluate(snapshot)).sections.map((s) => s.component);
 assert(JSON.stringify(orderA) === JSON.stringify(orderB), "reload keeps identical layout order");
 
 // --- 窄屏截图（同一构建） ---
-for (const mode of ["mixed", "clear", "warning", "multi", "generating", "failed", "invalid", "legacy"]) {
+for (const mode of ["mixed", "clear", "warning", "multi", "generating", "failed", "invalid", "legacy", "program_many"]) {
   await setMode(mode);
   await setViewport(390, 844);
   await open("/overview/demo-project");
