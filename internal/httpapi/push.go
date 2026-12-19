@@ -345,7 +345,13 @@ func (api *API) notificationClaimLease() time.Duration {
 	return 2 * time.Minute
 }
 
+// notificationExternalGrace 返回「外部主推优先窗口」时长。
+// 负值是显式的「关闭窗口」语义（确定性测试或部署层关闭该特性），
+// 不能与「未配置」共用 0，否则无法区分「默认 10s」和「完全没有窗口」。
 func (api *API) notificationExternalGrace() time.Duration {
+	if api.pushExternalGrace < 0 {
+		return 0
+	}
 	if api.pushExternalGrace > 0 {
 		return api.pushExternalGrace
 	}
@@ -425,30 +431,38 @@ func (api *API) deliverWorkspacePushes(ctx context.Context, workspaceID uuid.UUI
 			plan.externalEligible = notificationExternalEligible(update, primaryByProject[projectID])
 			if plan.externalEligible {
 				plan.triggerKey = update.NotificationTriggerKey
-				if plan.triggerKey == "" {
+				if plan.triggerKey == "" && update.EventSequence != "" && update.EventSequence != "0" {
 					plan.triggerKey = "message:" + update.ID + ":" + update.EventSequence
 				}
-				delivery, ensureErr := api.store.EnsureCardNotificationDelivery(ctx, workspaceID, cardID, plan.triggerKey)
-				if ensureErr != nil {
+				// 没有任何可通知事件（没有正式消息、审批或失败）时不要凭空建账本行，
+				// 否则每张卡都会留下 message:<card>:0 这类永远不该投递的脏行。
+				if plan.triggerKey == "" {
+					plan.externalEligible = false
+				} else if delivery, ensureErr := api.store.EnsureCardNotificationDelivery(ctx, workspaceID, cardID, plan.triggerKey); ensureErr != nil {
 					return ensureErr
-				}
-				plan.ledger = true
-				switch {
-				case delivery.ExternalStatus == store.DeliveryExternalDelivered:
-					plan.action = "silent"
-					plan.reason = "external_delivered"
-				case delivery.ExternalStatus == store.DeliveryExternalClaimed &&
-					delivery.ExternalClaimedAt.Valid &&
-					!delivery.ExternalClaimedAt.Time.Before(now.Add(-lease)):
-					plan.action = "defer"
-					plan.reason = "external_in_progress"
-				case delivery.ExternalStatus == store.DeliveryExternalPending &&
-					delivery.CreatedAt.Valid &&
-					!delivery.CreatedAt.Time.Before(now.Add(-grace)):
-					// 默认给外部主推通道一个短暂优先窗口：外部通道成功即不再补 Web Push，
-					// 窗口内没有外部通道/调度器时到期后由 Web Push 兜底，不无限拖延离屏提醒。
-					plan.action = "defer"
-					plan.reason = "external_grace"
+				} else {
+					plan.ledger = true
+					switch {
+					case delivery.ExternalStatus == store.DeliveryExternalDelivered:
+						plan.action = "silent"
+						plan.reason = "external_delivered"
+					case delivery.ExternalStatus == store.DeliveryExternalClaimed &&
+						delivery.ExternalClaimedAt.Valid &&
+						!delivery.ExternalClaimedAt.Time.Before(now.Add(-lease)):
+						plan.action = "defer"
+						plan.reason = "external_in_progress"
+					case grace > 0 &&
+						delivery.ExternalStatus == store.DeliveryExternalPending &&
+						delivery.CreatedAt.Valid &&
+						!delivery.CreatedAt.Time.Before(now.Add(-grace)):
+						// 默认给外部主推通道一个短暂优先窗口：外部通道成功即不再补 Web Push，
+						// 窗口内没有外部通道/调度器时到期后由 Web Push 兜底，不无限拖延离屏提醒。
+						// 窗口判定是「created_at 是否落在 now-grace 之后」，而 created_at 是本回合刚写入的：
+						// 窗口一旦小到与回合自身耗时同量级（SQLite 与 PG 的往返开销不同），就会在相邻方言上翻边。
+						// 因此 grace==0 视为「关闭窗口」，只有显式配置过窗口时才启用这段延后逻辑。
+						plan.action = "defer"
+						plan.reason = "external_grace"
+					}
 				}
 			}
 		}

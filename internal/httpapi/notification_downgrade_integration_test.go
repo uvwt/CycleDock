@@ -409,10 +409,16 @@ type crossChannelEnv struct {
 	phone       string
 }
 
-func setupCrossChannelEnv(t *testing.T) *crossChannelEnv {
+// setupCrossChannelEnv 建立一个跨通道去重测试环境。
+// grace 为「外部主推优先窗口」：传负值表示显式关闭窗口（确定性用例），
+// 传正值表示真实窗口（用于验证窗口内延后、窗口过期后回退）。
+func setupCrossChannelEnv(t *testing.T, grace time.Duration) *crossChannelEnv {
 	t.Helper()
 	handler, pool, dataStore := newHTTPIntegration(t)
 	ctx := context.Background()
+	// 打一行方言标记：CI 的 PostgreSQL 阶段与本地 SQLite 阶段的输出可以直接对照，
+	// 避免「测试是否真的跑在 PG 上」这类只能靠猜的疑问。
+	t.Logf("cross-channel dedupe env on dialect %s (external grace %s)", pool.Dialect(), grace)
 	if err := dataStore.ConfigureChannelEncryption("0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"); err != nil {
 		t.Fatalf("configure channel encryption: %v", err)
 	}
@@ -494,8 +500,9 @@ func setupCrossChannelEnv(t *testing.T) *crossChannelEnv {
 		}
 	}
 	sender := &recordingSender{publicKey: "test"}
-	// 外部优先窗口设为极小值：WebPush 回合能直接验证回退逻辑，不必真实等待 10 秒。
-	api := &API{pool: pool, store: dataStore, push: sender, pushExternalGrace: time.Millisecond}
+	// 默认关闭外部优先窗口：让「外部已送达/投递中 → 回退 WebPush」这些断言与
+	// SQLite 毫秒内耗时的抖动无关；窗口语义本身由专门的宽限窗口用例覆盖。
+	api := &API{pool: pool, store: dataStore, push: sender, pushExternalGrace: grace}
 	if err := api.deliverWorkspacePushes(ctx, workspaceID); err != nil {
 		t.Fatalf("baseline push delivery: %v", err)
 	}
@@ -565,7 +572,7 @@ func (e *crossChannelEnv) mainUpdate() cardUpdate {
 }
 
 func TestCrossChannelNotificationDedupe_ExternalFirstThenWebPushFallback(t *testing.T) {
-	env := setupCrossChannelEnv(t)
+	env := setupCrossChannelEnv(t, -1)
 
 	// 1. 外部主推先送达：WebPush 必须被抑制（每个订阅都不补推）。
 	env.publishReply("external-first", "外部主推先送达")
@@ -592,6 +599,13 @@ func TestCrossChannelNotificationDedupe_ExternalFirstThenWebPushFallback(t *test
 	}
 	if sent := env.deliverPush(); len(sent) != 0 {
 		t.Fatalf("second tick after external delivered must stay silent, got %+v", sent)
+	}
+	// 账本只应该记录真实可通知事件（正式消息/审批/失败），不能因为「主聊天卡 + 有主推通道」
+	// 就给没有通知内容的快照凭空建一行 message:<card>:0。
+	for _, key := range env.ledgerKeys() {
+		if strings.HasSuffix(key, ":0") {
+			t.Fatalf("ledger must not contain placeholder trigger key %q", key)
+		}
 	}
 
 	// 2. 浏览器 WebPush 先送达：外部通道再投递同一触发必须跳过且推进游标，不重复刷 IM。
@@ -641,7 +655,7 @@ func TestCrossChannelNotificationDedupe_ExternalFirstThenWebPushFallback(t *test
 }
 
 func TestCrossChannelNotificationDedupe_InFlightDeferThenFallbackAndConcurrentClaims(t *testing.T) {
-	env := setupCrossChannelEnv(t)
+	env := setupCrossChannelEnv(t, -1)
 
 	// 1. 外部通道正在投递（已抢占未确认）：WebPush 本轮等待，不抢跑。
 	env.publishReply("inflight", "外部投递进行中")
@@ -714,5 +728,96 @@ func TestCrossChannelNotificationDedupe_InFlightDeferThenFallbackAndConcurrentCl
 	}
 	if sent := env.deliverPush(); len(sent) != 0 {
 		t.Fatalf("concurrent trigger must not repeat next tick, got %+v", sent)
+	}
+}
+
+// ledgerKeys 读取当前工作区去重账本里的触发键，用于断言脏行与去重范围。
+func (e *crossChannelEnv) ledgerKeys() []string {
+	e.t.Helper()
+	rows, err := e.store.Pool().Query(e.ctx, `
+SELECT trigger_key FROM card_notification_deliveries WHERE workspace_id = $1 ORDER BY trigger_key`, e.workspaceID)
+	if err != nil {
+		e.t.Fatalf("list ledger keys: %v", err)
+	}
+	defer rows.Close()
+	var keys []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			e.t.Fatalf("scan ledger key: %v", err)
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil {
+		e.t.Fatalf("iterate ledger keys: %v", err)
+	}
+	return keys
+}
+
+// ageCardNotificationDelivery 把账本行的 created_at 前推，模拟「外部优先窗口已经过期」。
+// 直接写库而不是 sleep，是为了让宽限窗口语义在 SQLite 与 PostgreSQL 上都确定成立：
+// 两个方言都接受 time.Time 参数（SQLite 存定长 UTC 文本，PG 存 timestamptz）。
+func (e *crossChannelEnv) ageCardNotificationDelivery(triggerKey string, age time.Duration) {
+	e.t.Helper()
+	createdAt := time.Now().UTC().Add(-age)
+	if _, err := e.store.Pool().Exec(e.ctx, `
+UPDATE card_notification_deliveries SET created_at = $4
+WHERE workspace_id = $1 AND card_id = $2 AND trigger_key = $3
+`, e.workspaceID, e.mainCardID, triggerKey, createdAt); err != nil {
+		e.t.Fatalf("age ledger row %s: %v", triggerKey, err)
+	}
+}
+
+// TestCrossChannelNotificationGraceWindow_DefersThenFallsBack 锁定「外部主推优先窗口」的真实语义：
+// 窗口内 WebPush 不抢跑（账本保持 pending、快照不推进），窗口过期后由 WebPush 兜底送达，
+// 之后外部通道再处理同一触发必须跳过，避免跨通道重复。
+func TestCrossChannelNotificationGraceWindow_DefersThenFallsBack(t *testing.T) {
+	env := setupCrossChannelEnv(t, 5*time.Second)
+
+	env.publishReply("grace", "外部优先窗口内的消息")
+	u := env.mainUpdate()
+	if u.NotificationTriggerKey == "" {
+		t.Fatalf("missing trigger key for main chat update: %+v", u)
+	}
+	if sent := env.deliverPush(); len(sent) != 0 {
+		t.Fatalf("webpush must wait inside the external grace window, got %+v", sent)
+	}
+	delivery, err := env.store.GetCardNotificationDelivery(env.ctx, env.workspaceID, env.mainCardID, u.NotificationTriggerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if delivery.ExternalStatus != store.DeliveryExternalPending || delivery.WebPushStatus != store.DeliveryWebPushPending {
+		t.Fatalf("ledger inside grace window = %+v", delivery)
+	}
+
+	// 窗口过期：外部通道仍未送达，WebPush 必须兜底，且两个空闲设备各一条。
+	env.ageCardNotificationDelivery(u.NotificationTriggerKey, 30*time.Second)
+	sent := env.deliverPush()
+	if len(sent) != 2 {
+		t.Fatalf("expected webpush fallback to both idle subscriptions after grace expired, got %+v", sent)
+	}
+	for _, push := range sent {
+		if push.Payload.Body != "外部优先窗口内的消息" {
+			t.Fatalf("unexpected fallback body: %+v", push.Payload)
+		}
+	}
+	delivery, err = env.store.GetCardNotificationDelivery(env.ctx, env.workspaceID, env.mainCardID, u.NotificationTriggerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if delivery.WebPushStatus != store.DeliveryWebPushDelivered {
+		t.Fatalf("ledger after fallback = %+v", delivery)
+	}
+
+	// 外部通道随后处理同一触发：WebPush 已送达，必须跳过且不重复刷 IM。
+	beforeStub := len(env.stub.SentMessages())
+	if err := env.dispatcher.DeliverOnce(env.ctx); err != nil {
+		t.Fatalf("external tick after grace fallback: %v", err)
+	}
+	if got := len(env.stub.SentMessages()); got != beforeStub {
+		t.Fatalf("external channel must skip trigger already delivered by webpush, got %+v", env.stub.SentMessages()[beforeStub:])
+	}
+	if sent := env.deliverPush(); len(sent) != 0 {
+		t.Fatalf("fallback must not repeat on next tick, got %+v", sent)
 	}
 }
