@@ -167,6 +167,47 @@ export function buildDeviceUsageRecords(rows: DeviceUsageRow[]): DeviceUsageReco
   return records.sort((left, right) => right.endTime - left.endTime);
 }
 
+export type DeviceUsageGroup = {
+  deviceNodeID: string;
+  deviceName: string;
+  /** 组内记录，保持列表原有顺序（最新在前）。 */
+  records: DeviceUsageRecord[];
+  /** 组内最新一条记录的结束时间，用于组间排序。 */
+  latestEndTime: number;
+  /** 组内最新一条记录的状态，用于设备头的一句话汇总。 */
+  latestStatus: DeviceUsageStatus;
+};
+
+/**
+ * 按设备分组展示：同一台设备的所有记录归到一组，设备名只在组头出现一次。
+ * 组间按组内最新记录的结束时间倒序，和列表「最新在前」的顺序语义一致；
+ * 组内顺序原样保留，所以单设备时列表与未分组时完全相同，多设备时也不会把时间线反复打断。
+ */
+export function groupDeviceUsageRecords(
+  records: DeviceUsageRecord[],
+): DeviceUsageGroup[] {
+  const groups = new Map<string, DeviceUsageGroup>();
+  for (const record of records) {
+    const existing = groups.get(record.deviceNodeID);
+    if (existing) {
+      existing.records.push(record);
+    } else {
+      groups.set(record.deviceNodeID, {
+        deviceNodeID: record.deviceNodeID,
+        deviceName: record.deviceName,
+        records: [record],
+        latestEndTime: record.endTime,
+        latestStatus: record.status,
+      });
+    }
+  }
+  return [...groups.values()].sort(
+    (left, right) =>
+      right.latestEndTime - left.latestEndTime ||
+      left.deviceName.localeCompare(right.deviceName),
+  );
+}
+
 export type DeviceUsageSummary = {
   status: DeviceUsageStatus;
   /** 最近连续同结果的记录条数，最多 3。 */

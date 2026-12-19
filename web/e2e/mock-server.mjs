@@ -48,6 +48,23 @@ const deviceUsageSamples = (cardID) => {
   if (cardID === "discussion-1" || cardID === "todo-b") {
     return [];
   }
+  if (cardID === "todo-many") {
+    // 同一台设备 12 条记录：用来核对设备名只在组头出现一次。
+    return Array.from({ length: 12 }, (_, index) =>
+      deviceUsageRow(6 + index * 5, {
+        device_name: "Leslie",
+        device_node_id: "node_leslie",
+        status: index === 7 ? "failed" : "succeeded",
+        duration_ms: 800 + index * 120,
+        purpose: ["确认服务是否已启动", "先看日志再重启服务", "核对备份目录权限"][
+          index % 3
+        ],
+        error_summary: index === 7 ? "端口 8080 上没有进程在监听" : undefined,
+        turn_id: `turn-many-${index + 1}`,
+        turn_number: 30 + index,
+      }),
+    );
+  }
   if (cardID === "ongoing-1") {
     return [
       deviceUsageRow(68, {
@@ -539,6 +556,17 @@ const cards = [
     title: "准备发布清单",
     description: "核对变更、备份和回滚步骤",
     todo_state: "todo",
+    created_at: now(),
+    updated_at: now(),
+  },
+  {
+    id: "todo-many",
+    project_id: secondProject.id,
+    kind: "todo",
+    source_discussion_id: "discussion-b",
+    title: "同一台设备连续排查的十几步",
+    description: "核对设备执行记录里设备名只出现一次",
+    todo_state: "working",
     created_at: now(),
     updated_at: now(),
   },
