@@ -313,6 +313,60 @@ class CycleDockSmoke(unittest.TestCase):
         details = self.open_task_details()
         details.get_by_text("这个待办不经过模型生成").wait_for()
 
+    def test_review_history_has_one_centered_jump_and_preserves_unread(self):
+        page = self.page
+        detail = page.request.get(BASE + "/api/v1/cards/todo-1").json()
+        card = detail["card"]
+        card.pop("current_attempt_status", None)
+        card.update(todo_state="review", unread=True, last_read_message_sequence=1,
+                    latest_message_sequence=11, pending_tool_approval_count=0)
+        # 十条跨屏长消息，向上翻一段后未读起点仍在视口上方。
+        detail.update(current_attempt=None, attempt_history=[], pending_turns=[],
+                      has_more_before=False, timeline=[{
+            "id": f"reply-{i}", "sequence": i + 1, "type": "message",
+            "content": f"第 {i} 条回复：" + "核对历史记录后，继续确认每一项的处理结果。" * 9,
+            "actor_kind": "cycle_agent", "actor_name": "Cycle Agent",
+            "created_at": card["updated_at"],
+        } for i in range(11)])
+        page.route("**/api/v1/projects/demo-project/cards", lambda r: r.fulfill(json=[card]))
+        page.route("**/api/v1/cards/todo-1", lambda r: r.fulfill(json=detail))
+        page.route("**/api/v1/cards/todo-1/read", lambda r: r.fulfill(json={"last_read_message_sequence": 11}))
+        page.route("**/api/v1/cards/todo-1/stream", lambda r: r.fulfill(
+            content_type="text/event-stream", body=": connected\n\n"))
+        log = page.get_by_role("log")
+        down = page.get_by_test_id("latest-jump-fab")
+        up = page.get_by_test_id("unread-jump-fab")
+        for width, height in [(390, 844), (1280, 860)]:
+            with self.subTest(width=width):
+                page.set_viewport_size({"width": width, "height": height})
+                page.goto(BASE + "/cards/demo-project/todo-1")
+                bar = page.get_by_text("任务待验收", exact=True)
+                expect(bar).to_be_visible()
+                expect(up).to_have_accessible_name("查看未读 10 条消息")
+                expect(down).to_have_count(0)
+                log.evaluate("el => el.scrollTop -= 420")
+                expect(down).to_be_visible()
+                expect(up).to_have_count(0)
+                expect(down).to_have_accessible_name("跳到最新")
+                expect(down).to_have_text("")
+                expect(down.locator(":scope > svg.lucide-arrow-down:only-child")).to_have_count(1)
+                box, area = down.bounding_box(), log.bounding_box()
+                self.assertAlmostEqual(box["x"] + box["width"] / 2,
+                                       area["x"] + area["width"] / 2, delta=1)
+                self.assertEqual(box["width"], box["height"])
+                self.assertLess(box["y"] + box["height"], bar.bounding_box()["y"])
+                down.press("Enter")
+                expect(down).to_have_count(0)
+                expect(up).to_have_text("查看未读 10 条消息")
+                self.assertLessEqual(log.evaluate("el => el.scrollHeight - el.scrollTop - el.clientHeight"), 1)
+                up.click()
+                expect(log.locator('[data-event-id="reply-1"]')).to_be_in_viewport()
+                expect(up).to_have_count(0)
+                down.click()
+                expect(down).to_have_count(0)
+                expect(up).to_have_count(0)
+                expect(log.locator('[data-event-id="reply-10"]')).to_be_in_viewport()
+
     def test_entering_work_card_clears_unread_before_list_refetch(self):
         original = self.page.request.get(BASE + "/api/v1/cards/todo-1").json()
         card = copy.deepcopy(original["card"])
