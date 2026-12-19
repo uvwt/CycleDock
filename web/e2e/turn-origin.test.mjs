@@ -38,6 +38,12 @@ test("collapsed, escaped, linked only by structured target; no invented callback
   assert.match(html, /aria-expanded="false"/);
   assert.match(html, /href="\/cards\/child"/);
   assert.match(html, /&lt;b&gt;title/);
+  // 窄屏：类别 chip 吸收结果、标题单行截断并保留完整 title；桌面保留来源 · 类别与独立结果。
+  assert.match(html, /sm:hidden[^>]*>系统回调<span[^>]*>·待验收/);
+  assert.match(html, /hidden sm:inline[^>]*>系统触发 · 子任务回调/);
+  assert.match(html, /title="&lt;b&gt;title&lt;\/b&gt;"/);
+  assert.match(html, /min-w-0 max-w-\[11.5rem\][^"]*flex-nowrap/);
+  assert.match(html, /min-w-0 shrink truncate/);
   assert.doesNotMatch(html, /private until opened/);
   assert.doesNotMatch(render({ source: "system" }), /review|子任务回调|href=/);
   assert.equal(render({ source: "unknown" }), "");

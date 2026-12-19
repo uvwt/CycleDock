@@ -90,6 +90,7 @@ const en = {
   "定时执行": "Scheduled run",
   "事件触发": "Event trigger",
   "子任务回调": "Subtask callback",
+  "系统回调": "System callback",
   "后续跟进核查": "Follow-up check",
   "后续跟进待人工确认": "Follow-up needs confirmation",
   "等待事件超时": "Event timeout",
