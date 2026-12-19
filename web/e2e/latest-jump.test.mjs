@@ -1,69 +1,64 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import {
-  countUnseenBelow,
-  latestJumpCopy,
-  resolveScrollAffordances,
-} from "../src/features/timeline/latestJump.ts";
+import { resolveScrollAffordances } from "../src/features/timeline/latestJump.ts";
 
-function event(sequence, type = "message") {
-  return { sequence, type };
-}
-
-test("只把离开底部之后到达的可见消息算成下方新消息", () => {
-  const events = [
-    event(1, "comment"),
-    event(2, "message"),
-    event(3, "attempt_started"),
-    event(4, "message"),
-    event(5, "checkin"),
-    event(6, "comment"),
-  ];
-  // 用户离开底部时已经看到序号 2，之后只新增了 4（message）与 6（comment）两条可见消息。
-  assert.equal(countUnseenBelow(events, 2), 2);
-  assert.equal(countUnseenBelow(events, 6), 0);
-  assert.equal(countUnseenBelow(events, null), 0);
-});
-
-test("离开底部时不会有上方未读被计进下方新消息", () => {
-  // 上方的历史未读序号小于基准，因此不参与向下入口的计数。
-  const events = [event(3, "message"), event(4, "message"), event(8, "message")];
-  assert.equal(countUnseenBelow(events, 4), 1);
-});
-
-test("下方还有内容就给向下的回到最新入口，同时保留上方未读入口", () => {
+test("翻历史时只给居中的向下箭头，未读浮标不与它同屏", () => {
   assert.deepEqual(
     resolveScrollAffordances({ nearBottom: false, unreadPillVisible: false }),
     { showLatestJump: true, showUnreadPill: false },
   );
-  // 上下都有未读：两个入口同时存在，语义各自独立。
+  // 上方有未读、下方又来新消息时，仍然只有这一个向下箭头，不消失也不被替换。
   assert.deepEqual(
     resolveScrollAffordances({ nearBottom: false, unreadPillVisible: true }),
-    { showLatestJump: true, showUnreadPill: true },
+    { showLatestJump: true, showUnreadPill: false },
   );
-  // 到底后不再显示向下入口。
+});
+
+test("贴底时向下箭头隐藏，未读回看只在仍有未读锚点时单独出现", () => {
   assert.deepEqual(
     resolveScrollAffordances({ nearBottom: true, unreadPillVisible: true }),
     { showLatestJump: false, showUnreadPill: true },
   );
+  assert.deepEqual(
+    resolveScrollAffordances({ nearBottom: true, unreadPillVisible: false }),
+    { showLatestJump: false, showUnreadPill: false },
+  );
 });
 
-test("回到最新入口的文案始终指向最新一条，计数只表示下方新消息", () => {
-  assert.deepEqual(latestJumpCopy(0), { key: "回到最新消息", count: 0 });
-  const withCount = latestJumpCopy(3);
-  assert.equal(withCount.count, 3);
-  assert.match(withCount.key, /回到最新消息/);
-  assert.match(withCount.key, /{{count}} 条新消息/);
-  assert.equal(withCount.key.includes("未读"), false);
-  // 英文词典必须覆盖这两个新文案，避免英文界面回落成中文 key。
-  const dictSource = readFileSync(
+test("向下入口是居中的纯图标圆按钮：无文案、无计数角标、无右侧副本", () => {
+  const src = readFileSync(
+    new URL("../src/features/timeline/ConversationView.tsx", import.meta.url),
+    "utf8",
+  );
+  const start = src.indexOf('data-testid="latest-jump-fab"');
+  assert.ok(start > 0);
+  const jsx = src.slice(start, src.indexOf("</button>", start));
+  assert.match(jsx, /data-jump-direction="down"/);
+  assert.match(jsx, /title=\{t\("跳到最新"\)\}/);
+  assert.match(jsx, /aria-label=\{t\("跳到最新"\)\}/);
+  assert.match(
+    jsx,
+    /pointer-events-auto grid size-9 place-items-center rounded-full border border-line bg-surface/,
+  );
+  // 纯图标：按钮里只有箭头，没有文字或数字角标。
+  assert.doesNotMatch(jsx, /<span/);
+  assert.doesNotMatch(jsx, /count|\d+\s*条/);
+  // 位置：底部水平居中于消息区（inset-x-0 + justify-center），不是右侧竖排栈。
+  const row = src.slice(
+    src.indexOf('data-testid="latest-jump-fab-row"') - 260,
+    start,
+  );
+  assert.match(row, /absolute inset-x-0 z-10 flex justify-center/);
+  assert.equal(src.includes("scroll-jump-stack"), false);
+  // 不再退回旧判断：向下箭头的可见性不依赖未读浮标是否显示。
+  assert.equal(/showLatest\s*&&\s*!showUnreadPill/.test(src), false);
+});
+
+test("无障碍名称保留「跳到最新」，中英文词典都覆盖", () => {
+  const dict = readFileSync(
     new URL("../src/shared/preferences.ts", import.meta.url),
     "utf8",
   );
-  assert.match(dictSource, /"回到最新消息":\s*"Jump to latest/);
-  assert.match(
-    dictSource,
-    /"回到最新消息（\{\{count\}\} 条新消息）":\s*"Jump to latest[^"]*\{\{count\}\}/,
-  );
+  assert.match(dict, /跳到最新:\s*"Jump to latest"/);
 });
