@@ -291,7 +291,19 @@ func TestADKRouteModelHTTP400UpstreamErrorRetriesThenFailsOver(t *testing.T) {
 // 真正的客户端错误必须保持不可重试：400 invalid_request 不重试、不切备用路由，
 // 直接结束本轮并保留上游状态码与错误码，避免把参数错误误当成路由故障。
 func TestADKRouteModelHTTP400InvalidRequestStopsWithoutFailover(t *testing.T) {
-	const invalidRequestBody = `{"error":{"message":"Invalid request: messages must not be empty","type":"invalid_request_error","param":"messages","code":"invalid_request"}}`
+	for _, test := range []struct{ name, body string }{
+		{"invalid request code", `{"error":{"message":"Invalid request: messages must not be empty","type":"invalid_request_error","param":"messages","code":"invalid_request"}}`},
+		{"type only upstream error", `{"error":{"type":"invalid_request_error","message":"upstream error"}}`},
+		{"type only upstream timeout", `{"error":{"type":"invalid_request_error","message":"upstream timeout"}}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			checkInvalidRequestStopsWithoutFailover(t, test.body)
+		})
+	}
+}
+
+func checkInvalidRequestStopsWithoutFailover(t *testing.T, invalidRequestBody string) {
+	t.Helper()
 
 	var primaryCalls, backupCalls atomic.Int32
 	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -324,11 +336,11 @@ func TestADKRouteModelHTTP400InvalidRequestStopsWithoutFailover(t *testing.T) {
 			break
 		}
 	}
-	if runErr == nil {
-		t.Fatal("invalid request must fail the turn instead of failing over")
-	}
 	if primaryCalls.Load() != 1 || backupCalls.Load() != 0 {
 		t.Fatalf("calls=%d/%d, want 1/0（参数错误不重试也不切路由）", primaryCalls.Load(), backupCalls.Load())
+	}
+	if runErr == nil {
+		t.Fatal("invalid request must fail the turn instead of failing over")
 	}
 	for _, want := range []string{"HTTP 400", "invalid_request"} {
 		if !strings.Contains(runErr.Error(), want) {
