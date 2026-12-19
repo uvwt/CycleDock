@@ -1018,6 +1018,20 @@ export type OverviewCounts = {
   routine_healthy: number;
   attention_total: number;
 };
+/** 最近一次概要生成尝试的结果：成功会清空 error_code，失败会写入具体错误码。 */
+export type OverviewRefreshAttempt = {
+  status: "success" | "failed";
+  error_code?: string;
+  finished_at: string;
+};
+
+/** 手动刷新的服务端事实：in_flight 来自生成租约，last_attempt 用于失败反馈。 */
+export type OverviewRefresh = {
+  in_flight: boolean;
+  started_at?: string;
+  last_attempt?: OverviewRefreshAttempt;
+};
+
 export type ProjectOverviewItem = {
   key: string;
   category: OverviewItemCategory;
@@ -1039,6 +1053,11 @@ export type ProjectOverview = {
   generated_at?: string;
   facts_as_of?: string;
   refreshing: boolean;
+  /**
+   * 手动刷新的可核实事实。注意 refreshing 只表示「按规则应该生成一次」，
+   * 不能当作真实在途；页面忙态必须看 refresh.in_flight。
+   */
+  refresh?: OverviewRefresh;
   layout: {
     version: number;
     source: "ai" | "program";

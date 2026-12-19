@@ -81,6 +81,50 @@ export function attemptStatusLabel(status: string): string {
   if (status === "queued") return "排队中";
   return "";
 }
+/**
+ * 工作台刷新的忙态只看服务端租约。
+ * `refreshing` 只表示「按规则应该生成一次」（含过期与失败退避），不能当作真实在途，
+ * 否则退避期或事实过期时页面会永远显示「正在刷新」。
+ */
+export function overviewRefreshBusy(data: ProjectOverview): boolean {
+  return Boolean(data.refresh?.in_flight);
+}
+
+/**
+ * 最近一次生成尝试失败时的提示：只说明原因大类，并说明核实事项仍然保留、可以再刷新。
+ * 任何情况下都不回显原始错误文本、模型输出或模型路由细节。
+ */
+export function overviewRefreshFailureNotice(
+  data: ProjectOverview,
+  t: OverviewTranslate,
+): string {
+  const attempt = data.refresh?.last_attempt;
+  if (!attempt || attempt.status !== "failed") return "";
+  return t(
+    "上次 AI 概要生成失败（{{reason}}）。核实事项仍按程序结果保留，你可以再刷新一次。",
+    { reason: overviewRefreshErrorLabel(attempt.error_code, t) },
+  );
+}
+
+export function overviewRefreshErrorLabel(
+  code: string | undefined,
+  t: OverviewTranslate,
+): string {
+  switch (code) {
+    case "model_error":
+      return t("模型服务返回失败");
+    case "timeout":
+      return t("生成超时");
+    case "invalid_output":
+      return t("模型输出不合规");
+    case "input_error":
+      return t("事实输入构造失败");
+    case "storage_error":
+      return t("快照保存失败");
+    default:
+      return t("未知原因");
+  }
+}
 
 export function overviewKindKey(kind: CardKind): string {
   if (kind === "discussion") return "讨论";

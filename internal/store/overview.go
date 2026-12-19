@@ -69,6 +69,8 @@ type ProjectOverviewSnapshot struct {
 	LayoutJSON          string
 	GeneratedAt         time.Time
 	AttemptedAt         time.Time
+	// AttemptStartedAt 是当前这次生成租约的开始时间；为零表示没有在途生成。
+	AttemptStartedAt time.Time
 }
 
 // OverviewProject 是后台刷新扫描用的项目摘要。
@@ -126,6 +128,44 @@ func (s *Store) WithProjectOverviewLock(
 	return s.pool.WithSessionLock(ctx, lockKey, func(ctx context.Context, lock *sqldb.SessionLock) error {
 		return fn(ctx, &overviewSession{q: lock, workspaceID: workspaceID, projectID: projectID})
 	})
+}
+
+// ClaimProjectOverviewAttempt 用一次原子条件更新抢占「本次生成已开始」的租约。
+// 只有当前没有在途生成、或上一个租约已经过期时才返回 true：
+// 抢不到的一方直接让路，不排队——同一项目的手动连点、跨标签页刷新和后台自动扫描
+// 因此收敛成一次模型调用；租约窗口用来回收进程崩溃留下的残值，不至于永久卡在「正在生成」。
+func (s *Store) ClaimProjectOverviewAttempt(
+	ctx context.Context,
+	workspaceID, projectID uuid.UUID,
+	lease time.Duration,
+) (bool, error) {
+	// 新的租约起点与过期边界都用同一个 Go 侧时钟给出，避免两套方言的区间语法差异。
+	startedAt := time.Now().UTC()
+	expiredBefore := startedAt.Add(-lease)
+	result, err := s.pool.Exec(ctx, `
+		INSERT INTO project_overview_snapshots (workspace_id, project_id, attempt_started_at, updated_at)
+		VALUES ($1, $2, $3, $3)
+		ON CONFLICT (workspace_id, project_id) DO UPDATE SET
+			attempt_started_at = EXCLUDED.attempt_started_at,
+			updated_at = EXCLUDED.updated_at
+		WHERE project_overview_snapshots.attempt_started_at IS NULL
+		   OR project_overview_snapshots.attempt_started_at < $4
+	`, workspaceID, projectID, startedAt, expiredBefore)
+	if err != nil {
+		return false, err
+	}
+	return result.RowsAffected() > 0, nil
+}
+
+// ReleaseProjectOverviewAttempt 释放生成租约。成功与失败落库时已经顺手清空，
+// 这里兜住读取事实失败之类提前退出的路径，避免把项目一直卡在「正在生成」。
+func (s *Store) ReleaseProjectOverviewAttempt(ctx context.Context, workspaceID, projectID uuid.UUID) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE project_overview_snapshots
+		SET attempt_started_at = NULL
+		WHERE workspace_id = $1 AND project_id = $2 AND attempt_started_at IS NOT NULL
+	`, workspaceID, projectID)
+	return err
 }
 
 // ListOverviewProjects 只读列出工作区的项目，用于后台概要刷新；不会像 ListProjects 那样补建默认项目。
@@ -348,16 +388,17 @@ func getProjectOverviewSnapshot(
 	workspaceID, projectID uuid.UUID,
 ) (ProjectOverviewSnapshot, error) {
 	var snapshot ProjectOverviewSnapshot
-	var generatedAt, attemptedAt sqldb.Timestamptz
+	var generatedAt, attemptedAt, attemptStartedAt sqldb.Timestamptz
 	err := q.QueryRow(ctx, `
 		SELECT computed_fingerprint, attempt_fingerprint, error_code, failure_count,
-		       summary, items_json, routine_json, layout_json, generated_at, attempted_at
+		       summary, items_json, routine_json, layout_json, generated_at, attempted_at,
+		       attempt_started_at
 		FROM project_overview_snapshots
 		WHERE workspace_id = $1 AND project_id = $2
 	`, workspaceID, projectID).Scan(
 		&snapshot.ComputedFingerprint, &snapshot.AttemptFingerprint, &snapshot.ErrorCode, &snapshot.FailureCount,
 		&snapshot.Summary, &snapshot.ItemsJSON, &snapshot.RoutineJSON, &snapshot.LayoutJSON,
-		&generatedAt, &attemptedAt,
+		&generatedAt, &attemptedAt, &attemptStartedAt,
 	)
 	if err != nil {
 		if sqldb.IsNoRows(err) {
@@ -371,6 +412,9 @@ func getProjectOverviewSnapshot(
 	}
 	if attemptedAt.Valid {
 		snapshot.AttemptedAt = attemptedAt.Time.UTC()
+	}
+	if attemptStartedAt.Valid {
+		snapshot.AttemptStartedAt = attemptStartedAt.Time.UTC()
 	}
 	return snapshot, nil
 }
@@ -404,6 +448,7 @@ func saveProjectOverviewResult(
 			attempt_fingerprint = EXCLUDED.attempt_fingerprint,
 			error_code = '',
 			failure_count = 0,
+			attempt_started_at = NULL,
 			summary = EXCLUDED.summary,
 			items_json = EXCLUDED.items_json,
 			routine_json = EXCLUDED.routine_json,
@@ -431,6 +476,7 @@ func saveProjectOverviewFailure(
 		ON CONFLICT (workspace_id, project_id) DO UPDATE SET
 			attempt_fingerprint = EXCLUDED.attempt_fingerprint,
 			error_code = EXCLUDED.error_code,
+			attempt_started_at = NULL,
 			failure_count = project_overview_snapshots.failure_count + 1,
 			attempted_at = EXCLUDED.attempted_at,
 			updated_at = EXCLUDED.updated_at

@@ -773,6 +773,27 @@ let failNextDiscussionCreate = false;
 //（降级、旧快照与超量程序条目夹具）。
 let overviewMode = "mixed";
 let overviewRequestCount = 0;
+// 手动刷新夹具：POST 才算一次显式触发，GET 只读；生成用 600ms 模拟，
+// 结束后解除忙态并让概要文本变化，便于浏览器验证「生成结束自动更新」。
+let overviewRefreshCount = 0;
+let overviewRefreshInFlight = false;
+let overviewRefreshGeneration = 0;
+let overviewRefreshError = "";
+let overviewRefreshLastFailure = "";
+
+function overviewRefreshFacts() {
+  const facts = { in_flight: overviewRefreshInFlight };
+  if (overviewRefreshLastFailure) {
+    facts.last_attempt = {
+      status: "failed",
+      error_code: overviewRefreshLastFailure,
+      finished_at: minutesAgo(1),
+    };
+  } else if (overviewRefreshGeneration > 0) {
+    facts.last_attempt = { status: "success", finished_at: minutesAgo(0) };
+  }
+  return facts;
+}
 
 function overviewSection(component, emphasis, title, items = [], extra = {}) {
   return {
@@ -904,6 +925,19 @@ const mixedCounts = {
 };
 
 function mockOverview(projectID) {
+  // 「refresh」场景复用默认混排内容，只把概要文本改成与手动生成次数相关，
+  // 让冒烟能验证生成结束后页面自动更新，而不是停在旧内容。
+  if (overviewMode === "refresh") {
+    const previousMode = overviewMode;
+    overviewMode = "mixed";
+    const payload = mockOverview(projectID);
+    overviewMode = previousMode;
+    payload.summary = `手动刷新夹具：已完成 ${overviewRefreshGeneration} 次生成。${payload.summary}`;
+    payload.generated_at = minutesAgo(0);
+    payload.state = "ready";
+    payload.refreshing = false;
+    return payload;
+  }
   const facts_as_of = minutesAgo(1);
   const base = {
     project_id: projectID,
@@ -981,6 +1015,35 @@ function mockOverview(projectID) {
   };
 
   switch (overviewMode) {
+    case "no_target": {
+      // 没有卡片目标的事项：只做事实展示，点了不应该跳转（工作台一次点击直达卡的边界）。
+      const noTargetNote = {
+        key: "note:program-1",
+        kind: "routine",
+        status: "note",
+        title: "程序核实的例行结论（没有卡片目标）",
+        detail: "这条只是事实展示，点它不会跳转到任何卡片。",
+        updated_at: minutesAgo(20),
+        ai_refined: false,
+        actions: [],
+      };
+      return {
+        ...base,
+        summary: "有一条没有卡片目标的事实，用于验证点击不会乱跳。",
+        counts: { ...emptyCounts, checkin_total: 1, routine_healthy: 1 },
+        items: [],
+        routine: { healthy_ongoings: [{ card_id: "routine-1", title: "每天检查服务器健康" }], notes: [] },
+        layout: {
+          version: 1,
+          source: "ai",
+          sections: [
+            overviewSection("summary", "hero", "概要"),
+            overviewSection("routine_list", "compact", "例行正常", [routineHealthy, noTargetNote]),
+            overviewSection("stat_strip", "compact", "实时计数"),
+          ],
+        },
+      };
+    }
     case "clear": {
       const healthyCheckinA = { ...checkinHealthy, key: "checkin:routine-1", card_id: "routine-1", title: "每天检查服务器健康" };
       return {
@@ -1767,10 +1830,73 @@ http
         if (route === "/__fixture/overview-requests" && req.method === "GET") {
           return data(res, { count: overviewRequestCount });
         }
+        if (route === "/__fixture/overview-refresh" && req.method === "GET") {
+          return data(res, {
+            count: overviewRefreshCount,
+            generation: overviewRefreshGeneration,
+            in_flight: overviewRefreshInFlight,
+            error: overviewRefreshError,
+            last_failure: overviewRefreshLastFailure,
+          });
+        }
+        if (route === "/__fixture/overview-refresh" && req.method === "POST") {
+          const input = (await body(req)) ?? {};
+          if (input.reset) {
+            overviewRefreshCount = 0;
+            overviewRefreshGeneration = 0;
+            overviewRefreshInFlight = false;
+            overviewRefreshError = "";
+            overviewRefreshLastFailure = "";
+          }
+          if (typeof input.error === "string") overviewRefreshError = input.error;
+          return data(res, {
+            count: overviewRefreshCount,
+            generation: overviewRefreshGeneration,
+            in_flight: overviewRefreshInFlight,
+            error: overviewRefreshError,
+          });
+        }
+        const overviewRefreshPath = route.match(
+          /^\/projects\/([^/]+)\/overview\/refresh$/,
+        );
+        if (overviewRefreshPath && req.method === "POST") {
+          // 显式写入口：GET/打开页面/轮询都不经过这里，只有主动点刷新才会 +1。
+          overviewRefreshCount += 1;
+          if (overviewRefreshError === "no_model") {
+            return data(
+              res,
+              {
+                error: {
+                  code: "overview_no_model",
+                  message: "当前工作区没有可用的模型路由",
+                },
+              },
+              409,
+            );
+          }
+          if (overviewRefreshInFlight) {
+            // 同一项目已经有生成在途：只回在途事实，不排队也不重复生成。
+            return data(res, { status: "in_flight" }, 202);
+          }
+          overviewRefreshInFlight = true;
+          setTimeout(() => {
+            overviewRefreshInFlight = false;
+            if (overviewRefreshError === "failed") {
+              // 生成失败也要结束忙态，并让页面能从 last_attempt 给出失败原因。
+              overviewRefreshLastFailure = "model_error";
+              return;
+            }
+            overviewRefreshGeneration += 1;
+          }, 600);
+          return data(res, { status: "started" }, 202);
+        }
         const overviewPath = route.match(/^\/projects\/([^/]+)\/overview$/);
         if (overviewPath && req.method === "GET") {
           overviewRequestCount += 1;
-          return data(res, mockOverview(overviewPath[1]));
+          const payload = mockOverview(overviewPath[1]);
+          // 真实在途事实单独给出：页面不能用 refreshing 当忙态。
+          payload.refresh = overviewRefreshFacts();
+          return data(res, payload);
         }
         const activityAgents = [
           {
