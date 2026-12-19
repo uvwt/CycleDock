@@ -228,22 +228,14 @@ export default function PlanPage() {
                 (card.health === "healthy" ||
                   card.health === "warning" ||
                   card.health === "critical" ||
-                  card.health === "acknowledged") &&
-                // 运行中的「需留意」只是上次巡检的次要提示：去掉底色与描边，
-                // 让绿色运行标识作主显；运行结束后自动恢复成完整徽章。
-                (activelyRunning && card.health === "warning" ? (
-                  <OngoingHealthBadge
-                    health={card.health}
-                    variant="inline"
-                    className="whitespace-nowrap"
-                  />
-                ) : (
+                  card.health === "acknowledged") && (
+                  // 运行中的「需留意」不再降级：绿点只是运行标识，「需留意」照其他卡一样给药丸。
                   <OngoingHealthBadge
                     health={card.health}
                     size="xs"
                     className="whitespace-nowrap"
                   />
-                ))}
+                )}
               {card.ongoing_state && card.ongoing_state !== "active" && (
                 <span className="shrink-0 whitespace-nowrap rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
                   {t(planStateLabels[card.ongoing_state])}

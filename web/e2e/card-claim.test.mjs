@@ -371,7 +371,7 @@ test("已完成消息仍保留状态、耗时与链路入口，不出现绝对�
   assert.doesNotMatch(html, /\d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
 });
 
-test("定时任务总览页的既有「正在执行」状态色与悬停提示区分外部与内置认领", () => {
+test("定时任务总览页的「正在执行」是绿点：外部认领青点区分，来源写进悬停提示", () => {
   const externalOngoing = {
     id: "ongoing-ext",
     project_id: "proj-1",
@@ -400,10 +400,29 @@ test("定时任务总览页的既有「正在执行」状态色与悬停提示�
     externalOngoing,
     builtinOngoing,
   ]);
-  assert.match(html, /bg-cyan-500\/10 text-cyan-700[^>]*>正在执行</);
-  assert.match(html, /bg-emerald-500\/10 text-emerald-700[^>]*>正在执行</);
+  // 运行标识已收成纯圆点：颜色区分照旧，文字说明只在 title/aria-label 里
+  const runningDots =
+    html.match(/<span data-testid="plan-running-badge"[^>]*>/g) ?? [];
+  assert.equal(runningDots.length, 2, "两张运行中的卡各有一个圆点");
+  assert.equal(
+    runningDots.filter((tag) => tag.includes("bg-cyan-500")).length,
+    1,
+    "外部认领保持青点",
+  );
+  assert.equal(
+    runningDots.filter((tag) => tag.includes("bg-emerald-500")).length,
+    1,
+    "内置认领保持绿点",
+  );
+  assert.doesNotMatch(html, />正在执行</);
   assert.match(
     html,
-    new RegExp(`title="外部认领 · Google Antigravity · ${claimedTime}"`),
+    new RegExp(
+      `title="正在执行 · 外部认领 · Google Antigravity · ${claimedTime}"`,
+    ),
+  );
+  assert.match(
+    html,
+    new RegExp(`title="正在执行 · 内置 Cycle · ${claimedTime}"`),
   );
 });
