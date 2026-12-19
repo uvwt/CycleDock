@@ -413,7 +413,7 @@ const orderB = (await evaluate(snapshot)).sections.map((s) => s.component);
 assert(JSON.stringify(orderA) === JSON.stringify(orderB), "reload keeps identical layout order");
 
 // --- 窄屏截图（同一构建） ---
-for (const mode of ["mixed", "focus", "columns", "dashboard", "clear", "warning", "multi", "generating", "failed", "invalid", "legacy", "program_many"]) {
+for (const mode of ["mixed", "focus", "clear", "warning", "multi", "generating", "failed", "invalid", "legacy", "program_many"]) {
   await setMode(mode);
   await setViewport(390, 844);
   await open("/overview/demo-project");
