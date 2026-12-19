@@ -59,7 +59,7 @@ import {
   ChatMessageList,
   QuoteMarkIcon,
 } from "../../shared/ui/chat";
-import { TurnOriginLine } from "./TurnOriginLine";
+import { TurnOriginSuffix } from "./TurnOriginLine";
 import { CheckinTimelineItem } from "./CheckinTimelineItem";
 import {
   AttemptMetadata,
@@ -694,6 +694,7 @@ function EventRow({
   headerAttempts,
   toolApprovalAttempt,
   showSender,
+  origin,
   preview,
   previewStatus,
   replyModel,
@@ -713,6 +714,8 @@ function EventRow({
   headerAttempts: Attempt[];
   toolApprovalAttempt?: Attempt;
   showSender: boolean;
+  /** 本轮触发来源；同一 Turn 只在首个气泡的署名行加一次浅色后缀。 */
+  origin?: NonNullable<Attempt["origin"]>;
   preview?: LiveReply;
   previewStatus?: string;
   replyModel?: string;
@@ -825,10 +828,11 @@ function EventRow({
           >
             <div className="flex min-w-0 flex-col items-start">
               {showSender && (
-                <div className="mb-1.5 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-                  <span className="font-semibold text-foreground/80">
+                <div className="mb-1.5 flex min-w-0 flex-nowrap items-center gap-x-1 text-xs text-muted-foreground">
+                  <span className="shrink-0 font-semibold text-foreground/80">
                     {senderLabel(event.actor_kind, event.actor_name) || "Cycle"}
                   </span>
+                  {origin && <TurnOriginSuffix origin={origin} />}
                 </div>
               )}
 
@@ -1158,10 +1162,11 @@ function EventRow({
           className={`flex min-w-0 flex-col ${human ? "items-end" : "items-start"}`}
         >
           {showSender && !human && (
-            <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-              <span className="font-semibold text-foreground/80">
+            <div className="mb-1.5 flex min-w-0 flex-nowrap items-center gap-x-1 text-xs text-muted-foreground">
+              <span className="shrink-0 font-semibold text-foreground/80">
                 {senderLabel(event.actor_kind, event.actor_name)}
               </span>
+              {origin && <TurnOriginSuffix origin={origin} />}
               {commentKind === "delegate" && sourceCardID && (
                 <Link
                   to={`/cards/${sourceCardID}`}
@@ -2659,7 +2664,6 @@ export function ConversationView({
                   dividerRef={unreadDividerElRef}
                 />
               )}
-              {origin && <TurnOriginLine key={matchedAttempt?.turn_id} origin={origin} />}
               <EventRow
                 event={event}
                 cardID={card?.id}
@@ -2669,6 +2673,7 @@ export function ConversationView({
                 previewStatus={matchedAttempt?.status}
                 replyModel={replyModel}
                 showSender={!continuesGroup}
+                origin={origin}
                 attempts={byEvent.get(event.id) || []}
                 headerAttempts={rowHeaderAttempts}
                 toolApprovalAttempt={statusByToolApproval.get(event.id)}
