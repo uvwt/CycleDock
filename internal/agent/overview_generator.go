@@ -13,7 +13,6 @@ import (
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
 
-	"github.com/uvwt/CycleDock/internal/agentconfig"
 	"github.com/uvwt/CycleDock/internal/domain"
 	"github.com/uvwt/CycleDock/internal/modelclient"
 	"github.com/uvwt/CycleDock/internal/overview"
@@ -23,10 +22,21 @@ import (
 // defaultOverviewRefreshEvery 是首页概要后台扫描的默认节奏；事实指纹没变时不调用模型。
 const defaultOverviewRefreshEvery = 60 * time.Second
 
-// overviewGenerationTimeout 是单次概要生成的硬预算。它不能比内置模型单请求上限更短：
-// 概要生成与内置 Agent 共用同一条模型路由，路由自身的请求上限是 agentconfig.DefaultModelRequestTimeout，
-// 外层预算比它更短时，本来能在 30 秒以上正常完成的结构化生成会被一律判成超时。
-const overviewGenerationTimeout = agentconfig.DefaultModelRequestTimeout + 10*time.Second
+// overviewRouteTimeout 是单条模型路由在概要生成里的请求上限。
+//
+// 生产 19:07:40Z 那次超时的直接原因就是这里曾经沿用「回复」策略：单路由 120s、
+// 同一路由还允许重试 2 次，合计 240s，比 130s 的生成预算还长。第一条路由一挂起，
+// 第一次超时后的同路由重试就把剩余预算吃光，备用路由的 failover 一次都没得到时间，
+// 最终表现为 duration_ms 正好等于预算、output_bytes=0、error_code=timeout。
+//
+// 45s 取值依据：预算 130s 内至少要能试到两条路由（2×45s），并留给第二条路由
+// 与落库一部分余量；结构化概要的输入已由 overview.MaxModelInputBytes 限制体积。
+const overviewRouteTimeout = 45 * time.Second
+
+// overviewGenerationTimeout 是单次概要生成的总预算。
+// 它必须大于「单路由超时 × 至少两条候选路由」，否则 failover 拿不到时间；
+// 单请求上限（回复级的 120s）在这里不再决定预算大小。
+const overviewGenerationTimeout = 2*overviewRouteTimeout + 40*time.Second
 
 // 概要生成失败的错误码，落到快照表用于前端区分失败原因与退避。
 const (
@@ -74,10 +84,12 @@ type overviewFailureDiagnostics struct {
 	Reason         string
 	ErrorKind      string
 	HTTPStatus     int
+	TimeoutSurface string
 	ParseKind      string
 	DurationMS     int
 	BudgetMS       int
 	InputBytes     int
+	InputTrim      string
 	InputItems     int
 	InputCheckins  int
 	InputRoutine   int
@@ -110,6 +122,12 @@ func (d *overviewFailureDiagnostics) logArgs() []any {
 	}
 	if d.HTTPStatus > 0 {
 		args = append(args, "http_status", d.HTTPStatus)
+	}
+	if d.TimeoutSurface != "" {
+		args = append(args, "timeout_surface", d.TimeoutSurface)
+	}
+	if d.InputTrim != "" {
+		args = append(args, "input_trim", d.InputTrim)
 	}
 	if d.ParseKind != "" {
 		args = append(args, "parse_kind", d.ParseKind)
@@ -176,6 +194,12 @@ const (
 	overviewKindProviderErr = "provider_error"
 	overviewKindRouteWarn   = "route_unavailable"
 	overviewKindStorage     = "storage"
+
+	// 超时口径：error_kind=timeout 只说明「请求阶段没拿到响应」，
+	// 但「单条路由到期后还有预算可切路由」与「总预算已经耗尽、failover 无从下手」
+	// 是完全不同的两类问题。分开记，才能判断该改单请求上限还是该改预算分配。
+	overviewTimeoutSurfaceRoute  = "route"
+	overviewTimeoutSurfaceBudget = "budget"
 )
 
 // finish_reason 只落白名单枚举：这个字段来自上游，可能被塞进任意文本（甚至回显请求内容），
@@ -312,7 +336,22 @@ func (d *Dispatcher) refreshOverviews(ctx context.Context) {
 				return
 			}
 			failures, err := d.refreshProjectOverview(ctx, workspaceID, project.ID, settings)
-			if err == nil || ctx.Err() != nil {
+			if err == nil {
+				continue
+			}
+			if ctx.Err() != nil {
+				// 扫描被取消（容器重启、优雅停机、上层取消）时旧实现直接 continue：
+				// 失败状态可能已经写库，但这次尝试不留任何日志，于是「连续失败计数 +1
+				// 却查不到对应记录」。这里补一条 Info，字段仍只用安全枚举与规模数字。
+				args := []any{
+					"workspace_id", workspaceID,
+					"project_id", project.ID,
+					"error_code", overviewErrorCode(err),
+					"consecutive_failures", failures,
+					"interrupted", true,
+				}
+				d.logger.Info("Refresh project overview interrupted",
+					append(args, overviewFailureDiagnosticsOf(err).logArgs()...)...)
 				continue
 			}
 			summary := publicRunError(err)
@@ -414,6 +453,19 @@ func (d *Dispatcher) overviewGenerationBudget() time.Duration {
 	return overviewGenerationTimeout
 }
 
+// overviewRouteBudget 返回概要生成时单条模型路由的请求上限。
+//
+// 它由总预算推导，而不是固定用法：一条路由最多只许用掉一半预算，
+// 这样无论预算被配置成多少，第二条候选路由都一定还有时间接上。
+// 同时不超过 overviewRouteTimeout，避免单条路由在长预算下长时间挂住。
+func (d *Dispatcher) overviewRouteBudget() time.Duration {
+	route := d.overviewGenerationBudget() / 2
+	if route > overviewRouteTimeout || route <= 0 {
+		route = overviewRouteTimeout
+	}
+	return route
+}
+
 // generateOverviewSummary 使用与内置 Agent 相同的路由配置与 failover，但只做一次无工具的结构化调用。
 // 返回值里的第二项只在「兼容降级确实救回了一份输出」时非 nil，用于在成功路径上记录该事件；
 // 普通成功时必须是 nil，避免正常路径产生日志。失败细节仍随 error 携带。
@@ -435,6 +487,18 @@ func (d *Dispatcher) generateOverviewSummary(
 	diag := &overviewFailureDiagnostics{BudgetMS: int(budget / time.Millisecond)}
 
 	input := overview.BuildModelInput(source, facts, previous, time.Now())
+	// 输入体积上界：体积越大，单次结构化生成的耗时越长、越容易跑满整条预算。
+	// 这里只按优先级裁剪可选内容，组件规格、限制表、指标键与校验语义一律不动。
+	capped, trim := overview.CapModelInput(input, overview.MaxModelInputBytes)
+	input = capped
+	if trim.Applied {
+		diag.InputTrim = fmt.Sprintf("before_bytes=%d,after_bytes=%d,messages=%d,checkins=%d,routine=%d,items=%d,previous=%d",
+			trim.BytesBefore, trim.BytesAfter, trim.DroppedMessages, trim.DroppedCheckins,
+			trim.DroppedRoutine, trim.DroppedItems, trim.DroppedPrevious)
+		if trim.StillOverBudget {
+			diag.InputTrim += ",still_over_budget"
+		}
+	}
 	diag.InputItems = len(input.Items)
 	diag.InputCheckins = len(input.Checkins)
 	diag.InputRoutine = len(input.Routine)
@@ -460,6 +524,9 @@ func (d *Dispatcher) generateOverviewSummary(
 		diag.ErrorKind = overviewKindRouteWarn
 		return overview.Stored{}, nil, &overviewGenerationError{code: overviewErrorModel, err: err, diag: diag.stop(started)}
 	}
+	// 后台生成不能沿用「回复」策略（单路由 120s + 同路由重试 2 次）；
+	// 单条路由一个远小于总预算的请求上限、且不重试，才留得下 failover 的余量。
+	llm = llm.withSingleAttemptProfile(d.overviewRouteBudget())
 	request := &model.LLMRequest{
 		Config: &genai.GenerateContentConfig{
 			ResponseMIMEType:   "application/json",
@@ -482,6 +549,13 @@ func (d *Dispatcher) generateOverviewSummary(
 			case overviewKindTimeout:
 				code = overviewErrorTimeout
 				diag.Reason = overviewReasonDeadline
+				// 区分两种超时口径：外层预算已经到期（路由没机会 failover），
+				// 与单条路由自身到期（预算还有余量）。生产 19:07:40Z 那次是预算耗尽。
+				if ctx.Err() != nil {
+					diag.TimeoutSurface = overviewTimeoutSurfaceBudget
+				} else {
+					diag.TimeoutSurface = overviewTimeoutSurfaceRoute
+				}
 			case overviewKindCancelled:
 				diag.Reason = overviewReasonCancelled
 			case overviewKindStreamCut:
