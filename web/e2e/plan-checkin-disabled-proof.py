@@ -389,37 +389,63 @@ class PlanCheckinDisabledProof(unittest.TestCase):
         )
 
     def assert_running_is_primary(self, page, row, label):
-        """运行标识必须排在「需留意」前面，并且是唯一带底色的主显标识。"""
+        """运行标识是绿点、排在「需留意」左侧；「需留意」恢复成完整琥珀药丸。"""
         badge = row.locator(RUNNING_BADGE)
         self.assertEqual(badge.count(), 1, f"{label}：应有运行标识")
-        self.assertEqual(badge.inner_text().strip(), RUNNING_TEXT)
+
+        # 运行标识不再占文字位置：只剩一个绿点，说明落在 aria-label / title 里
+        self.assertEqual(
+            badge.inner_text().strip(), "", f"{label}：运行标识应只剩圆点"
+        )
+        self.assertIn(RUNNING_TEXT, badge.get_attribute("aria-label") or "")
+        dot_box = badge.bounding_box()
+        self.assertLessEqual(
+            max(dot_box["width"], dot_box["height"]),
+            12,
+            f"{label}：运行标识应是小圆点",
+        )
+        dot_radius = float(
+            self.style_of(badge, "borderTopLeftRadius").replace("px", "")
+        )
+        self.assertGreaterEqual(dot_radius, 1000, f"{label}：运行标识应为圆点")
+        dot_bg = self.style_of(badge, "backgroundColor")
+        dot_channels = [int(value) for value in re.findall(r"\d+", dot_bg)][:3]
+        self.assertEqual(len(dot_channels), 3, f"{label}：运行标识应有实心底色")
+        self.assertGreater(dot_channels[1], dot_channels[0], f"{label}：运行标识应是绿点")
+        self.assertGreater(dot_channels[1], dot_channels[2], f"{label}：运行标识应是绿点")
+
+        # 「需留意」不再降级：仍是带底色和描边的琥珀药丸
         warning = row.locator('[data-health-status="warning"]')
         self.assertEqual(warning.count(), 1, f"{label}：警告不能被清除")
         self.assertIn("需留意", warning.inner_text())
-        # 主次顺序：绿色运行标识在左，警告只在它后面当次要提示
-        self.assertLess(
-            badge.bounding_box()["x"],
-            warning.bounding_box()["x"],
-            f"{label}：运行标识应排在「需留意」之前",
-        )
-        badge_bg = self.style_of(badge, "backgroundColor")
+        warn_class = warning.get_attribute("class") or ""
+        self.assertIn("rounded-full", warn_class, f"{label}：「需留意」应该是药丸")
         warn_bg = self.style_of(warning, "backgroundColor")
-        self.assertNotEqual(badge_bg, warn_bg, f"{label}：运行标识与警告需区分主次")
-        self.assertRegex(
-            warn_bg, r"^(transparent|rgba\(0, 0, 0, 0\))$", f"{label}：警告降为无底色提示"
+        self.assertNotRegex(
+            warn_bg,
+            r"^(transparent|rgba\(0, 0, 0, 0\))$",
+            f"{label}：「需留意」必须保留药丸底色",
         )
-        self.assertEqual(
-            self.style_of(warning, "borderTopWidth"),
-            "0px",
-            f"{label}：警告降为无描边提示",
+        warn_border = float(
+            self.style_of(warning, "borderTopWidth").replace("px", "") or 0
         )
+        self.assertGreater(warn_border, 0, f"{label}：「需留意」必须保留药丸描边")
+        self.assertNotEqual(dot_bg, warn_bg, f"{label}：绿点与琥珀药丸需一眼可分")
+
+        # 主次顺序：绿点在左，「需留意」在它后面
+        self.assertLess(
+            dot_box["x"],
+            warning.bounding_box()["x"],
+            f"{label}：绿点应排在「需留意」之前",
+        )
+        return warn_bg
 
     def test_desktop_running_indicator_beats_last_checkin_warning(self):
         page, errors = self.open_plans(1280, 860, install=install_running_fixture)
 
         run_warn = self.plan_row(page, RUN_WARN_TITLE)
         run_warn.wait_for()
-        self.assert_running_is_primary(page, run_warn, "定时列表")
+        running_warn_bg = self.assert_running_is_primary(page, run_warn, "定时列表")
 
         # 运行结束仍是需留意：运行标识消失，完整警告徽章回来
         done_warn = self.plan_row(page, DONE_WARN_TITLE)
@@ -430,6 +456,12 @@ class PlanCheckinDisabledProof(unittest.TestCase):
             self.style_of(warn, "backgroundColor"),
             r"^(transparent|rgba\(0, 0, 0, 0\))$",
             "运行结束后警告应恢复完整徽章",
+        )
+        # 执行中与非执行中的「需留意」必须是同一个琥珀药丸
+        self.assertEqual(
+            self.style_of(warn, "backgroundColor"),
+            running_warn_bg,
+            "执行中不该把「需留意」降级成别的样式",
         )
 
         # 运行结束恢复健康：显示正常，不再提示需留意
@@ -528,9 +560,14 @@ class PlanCheckinDisabledProof(unittest.TestCase):
         page, errors = self.open_plans(390, 844, install=install_running_fixture)
         dialog = self._open_mobile_switcher(page)
 
-        # 焦点 Tab 首屏：运行中 + 上次巡检需留意 → 运行标识主显，警告降为无底色提示
+        # 焦点 Tab 首屏：运行中是绿点，「需留意」照其他卡一样是琥珀药丸
         run_warn = self._switcher_row(dialog, RUN_WARN_TITLE)
         self.assertEqual(run_warn.locator(RUNNING_BADGE).count(), 1)
+        self.assertEqual(
+            run_warn.locator(RUNNING_BADGE).inner_text().strip(),
+            "",
+            "快速切换器里的运行标识同样只剩圆点",
+        )
         warning = run_warn.locator('[data-health-status="warning"]')
         self.assertEqual(warning.count(), 1)
         self.assertIn("需留意", warning.inner_text())
@@ -538,9 +575,11 @@ class PlanCheckinDisabledProof(unittest.TestCase):
             run_warn.locator(RUNNING_BADGE).bounding_box()["x"],
             warning.bounding_box()["x"],
         )
-        self.assertRegex(
-            self.style_of(warning, "backgroundColor"),
+        switcher_warn_bg = self.style_of(warning, "backgroundColor")
+        self.assertNotRegex(
+            switcher_warn_bg,
             r"^(transparent|rgba\(0, 0, 0, 0\))$",
+            "窄屏快速切换器里「需留意」也必须保留药丸底色",
         )
 
         # 关闭巡检仍在运行：运行标识 + 「巡检已关闭」，旧巡检结果（注入的是 critical）不再出现
@@ -572,8 +611,16 @@ class PlanCheckinDisabledProof(unittest.TestCase):
         done_warn = self._switcher_row(dialog, DONE_WARN_TITLE)
         self.assertEqual(done_warn.locator(RUNNING_BADGE).count(), 0)
         self.assertIn("需留意", done_warn.inner_text())
-        # 运行结束后恢复完整的琥珀色提示（不再是运行中的无底色小字）
         self.assertNotIn("正在执行", done_warn.inner_text())
+        # 非执行中的「需留意」与执行中是同一个琥珀药丸
+        self.assertEqual(
+            self.style_of(
+                done_warn.locator('[data-health-status="warning"]'),
+                "backgroundColor",
+            ),
+            switcher_warn_bg,
+            "执行与非执行状态的「需留意」必须是同一个药丸",
+        )
 
         done_ok = self._switcher_row(dialog, DONE_OK_TITLE)
         self.assertEqual(done_ok.locator(RUNNING_BADGE).count(), 0)

@@ -110,7 +110,9 @@ async function shot(name) {
 }
 
 const snapshot = `(() => {
-  const q = (s) => Array.from(document.querySelectorAll(s));
+  const q = (s, root = document) => Array.from(root.querySelectorAll(s));
+  // 主区查询：只看中间列表，右栏 AI 辅助区块不计入主区结构与条目
+  const qMain = (s) => Array.from((document.querySelector('[data-testid="overview-list"]') || document).querySelectorAll(s));
   const txt = (el) => (el ? el.textContent.replace(/\\s+/g, " ").trim() : "");
   const main = document.querySelector('[data-testid="overview-workbench"]');
   const overflowX = document.documentElement.scrollWidth - document.documentElement.clientWidth;
@@ -119,18 +121,19 @@ const snapshot = `(() => {
     state: main?.dataset.state,
     layoutSource: main?.dataset.layoutSource,
     degraded: main?.dataset.degraded,
+    fallback: main?.dataset.layoutFallback,
     summary: txt(document.querySelector('[data-testid="overview-summary"]')),
     updated: txt(document.querySelector('[data-testid="overview-updated"]')),
     notice: txt(document.querySelector('[data-testid="overview-status"]')),
     degradedNote: txt(document.querySelector('[data-testid="overview-degraded"]')),
-    sections: q('[data-testid="overview-section"]').map((el) => ({
+    sections: qMain('[data-testid="overview-section"]').map((el) => ({
       component: el.dataset.component,
       width: el.dataset.width,
       height: el.dataset.height,
       title: txt(el.querySelector('h2, [data-testid="overview-section-title"]')),
-      entries: q('[data-testid="overview-entry"]', el).length || 0,
+      entries: el.querySelectorAll('[data-testid="overview-entry"]').length || 0,
     })),
-    entries: q('[data-testid="overview-entry"]').map((el) => ({
+    entries: qMain('[data-testid="overview-entry"]').map((el) => ({
       key: el.dataset.key, component: el.dataset.component, bucket: el.dataset.bucket, status: el.dataset.status,
       text: txt(el).slice(0, 120),
     })),
@@ -140,6 +143,11 @@ const snapshot = `(() => {
     chatInput: !!document.querySelector('textarea, [contenteditable="true"]'),
     preview: txt(document.querySelector('[data-testid="overview-preview"]')) || txt(document.querySelector('[data-testid="overview-preview-sheet"]')),
     previewOpen: !!document.querySelector('[data-testid="overview-preview-panel"]'),
+    // 右栏 AI 辅助区块：未选中事项时显示，选中后让位给详情
+    rail: q('[data-testid="overview-rail-block"]').map((el) => ({
+      component: el.querySelector('[data-testid="overview-section"]')?.dataset.component || "",
+      text: txt(el).slice(0, 160),
+    })),
     empty: txt(document.querySelector('[data-testid="overview-empty"]')),
     intro: txt(document.querySelector('[data-testid="overview-intro"]')),
     markdown: (() => {
@@ -154,13 +162,13 @@ const snapshot = `(() => {
         elements: root.querySelectorAll('img, script, iframe, object, embed, style').length,
       };
     })(),
-    bullets: q('[data-testid="overview-bullets"] li').map((el) => txt(el)),
-    metrics: q('[data-testid="overview-metric"]').map((el) => ({ key: el.dataset.metric, text: txt(el) })),
-    progresses: q('[data-testid="overview-progress"]').map((el) => ({
+    bullets: qMain('[data-testid="overview-bullets"] li').map((el) => txt(el)),
+    metrics: qMain('[data-testid="overview-metric"]').map((el) => ({ key: el.dataset.metric, text: txt(el) })),
+    progresses: qMain('[data-testid="overview-progress"]').map((el) => ({
       key: el.dataset.progress, kind: el.dataset.kind, text: txt(el),
       bar: el.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow') || '',
     })),
-    twoColumnRows: q('[data-testid="overview-row-two-column"]').map((row) =>
+    twoColumnRows: qMain('[data-testid="overview-row-two-column"]').map((row) =>
       Array.from(row.children).map((c) => {
         const r = c.getBoundingClientRect();
         return { component: c.dataset.component, left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width) };
@@ -187,11 +195,18 @@ const scenarios = {
   single: { state: "ready", source: "ai", degraded: "false", sections: ["summary", "attention_list", "checkin_board", "stat_strip", "routine_list"], entries: 4 },
   warning: { state: "ready", source: "ai", degraded: "false", sections: ["summary", "attention_list", "checkin_board", "stat_strip"], entries: 4 },
   multi: { state: "ready", source: "ai", degraded: "false", sections: ["summary", "attention_list", "running_list", "checkin_board", "stat_strip"], entries: 9 },
+  focus: { state: "ready", source: "ai", degraded: "false", sections: ["summary", "attention_list", "checkin_board", "stat_strip"] },
+  columns: { state: "ready", source: "ai", degraded: "false", sections: ["summary", "attention_list", "checkin_board", "timeline", "stat_strip"] },
+  dashboard: { state: "ready", source: "ai", degraded: "false", sections: ["summary", "stat_strip", "metric_card", "progress_card", "attention_list"] },
   generating: { state: "generating", source: "program", degraded: "false" },
   outdated: { state: "outdated", source: "program", degraded: "false" },
   failed: { state: "failed", source: "program", degraded: "false" },
   no_model: { state: "no_model", source: "program", degraded: "false" },
   invalid: { state: "ready", source: "ai", degraded: "true" },
+  program_many: {
+    state: "ready", source: "program", degraded: "false", fallback: "true",
+    sections: ["summary", "attention_list", "checkin_board", "stat_strip", "routine_list"], entries: 24,
+  },
   legacy: {
     state: "ready", source: "ai", degraded: "false",
     sections: ["summary", "attention_list", "checkin_board", "stat_strip", "routine_list"],
@@ -208,6 +223,7 @@ for (const [mode, exp] of Object.entries(scenarios)) {
   if (exp.state) assert(s.state === exp.state, `${mode}: state=${s.state}`);
   if (exp.source) assert(s.layoutSource === exp.source, `${mode}: layoutSource=${s.layoutSource}`);
   if (exp.degraded) assert(s.degraded === exp.degraded, `${mode}: degraded=${s.degraded}`);
+  if (exp.fallback) assert(s.fallback === exp.fallback, `${mode}: fallback=${s.fallback}`);
   if (exp.sections) {
     assert(JSON.stringify(s.sections.map((x) => x.component)) === JSON.stringify(exp.sections), `${mode}: sections=${s.sections.map((x) => x.component).join(",")}`);
   }
@@ -305,11 +321,42 @@ assert(invalid.markdown.text.includes("<img src=x onerror="), "html payload show
 assert(invalid.markdown.text.includes("外链") && invalid.markdown.text.includes("脚本"), "external/js links degraded to labels: " + invalid.markdown.text);
 assert(JSON.stringify(invalid.markdown.links) === JSON.stringify(["/chat/demo-project/discussion-1"]), "only in-site link stays clickable: " + JSON.stringify(invalid.markdown.links));
 assert(invalid.xss === null, "injected handler never executed: " + invalid.xss);
+// 校正提示只说“已按受控组件规则校正”，不再把回退程序布局混进同一句。
+assert(!invalid.degradedNote.includes("回退到程序布局"), "invalid note drops fallback wording: " + invalid.degradedNote);
+
+// 超量条目（修复前的后端照原样下发 11/10/9 条）只截断展示：不弹“无效内容”，也不把程序布局当错误。
+const many = snaps.program_many;
+assert(many.degradedNote === "", "program_many shows no invalid-content note: " + many.degradedNote);
+assert(many.fallback === "true", "program_many is a program-layout fallback");
+assert(many.entries.length === 24, "program_many renders 8 entries per section: " + many.entries.length);
+for (const component of ["attention_list", "checkin_board", "routine_list"]) {
+  const count = many.entries.filter((e) => e.component === component).length;
+  assert(count === 8, `program_many caps ${component} at 8: ` + count);
+}
+// AI 不可用/过期回退程序布局时同样没有任何“无效内容”提示。
+for (const mode of ["generating", "outdated", "failed", "no_model"]) {
+  assert(snaps[mode].degradedNote === "", `${mode}: no invalid-content note: ` + snaps[mode].degradedNote);
+  assert(snaps[mode].fallback === "true", `${mode}: program layout marked as fallback`);
+}
 
 // 不同编排场景的布局确实不同（同一构建、不同事实）
 assert(JSON.stringify(snaps.mixed.sections.map((s) => s.component)) !== JSON.stringify(snaps.clear.sections.map((s) => s.component)), "mixed vs clear layout differs");
 assert(JSON.stringify(snaps.single.sections.map((s) => s.component)) !== JSON.stringify(snaps.multi.sections.map((s) => s.component)), "single vs multi layout differs");
 assert(JSON.stringify(snaps.mixed.sections.map((s) => s.component)) !== JSON.stringify(snaps.multi.sections.map((s) => s.component)), "mixed vs multi layout differs");
+
+// 版式主题：同一套受控组件能排出结构明显不同的布局（重点突出 / 双栏并排 / 数字看板）
+assert(JSON.stringify(snaps.focus.sections.map((s) => s.component)) !== JSON.stringify(snaps.dashboard.sections.map((s) => s.component)), "focus vs dashboard layout differs");
+assert(JSON.stringify(snaps.columns.sections.map((s) => s.component)) !== JSON.stringify(snaps.mixed.sections.map((s) => s.component)), "columns vs mixed layout differs");
+assert(snaps.columns.twoColumnRows.length > 0, "columns theme keeps two half sections side by side: " + JSON.stringify(snaps.columns.twoColumnRows));
+
+// 右栏：有 AI 辅助区块时被利用，没有内容时整列收起（不再留虚线空框 + 提示语）
+assert(snaps.mixed.rail.length === 2 && snaps.mixed.previewOpen, "mixed: right column filled with AI blocks: " + JSON.stringify(snaps.mixed.rail.map((r) => r.component)));
+assert(snaps.focus.rail.length === 2 && snaps.focus.rail[0].text.includes("告警"), "focus: right column shows reading order: " + JSON.stringify(snaps.focus.rail));
+assert(snaps.columns.rail.length === 1 && snaps.columns.rail[0].component === "attention_list", "columns: rail shows risk radar list");
+assert(snaps.dashboard.rail.length === 2 && snaps.dashboard.rail[0].component === "checkin_board", "dashboard: rail shows checkin board");
+for (const mode of ["clear", "generating", "outdated", "failed", "no_model", "invalid", "legacy"]) {
+  assert(snaps[mode].rail.length === 0 && snaps[mode].previewOpen === false, `${mode}: right column collapses without AI blocks`);
+}
 
 // --- 交互 ---
 await setMode("mixed");
@@ -319,6 +366,8 @@ await evaluate(`document.querySelector('[data-key="pending_approval:pending:todo
 await waitFor(`!!document.querySelector('[data-testid="overview-preview-title"]')`);
 let pv = await evaluate(snapshot);
 assert(pv.previewOpen && pv.preview.includes("等待你放行清理脚本"), "click entry opens preview with real title");
+// 选中事项后右栏让位给详情：AI 辅助区块不再显示
+assert(pv.rail.length === 0, "clicking an entry hands the right column to details: " + JSON.stringify(pv.rail.map((r) => r.component)));
 await shot("workbench-preview-desktop.png");
 
 await evaluate(`document.querySelector('[data-testid="overview-preview-open"]').click()`);
@@ -364,7 +413,7 @@ const orderB = (await evaluate(snapshot)).sections.map((s) => s.component);
 assert(JSON.stringify(orderA) === JSON.stringify(orderB), "reload keeps identical layout order");
 
 // --- 窄屏截图（同一构建） ---
-for (const mode of ["mixed", "clear", "warning", "multi", "generating", "failed", "invalid", "legacy"]) {
+for (const mode of ["mixed", "focus", "clear", "warning", "multi", "generating", "failed", "invalid", "legacy", "program_many"]) {
   await setMode(mode);
   await setViewport(390, 844);
   await open("/overview/demo-project");

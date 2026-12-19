@@ -2,10 +2,13 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../../shared/api/client";
+import { cn } from "../../shared/lib/utils";
 import {
   buildDeviceUsageRecords,
   deviceUsageDevices,
+  groupDeviceUsageRecords,
   summarizeDeviceUsage,
+  type DeviceUsageGroup,
   type DeviceUsageStatus,
 } from "./deviceUsageRecords";
 
@@ -120,11 +123,134 @@ function summaryHeadline(
   });
 }
 
+/**
+ * 记录列表：同一台设备的记录归到一个设备组，设备名只在组头出现一次；
+ * 组内每条只保留目的、状态、相对时间、耗时与重试/失败原因，时间仍可点开看绝对时间。
+ */
+export function DeviceUsageRecords({ groups }: { groups: DeviceUsageGroup[] }) {
+  const { t, i18n } = useTranslation();
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const multipleDevices = groups.length > 1;
+  return (
+    <div className="min-w-0 space-y-3" data-testid="device-usage-list">
+      {groups.map((group) => (
+        <section
+          key={group.deviceNodeID}
+          data-testid="device-usage-group"
+          data-device-node={group.deviceNodeID}
+          className="min-w-0 space-y-2"
+        >
+          <div
+            className={cn(
+              "flex min-w-0 items-baseline justify-between gap-2",
+              multipleDevices && "border-b border-line/60 pb-1",
+            )}
+          >
+            <strong
+              data-testid="device-usage-group-name"
+              className={cn(
+                "min-w-0 truncate font-medium text-foreground",
+                multipleDevices ? "text-sm" : "text-xs",
+              )}
+            >
+              {group.deviceName}
+            </strong>
+            <span className="shrink-0 tabular-nums text-[11px] text-muted-foreground">
+              {t("{{count}} 条记录", { count: group.records.length })}
+            </span>
+          </div>
+          <ol className="space-y-2">
+            {group.records.map((record) => {
+              const statusBadge = (
+                <span
+                  data-status={record.status}
+                  className={cn(
+                    "inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none",
+                    statusClass[record.status],
+                  )}
+                >
+                  {t(statusLabel[record.status])}
+                </span>
+              );
+              return (
+              <li
+                key={record.key}
+                data-testid="device-usage-record"
+                className="min-w-0 space-y-1 rounded-md border border-line/60 p-2 text-xs [overflow-wrap:anywhere]"
+              >
+                {record.purpose ? (
+                  <div className="flex min-w-0 items-start justify-between gap-2">
+                    <div
+                      data-testid="device-usage-purpose"
+                      className="min-w-0 flex-1 text-xs leading-relaxed text-foreground"
+                    >
+                      {record.purpose}
+                    </div>
+                    {statusBadge}
+                  </div>
+                ) : null}
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground">
+                  {record.startTime !== null && (
+                    <button
+                      type="button"
+                      data-testid="device-usage-time"
+                      className="cursor-pointer underline-offset-2 hover:underline"
+                      title={absoluteTime(record.startTime, i18n.language)}
+                      aria-expanded={Boolean(expanded[record.key])}
+                      onClick={() =>
+                        setExpanded((current) => ({
+                          ...current,
+                          [record.key]: !current[record.key],
+                        }))
+                      }
+                    >
+                      {relativeTime(record.startTime, i18n.language, t)}
+                    </button>
+                  )}
+                  {record.durationMS !== null && (
+                    <span className="tabular-nums">
+                      {t("耗时 {{duration}}", {
+                        duration: durationText(record.durationMS, t),
+                      })}
+                    </span>
+                  )}
+                  {/* 没写目的时状态徽标并到这一行，不单独占一行空白。 */}
+                  {record.purpose ? null : <span className="ml-auto">{statusBadge}</span>}
+                </div>
+                {record.startTime !== null && expanded[record.key] && (
+                  <div className="text-muted-foreground">
+                    {absoluteTime(record.startTime, i18n.language)}
+                  </div>
+                )}
+                {record.retries > 0 && (
+                  <div className="text-muted-foreground">
+                    {record.retries === 1
+                      ? t("重试后成功")
+                      : t("重试 {{count}} 次后成功", { count: record.retries })}
+                  </div>
+                )}
+                {record.status === "failed" && (
+                  <div
+                    data-testid="device-usage-reason"
+                    className="truncate text-rose-700 dark:text-rose-300"
+                  >
+                    {record.reason ?? t("没有可显示的失败原因")}
+                  </div>
+                )}
+              </li>
+              );
+            })}
+          </ol>
+        </section>
+      ))}
+    </div>
+  );
+}
+
 export function CardDeviceUsageSection({ cardID }: { cardID: string }) {
   const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(false);
   const [deviceID, setDeviceID] = useState("");
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const query = useInfiniteQuery({
     queryKey: ["card-device-usage", cardID],
     initialPageParam: "",
@@ -135,9 +261,15 @@ export function CardDeviceUsageSection({ cardID }: { cardID: string }) {
   const records = useMemo(() => buildDeviceUsageRecords(rows), [rows]);
   const devices = useMemo(() => deviceUsageDevices(records), [records]);
   const summary = useMemo(() => summarizeDeviceUsage(records), [records]);
-  const visible = deviceID
-    ? records.filter((record) => record.deviceNodeID === deviceID)
-    : records;
+  const groups = useMemo(
+    () =>
+      groupDeviceUsageRecords(
+        deviceID
+          ? records.filter((record) => record.deviceNodeID === deviceID)
+          : records,
+      ),
+    [records, deviceID],
+  );
 
   const summaryText = summary
     ? [
@@ -204,81 +336,7 @@ export function CardDeviceUsageSection({ cardID }: { cardID: string }) {
       {query.isSuccess && records.length === 0 && (
         <p className="text-xs text-muted-foreground">{t("暂无执行记录")}</p>
       )}
-      {visible.length > 0 && (
-        <ol className="space-y-2" data-testid="device-usage-list">
-          {visible.map((record) => (
-            <li
-              key={record.key}
-              data-testid="device-usage-record"
-              className="min-w-0 space-y-1 rounded-md border border-line/60 p-2 text-xs [overflow-wrap:anywhere]"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <strong className="min-w-0 truncate text-sm font-medium text-foreground">
-                  {record.deviceName}
-                </strong>
-                <span
-                  data-status={record.status}
-                  className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none ${statusClass[record.status]}`}
-                >
-                  {t(statusLabel[record.status])}
-                </span>
-              </div>
-              {record.purpose && (
-                <div
-                  data-testid="device-usage-purpose"
-                  className="text-xs leading-relaxed text-foreground"
-                >
-                  {record.purpose}
-                </div>
-              )}
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground">
-                {record.startTime !== null && <button
-                  type="button"
-                  data-testid="device-usage-time"
-                  className="cursor-pointer underline-offset-2 hover:underline"
-                  title={absoluteTime(record.startTime, i18n.language)}
-                  aria-expanded={Boolean(expanded[record.key])}
-                  onClick={() =>
-                    setExpanded((current) => ({
-                      ...current,
-                      [record.key]: !current[record.key],
-                    }))
-                  }
-                >
-                  {relativeTime(record.startTime, i18n.language, t)}
-                </button>}
-                {record.durationMS !== null && (
-                  <span className="tabular-nums">
-                    {t("耗时 {{duration}}", {
-                      duration: durationText(record.durationMS, t),
-                    })}
-                  </span>
-                )}
-              </div>
-              {record.startTime !== null && expanded[record.key] && (
-                <div className="text-muted-foreground">
-                  {absoluteTime(record.startTime, i18n.language)}
-                </div>
-              )}
-              {record.retries > 0 && (
-                <div className="text-muted-foreground">
-                  {record.retries === 1
-                    ? t("重试后成功")
-                    : t("重试 {{count}} 次后成功", { count: record.retries })}
-                </div>
-              )}
-              {record.status === "failed" && (
-                <div
-                  data-testid="device-usage-reason"
-                  className="truncate text-rose-700 dark:text-rose-300"
-                >
-                  {record.reason ?? t("没有可显示的失败原因")}
-                </div>
-              )}
-            </li>
-          ))}
-        </ol>
-      )}
+      {groups.length > 0 && <DeviceUsageRecords groups={groups} />}
       {open && query.hasNextPage && (
         <button
           type="button"

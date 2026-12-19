@@ -48,6 +48,23 @@ const deviceUsageSamples = (cardID) => {
   if (cardID === "discussion-1" || cardID === "todo-b") {
     return [];
   }
+  if (cardID === "todo-many") {
+    // 同一台设备 12 条记录：用来核对设备名只在组头出现一次。
+    return Array.from({ length: 12 }, (_, index) =>
+      deviceUsageRow(6 + index * 5, {
+        device_name: "Leslie",
+        device_node_id: "node_leslie",
+        status: index === 7 ? "failed" : "succeeded",
+        duration_ms: 800 + index * 120,
+        purpose: ["确认服务是否已启动", "先看日志再重启服务", "核对备份目录权限"][
+          index % 3
+        ],
+        error_summary: index === 7 ? "端口 8080 上没有进程在监听" : undefined,
+        turn_id: `turn-many-${index + 1}`,
+        turn_number: 30 + index,
+      }),
+    );
+  }
   if (cardID === "ongoing-1") {
     return [
       deviceUsageRow(68, {
@@ -543,6 +560,17 @@ const cards = [
     updated_at: now(),
   },
   {
+    id: "todo-many",
+    project_id: secondProject.id,
+    kind: "todo",
+    source_discussion_id: "discussion-b",
+    title: "同一台设备连续排查的十几步",
+    description: "核对设备执行记录里设备名只出现一次",
+    todo_state: "working",
+    created_at: now(),
+    updated_at: now(),
+  },
+  {
     id: "todo-1",
     project_id: project.id,
     kind: "todo",
@@ -740,7 +768,9 @@ const failFirstComment = new Set();
 let failNextDiscussionCreate = false;
 
 // 首页「概要」夹具：默认给出异常 + 待审批 + 讨论新回复的混排，方便视觉与交互冒烟；
-// 通过 /api/v1/__fixture/overview-mode 切换场景：mixed/clear/single/warning/multi（AI 编排夹具）与 generating/outdated/failed/no_model/invalid/legacy（降级与旧快照夹具）。
+// 通过 /api/v1/__fixture/overview-mode 切换场景：mixed/clear/single/warning/multi（AI 编排夹具）、
+// focus/columns/dashboard（三种版式主题 + 右栏 AI 区块）与 generating/outdated/failed/no_model/invalid/legacy/program_many
+//（降级、旧快照与超量程序条目夹具）。
 let overviewMode = "mixed";
 let overviewRequestCount = 0;
 
@@ -1154,6 +1184,96 @@ function mockOverview(projectID) {
         },
       };
     }
+    case "focus": {
+      // 版式主题：重点突出型——概要短、两件动作占主位、计数退到次要。
+      return {
+        ...base,
+        summary: "今天只盯两件：磁盘告警、清理脚本放行；巡检其余正常。",
+        generated_at: minutesAgo(3),
+        counts: mixedCounts,
+        items: mixedItems,
+        routine: mixedRoutine,
+        layout: {
+          version: 2,
+          source: "ai",
+          intro: "**两件事**：先看磁盘告警，再放行清理脚本。",
+          sections: [
+            overviewSection("summary", "hero", "概要"),
+            overviewSection("attention_list", "primary", "今天的两个动作", [alertItem, approvalItem], { height: "tall" }),
+            overviewSection("checkin_board", "secondary", "巡检状态", [checkinCritical, checkinHealthy]),
+            overviewSection("stat_strip", "compact", "实时计数", [], { height: "short" }),
+          ],
+          aside: [
+            overviewSection("text_block", "secondary", "怎么读今天", [], {
+              body: "先后顺序：**告警 → 放行**。其余不需要动作。",
+            }),
+            overviewSection("bullet_list", "secondary", "待你决策", [], {
+              bullets: ["放行清理脚本", "确认告警后安排清盘"],
+            }),
+          ],
+        },
+      };
+    }
+    case "columns": {
+      // 版式主题：双栏并排型——异常与巡检各占半栏，下面接时间线。
+      return {
+        ...base,
+        summary: "两件事并排：磁盘告警 + 巡检健康，其余按时间线走。",
+        generated_at: minutesAgo(2),
+        counts: mixedCounts,
+        items: mixedItems,
+        routine: mixedRoutine,
+        layout: {
+          version: 2,
+          source: "ai",
+          intro: "左右两栏分别是**待处理**与**巡检**，下面是时间线。",
+          sections: [
+            overviewSection("summary", "hero", "概要"),
+            overviewSection("attention_list", "primary", "需要处理", [alertItem], { width: "half" }),
+            overviewSection("checkin_board", "secondary", "巡检状态", [checkinCritical], { width: "half" }),
+            overviewSection("timeline", "secondary", "近期动态", [replyItem, routineNote]),
+            overviewSection("stat_strip", "compact", "实时计数"),
+          ],
+          aside: [overviewSection("attention_list", "secondary", "风险雷达", [approvalItem])],
+        },
+      };
+    }
+    case "dashboard": {
+      // 版式主题：数字看板型——计数条 + 数字卡 + 进度卡，异常清单压缩成一条。
+      return {
+        ...base,
+        summary: "先看数字：异常 1、待放行 1、巡检健康 1/2。",
+        generated_at: minutesAgo(5),
+        counts: mixedCounts,
+        items: mixedItems,
+        routine: mixedRoutine,
+        layout: {
+          version: 2,
+          source: "ai",
+          sections: [
+            overviewSection("summary", "hero", "概要"),
+            overviewSection("stat_strip", "primary", "关键计数", [], { height: "short" }),
+            overviewSection("metric_card", "primary", "异常数", [], {
+              width: "half",
+              height: "short",
+              metric: { key: "critical", value: 1, tone: "critical" },
+            }),
+            overviewSection("progress_card", "secondary", "巡检健康占比", [], {
+              width: "half",
+              height: "normal",
+              progress: { key: "checkin_healthy", kind: "ratio", percent: 50, value: "1", total: "2" },
+            }),
+            overviewSection("attention_list", "compact", "待处理清单", [alertItem]),
+          ],
+          aside: [
+            overviewSection("checkin_board", "secondary", "巡检一览", [checkinCritical, checkinHealthy]),
+            overviewSection("bullet_list", "secondary", "本周复盘", [], {
+              bullets: ["磁盘占用仍在涨", "备份任务正常"],
+            }),
+          ],
+        },
+      };
+    }
     case "generating":
       return {
         ...base,
@@ -1205,6 +1325,63 @@ function mockOverview(projectID) {
         routine: mixedRoutine,
         layout: { version: 1, source: "program", sections: mixedProgramSections },
       };
+    case "program_many": {
+      // 修复前的主线后端：程序区块完全不截断，某块条目可能远超每块上限（待验收/新回复/巡检/例行都容易超）。
+      // 前端只能截断展示，不能因此报“布局中有无效内容”，也不该把程序布局本身当成错误。
+      const many = (base, key, extra = {}) => ({ ...base, key, ...extra });
+      const manyAttention = Array.from({ length: 11 }, (_, i) =>
+        many(alertItem, `ongoing_alert:critical:many-${i}`, {
+          status: i === 0 ? "warning" : "critical",
+          urgency: i === 0 ? "warning" : "critical",
+          title: `存储节点磁盘占用 ${90 - i}%，巡检报异常`,
+          card_id: `many-ongoing-${i}`,
+        }),
+      );
+      const manyCheckins = Array.from({ length: 10 }, (_, i) =>
+        many(checkinHealthy, `checkin:many-${i}`, {
+          card_id: `many-checkin-${i}`,
+          title: `例行巡检 ${i}`,
+        }),
+      );
+      const manyRoutines = Array.from({ length: 9 }, (_, i) =>
+        many(routineHealthy, `routine:many-${i}`, {
+          card_id: `many-routine-${i}`,
+          title: `例行任务 ${i}`,
+        }),
+      );
+      return {
+        ...base,
+        state: "ready",
+        summary: "33 个事项，部分区块超过每块 8 条的展示上限；布局由程序生成，没有非法内容。",
+        summary_source: "program",
+        generated_at: undefined,
+        counts: {
+          ...emptyCounts,
+          critical: 10,
+          warning: 1,
+          attention_total: 11,
+          checkin_total: 10,
+          checkin_alerts: 10,
+          routine_healthy: 9,
+        },
+        items: manyAttention,
+        routine: {
+          healthy_ongoings: manyRoutines.map((r) => ({ card_id: r.card_id, title: r.title })),
+          notes: [],
+        },
+        layout: {
+          version: 1,
+          source: "program",
+          sections: [
+            overviewSection("summary", "hero", "概要", [], { ai_sourced: false }),
+            overviewSection("attention_list", "primary", "需要处理的异常", manyAttention, { ai_sourced: false }),
+            overviewSection("checkin_board", "secondary", "巡检状态", manyCheckins, { ai_sourced: false }),
+            overviewSection("stat_strip", "compact", "实时计数", [], { ai_sourced: false }),
+            overviewSection("routine_list", "secondary", "例行正常", manyRoutines, { ai_sourced: false }),
+          ],
+        },
+      };
+    }
     case "invalid": {
       // 模拟后端/快照异常：AI 布局里混入未知组件、越权动作与不存在的条目，应被前端注册表丢弃并回退。
       const badLayout = [
@@ -1299,6 +1476,17 @@ function mockOverview(projectID) {
             overviewSection("timeline", "secondary", "近期动态", [checkinHealthy, routineNote]),
             overviewSection("stat_strip", "compact", "实时计数"),
             overviewSection("routine_list", "compact", "例行正常", [routineHealthy]),
+          ],
+          aside: [
+            overviewSection("text_block", "secondary", "一句话结论", [], {
+              body: "**先告警后放行**：磁盘告警影响写入，清理脚本待放行；其余无需动作。",
+            }),
+            overviewSection("bullet_list", "secondary", "待你决策", [], {
+              bullets: [
+                "确认**存储节点**告警后安排清理",
+                "放行 [清理脚本](/cards/demo-project/todo-1)",
+              ],
+            }),
           ],
         },
       };

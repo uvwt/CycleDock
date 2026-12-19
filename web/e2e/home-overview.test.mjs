@@ -27,6 +27,8 @@ const {
   COMPONENT_REGISTRY,
   filterWorkbenchEntries,
   filterWorkbenchSections,
+  MAX_SECTION_ITEMS,
+  MAX_WORKBENCH_BULLETS,
   resolveWorkbench,
   WORKBENCH_GROUP_ORDER,
   workbenchGroupCounts,
@@ -199,7 +201,7 @@ test("注册表只认识受控组件，解析后顺序/强调与后端布局一�
   );
   const model = resolveWorkbench(makeOverview());
   assert.equal(model.source, "ai");
-  assert.equal(model.degraded, false);
+  assert.equal(model.corrected, false);
   assert.deepEqual(
     model.sections.map((s) => `${s.component}:${s.emphasis}`),
     [
@@ -305,7 +307,7 @@ test("未知组件、非法强调、越权动作与未知条目被丢弃；全�
     },
   });
   const model = resolveWorkbench(bad);
-  assert.equal(model.degraded, true);
+  assert.equal(model.corrected, true);
   assert.equal(model.source, "ai");
   const components = model.sections.map((s) => `${s.component}:${s.emphasis}`);
   assert.ok(!components.some((c) => c.startsWith("html_panel")));
@@ -348,7 +350,8 @@ test("未知组件、非法强调、越权动作与未知条目被丢弃；全�
     }),
   );
   assert.equal(fallback.source, "program");
-  assert.equal(fallback.degraded, true);
+  assert.equal(fallback.corrected, true);
+  assert.equal(fallback.fallback, false);
   assert.equal(fallback.sections[0].component, "attention_list");
   assert.equal(fallback.sections[0].entries[0].title, "磁盘异常");
   assert.ok(fallback.sections.some((s) => s.component === "routine_list"));
@@ -434,7 +437,7 @@ test("新组件：自由文本、要点、时间线、数字卡与进度卡按�
   });
   const model = resolveWorkbench(overview);
   assert.equal(model.intro, "**优先**看巡检告警与待确认。");
-  assert.equal(model.degraded, false);
+  assert.equal(model.corrected, false);
   assert.deepEqual(
     model.sections.map((s) => `${s.component}:${s.width}:${s.height}`),
     [
@@ -492,9 +495,110 @@ test("非法宽高、缺失正文/指标的新组件被丢弃并回落到默认�
   const attention = model.sections.find((s) => s.component === "attention_list");
   assert.equal(attention.width, "half");
   assert.equal(attention.height, "normal");
-  assert.equal(model.degraded, true);
+  assert.equal(model.corrected, true);
   // 没被提及的真实事项仍由程序补全，不会消失。
   assert.ok(model.entries.some((e) => e.key === "fact:critical"));
+});
+
+test("常规项目某块条目超过上限时只截断，不再误报“布局中有无效内容”", () => {
+  // 39 个事项的常规项目里，待验收/新回复/巡检/例行任一区块都会超过上限。
+  const manyAlerts = Array.from({ length: MAX_SECTION_ITEMS + 6 }, (_, i) =>
+    entryItem(`fact:alert-${i}`, "attention", "critical"),
+  );
+  const manyReplies = Array.from({ length: MAX_SECTION_ITEMS + 2 }, (_, i) =>
+    entryItem(`message:reply-${i}`, "attention", "new_reply", { card_kind: "discussion" }),
+  );
+  const manyRoutines = Array.from({ length: MAX_SECTION_ITEMS + 1 }, (_, i) =>
+    entryItem(`routine:${i}`, "routine", "healthy"),
+  );
+  const model = resolveWorkbench(
+    makeOverview({
+      layout: {
+        version: 1,
+        source: "program",
+        sections: [
+          section("summary", "hero", "概要", [], { ai_sourced: false }),
+          section("attention_list", "primary", "需要处理的异常", manyAlerts, { ai_sourced: false }),
+          section("attention_list", "secondary", "有新回复的会话", manyReplies, { ai_sourced: false }),
+          section("stat_strip", "compact", "实时计数", [], { ai_sourced: false }),
+          section("routine_list", "secondary", "例行正常", manyRoutines, { ai_sourced: false }),
+        ],
+      },
+    }),
+  );
+  assert.equal(model.source, "program");
+  assert.equal(model.corrected, false, "超上限截断不是非法内容");
+  assert.equal(model.fallback, true, "后端程序布局属于正常回退");
+  assert.equal(model.sections.find((s) => s.component === "attention_list").entries.length, MAX_SECTION_ITEMS);
+  assert.ok(model.sections.every((s) => s.entries.length <= MAX_SECTION_ITEMS));
+
+  // 要点超过上限同样只截断。
+  const bulletOverflow = resolveWorkbench(
+    makeOverview({
+      layout: {
+        version: 1,
+        source: "program",
+        sections: [
+          section("summary", "hero", "概要", [], { ai_sourced: false }),
+          section("attention_list", "primary", "需要处理的异常", [
+            entryItem("fact:critical", "attention", "critical"),
+          ], { ai_sourced: false }),
+          section("bullet_list", "secondary", "要点", [], {
+            bullets: Array.from({ length: MAX_WORKBENCH_BULLETS + 2 }, (_, i) => `要点 ${i}`),
+          }),
+          section("stat_strip", "compact", "实时计数", [], { ai_sourced: false }),
+        ],
+      },
+    }),
+  );
+  assert.equal(bulletOverflow.corrected, false);
+  assert.equal(bulletOverflow.sections.find((s) => s.component === "bullet_list").bullets.length, MAX_WORKBENCH_BULLETS);
+});
+
+test("AI 编排不可用回退程序布局不提示无效内容，真正非法布局仍然提示", () => {
+  const programFallback = resolveWorkbench(
+    makeOverview({
+      layout: {
+        version: 1,
+        source: "program",
+        sections: [
+          section("summary", "hero", "概要", [], { ai_sourced: false }),
+          section("attention_list", "primary", "需要处理的异常", [
+            entryItem("fact:critical", "attention", "critical"),
+          ], { ai_sourced: false }),
+          section("checkin_board", "secondary", "巡检状态", [], { ai_sourced: false }),
+          section("stat_strip", "compact", "实时计数", [], { ai_sourced: false }),
+          section("routine_list", "secondary", "例行正常", [], { ai_sourced: false }),
+        ],
+      },
+    }),
+  );
+  assert.equal(programFallback.source, "program");
+  assert.equal(programFallback.corrected, false);
+  assert.equal(programFallback.fallback, true);
+
+  // 连 layout 都没有（旧快照）同样不能误报。
+  const withoutLayout = resolveWorkbench(makeOverview({ layout: undefined }));
+  assert.equal(withoutLayout.corrected, false);
+
+  // 真正的非法布局（越界宽高 + 缺 stat_strip）仍然判为已校正并补齐必需组件。
+  const illegal = resolveWorkbench(
+    makeOverview({
+      layout: {
+        version: 1,
+        source: "ai",
+        sections: [
+          section("summary", "hero", "概要"),
+          section("attention_list", "primary", "需要处理的异常", [
+            entryItem("fact:critical", "attention", "critical"),
+          ], { width: "wide" }),
+        ],
+      },
+    }),
+  );
+  assert.equal(illegal.corrected, true);
+  assert.equal(illegal.fallback, false);
+  assert.ok(illegal.sections.some((s) => s.component === "stat_strip"));
 });
 
 test("受限 Markdown 白名单：只放行标题/列表/加粗/行内代码/站内链接，其余按文本", () => {
@@ -573,4 +677,91 @@ test("受限 Markdown 白名单：只放行标题/列表/加粗/行内代码/站
   assert.equal(manyBlocks.length, 1);
   const manyParagraphs = parseMarkdown(Array.from({ length: 60 }, (_, i) => `段落 ${i}`).join("\n\n"));
   assert.ok(manyParagraphs.length <= 24);
+});
+
+// 右栏（宽屏第三列）只在 AI 编排里出现：受控组件、真实条目、数量上限沿用主区规则，
+// 它的瑕疵不会把整页标记为“已校正”，也不会污染主区的条目列表。
+function withAside(aside) {
+  const base = makeOverview();
+  return resolveWorkbench(makeOverview({ layout: { ...base.layout, aside } }));
+}
+
+test("右栏区块：通过校验的辅助区块渲染为整栏，且不并入主区条目列表", () => {
+  const model = withAside([
+    section("checkin_board", "compact", "巡检一览", [
+      entryItem("checkin:rail-1", "checkin", "warning"),
+    ], { width: "half", height: "short" }),
+    section("bullet_list", "secondary", "今日重点", [], {
+      bullets: ["先处理磁盘异常", "审批卡住发布"],
+      height: "normal",
+    }),
+  ]);
+  assert.equal(model.aside.length, 2);
+  assert.equal(model.aside[0].component, "checkin_board");
+  // 右栏宽度由栅格固定（桌面 330px），模型给 half 也归为整栏。
+  assert.equal(model.aside[0].width, "full");
+  assert.equal(model.aside[0].height, "short");
+  assert.deepEqual(model.aside[0].entries.map((e) => e.key), ["checkin:rail-1"]);
+  assert.equal(model.aside[1].component, "bullet_list");
+  assert.deepEqual(model.aside[1].bullets, ["先处理磁盘异常", "审批卡住发布"]);
+  // 主区条目列表不包含右栏条目：搜索/筛选仍只作用于主区。
+  assert.equal(model.entries.some((e) => e.key === "checkin:rail-1"), false);
+  // 右栏只是辅助区块，正常解析不应把整页标记为“已校正”。
+  assert.equal(model.corrected, false);
+});
+
+test("右栏区块：越权或重复的区块直接丢弃，且不把整页标记为已校正", () => {
+  const cases = [
+    // 未知组件
+    section("markdown_html", "compact", "x"),
+    // 主区不接受的强调级别
+    section("checkin_board", "hero", "巡检", [entryItem("checkin:rail-2", "checkin", "healthy")]),
+    // 条目已在主区出现过（checkin:ongoing-1 属于主区的巡检区块）
+    section("checkin_board", "compact", "巡检", [entryItem("checkin:ongoing-1", "checkin", "critical")]),
+    // 组件条目类型不匹配（例行条目塞进异常列表；后端还会做条目存在性校验）
+    section("attention_list", "primary", "异常", [entryItem("routine:ongoing-2", "routine", "healthy")]),
+    // 空壳列表块：没有解析出任何真实条目
+    section("attention_list", "primary", "空的", []),
+    // 非法 Markdown 正文（空正文的文本块）
+    section("text_block", "compact", "空文本", [], { body: "" }),
+  ];
+  for (const aside of cases) {
+    const model = withAside([aside]);
+    assert.equal(model.aside.length, 0, aside.component);
+    // 右栏瑕疵直接丢弃，不算整页非法内容。
+    assert.equal(model.corrected, false);
+    // 主区不受影响：原布局照旧渲染。
+    assert.equal(model.sections[0].component, "summary");
+    assert.ok(model.sections.some((s) => s.component === "attention_list"));
+  }
+});
+
+test("右栏区块：最多两个，超出的部分丢弃", () => {
+  const model = withAside([
+    section("bullet_list", "compact", "一", [], { bullets: ["甲"] }),
+    section("bullet_list", "compact", "二", [], { bullets: ["乙"] }),
+    section("bullet_list", "compact", "三", [], { bullets: ["丙"] }),
+  ]);
+  assert.deepEqual(model.aside.map((s) => s.title), ["一", "二"]);
+});
+
+test("右栏区块：布局回退到程序布局时右栏一并收起，没有内容就不占位", () => {
+  // 主区没有任何条目区块 → 走程序布局，右栏的 AI 区块不再显示。
+  const fallback = resolveWorkbench(
+    makeOverview({
+      layout: {
+        version: 1,
+        source: "ai",
+        sections: [section("summary", "hero", "概要"), section("stat_strip", "compact", "计数")],
+        aside: [section("bullet_list", "compact", "今日重点", [], { bullets: ["甲"] })],
+      },
+    }),
+  );
+  assert.equal(fallback.source, "program");
+  assert.equal(fallback.aside.length, 0);
+
+  // 没有 aside 字段、或 aside 为空：右栏为空，界面据此整列收起。
+  assert.equal(resolveWorkbench(makeOverview()).aside.length, 0);
+  assert.equal(resolveWorkbench(undefined).aside.length, 0);
+  assert.equal(withAside([]).aside.length, 0);
 });

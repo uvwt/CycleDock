@@ -123,6 +123,9 @@ const WARNING_INLINE =
   /<span data-health-status="warning" class="inline-flex items-center gap-1 leading-none/;
 const WARNING_PILL =
   /<span data-health-status="warning" class="inline-flex items-center rounded-full border/;
+// 运行标识现在是纯圆点：没有文字，识别靠 data-testid 与绿/青底色。
+const RUNNING_DOT =
+  /<span data-testid="plan-running-badge"[^>]*class="[^"]*bg-emerald-500/;
 
 // 列表行与侧边栏条目都是 <button>，按标题定位到具体一行，避免读到其他卡片或分组标题。
 function rowHTML(html, title) {
@@ -215,17 +218,20 @@ test("状态点：排队不再亮运行绿点，「需留意」照常显示", ()
   assert.equal(getPlanCardVisualStatus(finishedHealthyCard), "idle");
 });
 
-test("列表行：运行中与「需留意」并存时运行标识主显，警告降为次要提示", () => {
+test("列表行：执行中是绿点主显，「需留意」恢复与其他卡一致的琥珀药丸", () => {
   const html = renderPlanPage(cards, schedules);
   const row = rowHTML(html, "磁盘空间巡检");
 
+  // 运行标识只剩一个绿点，不再占文字位置
+  assert.match(row, RUNNING_DOT);
   assert.match(row, /data-testid="plan-running-badge"/);
-  assert.match(row, /正在执行/);
-  // 警告没有被清除，只是降为无底色描边的小字提示
+  assert.match(row, /aria-label="正在执行"/);
+  assert.doesNotMatch(row, />正在执行</);
+  // 警告没有被清除，也不再降级成无底色小字
   assert.match(row, /需留意/);
-  assert.match(row, WARNING_INLINE);
-  assert.doesNotMatch(row, WARNING_PILL);
-  // 主次顺序：运行标识排在警告之前
+  assert.match(row, WARNING_PILL);
+  assert.doesNotMatch(row, WARNING_INLINE);
+  // 主次顺序：绿点排在「需留意」之前
   assert.ok(
     row.indexOf("正在执行") < row.indexOf("需留意"),
     "运行标识应该排在「需留意」之前",
@@ -281,13 +287,14 @@ test("列表行：异常（critical）优先级不受影响", () => {
   );
 });
 
-test("侧边栏：运行中「需留意」行以运行标识为主显，警告降为次要提示", () => {
+test("侧边栏：执行中是绿点主显，「需留意」保持琥珀药丸", () => {
   const row = rowHTML(renderSidebar(cards, schedules), "磁盘空间巡检");
 
-  assert.match(row, /data-testid="plan-running-badge"/);
+  assert.match(row, RUNNING_DOT);
+  assert.match(row, /aria-label="正在执行"/);
   assert.match(row, /需留意/);
-  assert.match(row, WARNING_INLINE);
-  assert.doesNotMatch(row, WARNING_PILL);
+  assert.match(row, WARNING_PILL);
+  assert.doesNotMatch(row, WARNING_INLINE);
   assert.ok(row.indexOf("正在执行") < row.indexOf("需留意"));
 
   // 分组与排序不变：仍需留意卡片留在「需关注」分组
@@ -297,6 +304,43 @@ test("侧边栏：运行中「需留意」行以运行标识为主显，警告�
     attention.cards.some((card) => card.id === "run-warn"),
     "运行中的需留意卡片应继续留在需关注分组",
   );
+});
+
+test("运行标识：内置认领是绿点，外部认领用青点区分且说明写进悬停提示", () => {
+  const externalCard = makeCard("run-ext", "外部认领巡检", {
+    health: "healthy",
+    current_attempt_status: "running",
+    current_attempt_runner_kind: "oauth_client",
+    current_attempt_runner_name: "Codex",
+  });
+  const builtinCard = makeCard("run-builtin", "内置认领巡检", {
+    health: "healthy",
+    current_attempt_status: "running",
+    current_attempt_runner_kind: "builtin_cycle",
+  });
+  const html = renderPlanPage(
+    [externalCard, builtinCard],
+    [makeSchedule(externalCard), makeSchedule(builtinCard)],
+  );
+  const dots = html.match(/<span data-testid="plan-running-badge"[^>]*>/g) ?? [];
+
+  assert.equal(dots.length, 2, "两张运行中的卡各有一个圆点");
+  assert.equal(
+    dots.filter((tag) => tag.includes("bg-cyan-500")).length,
+    1,
+    "外部认领必须用青点，不能与内置绿点混在一起",
+  );
+  assert.equal(
+    dots.filter((tag) => tag.includes("bg-emerald-500")).length,
+    1,
+    "内置认领保持绿点",
+  );
+  // 圆点不占文字，但悬停/读屏仍能读到「正在执行」和认领来源
+  assert.match(
+    rowHTML(html, "外部认领巡检"),
+    /title="正在执行 · 外部认领 · Codex/,
+  );
+  assert.match(rowHTML(html, "内置认领巡检"), /title="正在执行 · 内置 Cycle/);
 });
 
 test("侧边栏：运行结束后按最新巡检结果恢复展示", () => {

@@ -1501,19 +1501,14 @@ export function QuickCardSwitcherModal({
                             {t("异常")}
                           </span>
                         )}
-                        {focusReason === "warning" &&
-                          (planActiveRunning ? (
-                            // 运行中与上次巡检「需留意」并存：运行标识主显，警告降为无底色小字提示
-                            <OngoingHealthBadge
-                              health={card.health}
-                              variant="inline"
-                              hideWhenUnknown={card.checkin_disabled}
-                            />
-                          ) : (
-                            <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
-                              {t("需留意")}
-                            </span>
-                          ))}
+                        {focusReason === "warning" && (
+                          // 运行中也不再降级：左边绿点表示在跑，「需留意」照其他卡一样给药丸。
+                          <OngoingHealthBadge
+                            health={card.health}
+                            size="xs"
+                            hideWhenUnknown={card.checkin_disabled}
+                          />
+                        )}
                         {/* 定时卡的运行标识统一由上面的 PlanRunningBadge 展示，避免重复 */}
                         {focusReason === "answering" && !isPlanCard && (
                           <span

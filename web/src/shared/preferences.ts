@@ -114,6 +114,7 @@ const en = {
   "最近 {{count}} 次成功": "Last {{count}} runs succeeded",
   "最近一次失败": "Last run failed",
   "最近 {{count}} 次失败": "Last {{count}} runs failed",
+  "{{count}} 条记录": "{{count}} runs",
   "耗时 {{duration}}": "Took {{duration}}",
   "不到 1 秒": "under 1 sec",
   "{{seconds}} 秒": "{{seconds}} sec",
