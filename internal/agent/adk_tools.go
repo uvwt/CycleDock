@@ -367,12 +367,18 @@ func (r attemptToolRuntime) internalHandler(
 			if dispatchMode == "" {
 				dispatchMode = domain.DispatchModeEnqueue
 			}
+			// 意图必须由调用方显式声明：append_work 会开新确认轮次，follow_up 只是追问。
+			intent := domain.TurnIntent(strings.TrimSpace(stringArg(args, "intent")))
+			if intent == "" {
+				intent = domain.TurnIntentFollowUp
+			}
 			// Workspace 和发送者来自当前执行身份；记录源会话卡片以支持跨卡片溯源与跳转，不复制源 Session。
 			result, err := r.store.SubmitAgentTurn(
 				ctx, r.context.WorkspaceID, cardID, r.context.RunnerSourceID,
 				stringArg(args, "content"), stringArg(args, "idempotency_key"),
 				uuid.NullUUID{UUID: r.context.CardID, Valid: true},
 				dispatchMode,
+				intent,
 			)
 			if err != nil {
 				return nil, err
@@ -382,20 +388,22 @@ func (r attemptToolRuntime) internalHandler(
 				"event_id":      result.EventID.String(),
 				"turn_id":       result.TurnID.String(),
 				"dispatch_mode": string(dispatchMode),
+				"intent":        string(intent),
 				"reused":        result.Reused,
 			}, nil
 		}, nil
 
 	case "cycledock_confirm_card":
 		return func(ctx adkagent.Context, args map[string]any) (map[string]any, error) {
-			result, err := r.store.ConfirmCard(
-				ctx,
-				r.context.WorkspaceID,
-				r.context.CardID,
-				r.context.RunnerSourceID,
-				stringArg(args, "content"),
-				stringArg(args, "idempotency_key"),
-			)
+			result, err := r.store.ConfirmCard(ctx, store.ConfirmCardParams{
+				WorkspaceID: r.context.WorkspaceID,
+				CardID:      r.context.CardID,
+				SourceID:    r.context.RunnerSourceID,
+				// 当前执行 Attempt 是可信的轮次来源：被更晚的追加要求覆盖时，确认会被拦下。
+				AttemptID:      uuid.NullUUID{UUID: r.context.AttemptID, Valid: true},
+				Content:        stringArg(args, "content"),
+				IdempotencyKey: stringArg(args, "idempotency_key"),
+			})
 			if err != nil {
 				return nil, err
 			}
@@ -404,6 +412,8 @@ func (r attemptToolRuntime) internalHandler(
 				"event_id":           result.EventID.String(),
 				"confirmation_count": result.ConfirmationCount,
 				"moved_to_review":    result.MovedToReview,
+				"blocked":            result.Blocked,
+				"blocked_reason":     result.BlockedReason,
 				"reused":             result.Reused,
 			}, nil
 		}, nil

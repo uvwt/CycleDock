@@ -58,15 +58,15 @@ func TestAgentGenerateWorkConfirmThresholdAndHumanDone(t *testing.T) {
 		t.Fatalf("agent move to working: %v", err)
 	}
 
-	first, err := s.ConfirmCard(ctx, f.WorkspaceID, created.Card.ID, f.AgentID, "agent A verified", "confirm-a")
+	first, err := s.ConfirmCard(ctx, ConfirmCardParams{WorkspaceID: f.WorkspaceID, CardID: created.Card.ID, SourceID: f.AgentID, Content: "agent A verified", IdempotencyKey: "confirm-a"})
 	if err != nil || first.MovedToReview || first.ConfirmationCount != 1 {
 		t.Fatalf("first confirm: %+v err=%v", first, err)
 	}
-	firstReplay, err := s.ConfirmCard(ctx, f.WorkspaceID, created.Card.ID, f.AgentID, "agent A verified", "confirm-a")
+	firstReplay, err := s.ConfirmCard(ctx, ConfirmCardParams{WorkspaceID: f.WorkspaceID, CardID: created.Card.ID, SourceID: f.AgentID, Content: "agent A verified", IdempotencyKey: "confirm-a"})
 	if err != nil || !firstReplay.Reused || firstReplay.ConfirmationCount != 1 {
 		t.Fatalf("first confirm replay: %+v err=%v", firstReplay, err)
 	}
-	second, err := s.ConfirmCard(ctx, f.WorkspaceID, created.Card.ID, f.Agent2ID, "agent B verified", "confirm-b")
+	second, err := s.ConfirmCard(ctx, ConfirmCardParams{WorkspaceID: f.WorkspaceID, CardID: created.Card.ID, SourceID: f.Agent2ID, Content: "agent B verified", IdempotencyKey: "confirm-b"})
 	if err != nil || !second.MovedToReview || second.ConfirmationCount != 2 {
 		t.Fatalf("second confirm: %+v err=%v", second, err)
 	}
@@ -75,22 +75,22 @@ func TestAgentGenerateWorkConfirmThresholdAndHumanDone(t *testing.T) {
 	if err := s.MoveTodo(ctx, f.WorkspaceID, created.Card.ID, f.HumanID, domain.TodoStateWorking); err != nil {
 		t.Fatal(err)
 	}
-	oldReplay, err := s.ConfirmCard(ctx, f.WorkspaceID, created.Card.ID, f.AgentID, "agent A verified", "confirm-a")
+	oldReplay, err := s.ConfirmCard(ctx, ConfirmCardParams{WorkspaceID: f.WorkspaceID, CardID: created.Card.ID, SourceID: f.AgentID, Content: "agent A verified", IdempotencyKey: "confirm-a"})
 	if err != nil || !oldReplay.Reused || oldReplay.MovedToReview || oldReplay.ConfirmationCount != 0 {
 		t.Fatalf("old request must not confirm the new round: %+v err=%v", oldReplay, err)
 	}
-	newFirst, err := s.ConfirmCard(ctx, f.WorkspaceID, created.Card.ID, f.AgentID, "agent A reverified", "confirm-a-round-2")
+	newFirst, err := s.ConfirmCard(ctx, ConfirmCardParams{WorkspaceID: f.WorkspaceID, CardID: created.Card.ID, SourceID: f.AgentID, Content: "agent A reverified", IdempotencyKey: "confirm-a-round-2"})
 	if err != nil || newFirst.Reused || newFirst.MovedToReview || newFirst.ConfirmationCount != 1 {
 		t.Fatalf("first confirmation in reopened round: %+v err=%v", newFirst, err)
 	}
-	if _, err := s.ConfirmCard(ctx, f.WorkspaceID, created.Card.ID, f.AgentID, "duplicate vote", "confirm-a-duplicate"); !errors.Is(err, domain.ErrConflict) {
+	if _, err := s.ConfirmCard(ctx, ConfirmCardParams{WorkspaceID: f.WorkspaceID, CardID: created.Card.ID, SourceID: f.AgentID, Content: "duplicate vote", IdempotencyKey: "confirm-a-duplicate"}); !errors.Is(err, domain.ErrConflict) {
 		t.Fatalf("same agent voted twice in one round: %v", err)
 	}
 	// Working -> Working 是幂等状态请求，不能重置本轮已经收到的确认。
 	if err := s.MoveTodo(ctx, f.WorkspaceID, created.Card.ID, f.HumanID, domain.TodoStateWorking); err != nil {
 		t.Fatal(err)
 	}
-	newSecond, err := s.ConfirmCard(ctx, f.WorkspaceID, created.Card.ID, f.Agent2ID, "agent B reverified", "confirm-b-round-2")
+	newSecond, err := s.ConfirmCard(ctx, ConfirmCardParams{WorkspaceID: f.WorkspaceID, CardID: created.Card.ID, SourceID: f.Agent2ID, Content: "agent B reverified", IdempotencyKey: "confirm-b-round-2"})
 	if err != nil || !newSecond.MovedToReview || newSecond.ConfirmationCount != 2 {
 		t.Fatalf("second confirmation in reopened round: %+v err=%v", newSecond, err)
 	}
@@ -122,7 +122,7 @@ func TestConcurrentConfirmationsFromSameAgentCountOnce(t *testing.T) {
 	for _, key := range []string{"concurrent-a", "concurrent-b"} {
 		go func() {
 			<-start
-			_, err := s.ConfirmCard(ctx, f.WorkspaceID, f.CardID, f.AgentID, "verified", key)
+			_, err := s.ConfirmCard(ctx, ConfirmCardParams{WorkspaceID: f.WorkspaceID, CardID: f.CardID, SourceID: f.AgentID, Content: "verified", IdempotencyKey: key})
 			results <- err
 		}()
 	}
@@ -142,7 +142,7 @@ func TestConcurrentConfirmationsFromSameAgentCountOnce(t *testing.T) {
 	if accepted != 1 || rejected != 1 {
 		t.Fatalf("accepted=%d rejected=%d; want one vote and one conflict", accepted, rejected)
 	}
-	second, err := s.ConfirmCard(ctx, f.WorkspaceID, f.CardID, f.Agent2ID, "independently verified", "concurrent-other-agent")
+	second, err := s.ConfirmCard(ctx, ConfirmCardParams{WorkspaceID: f.WorkspaceID, CardID: f.CardID, SourceID: f.Agent2ID, Content: "independently verified", IdempotencyKey: "concurrent-other-agent"})
 	if err != nil || !second.MovedToReview || second.ConfirmationCount != 2 {
 		t.Fatalf("distinct agents must still meet threshold: %+v err=%v", second, err)
 	}
@@ -435,7 +435,7 @@ func TestAddAgentCheckIn_StandaloneLifecycleIdempotencyAndBoundaries(t *testing.
 	}
 
 	// 5) 反过来，standalone 用过的幂等键也不能被绑定 Attempt 的 check-in 误复用。
-	if _, err := s.SubmitAgentTurn(ctx, f.WorkspaceID, f.CardID, f.Agent2ID, "follow-up check", "turn-for-idem", uuid.NullUUID{}, domain.DispatchModeEnqueue); err != nil {
+	if _, err := s.SubmitAgentTurn(ctx, f.WorkspaceID, f.CardID, f.Agent2ID, "follow-up check", "turn-for-idem", uuid.NullUUID{}, domain.DispatchModeEnqueue, domain.TurnIntentFollowUp); err != nil {
 		t.Fatalf("submit turn: %v", err)
 	}
 	claim2, err := s.ClaimCardTurnAttempt(ctx, f.WorkspaceID, f.CardID, f.Agent2ID, time.Now().UTC(), DefaultClaimLease)

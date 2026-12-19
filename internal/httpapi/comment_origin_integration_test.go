@@ -54,7 +54,7 @@ func TestCardTimelineDistinguishesCrossCardDelegationFromExternalComment(t *test
 		ctx, workspaceID, targetCard.ID, cycleAgent.ID,
 		"跨卡片委派：请协助核查日志", "origin-delegate-1",
 		uuid.NullUUID{UUID: sourceCard.ID, Valid: true},
-		domain.DispatchModeEnqueue,
+		domain.DispatchModeEnqueue, domain.TurnIntentFollowUp,
 	)
 	if err != nil {
 		t.Fatalf("SubmitAgentTurn (cross-card): %v", err)
@@ -74,7 +74,7 @@ func TestCardTimelineDistinguishesCrossCardDelegationFromExternalComment(t *test
 		ctx, workspaceID, targetCard.ID, externalMCP.ID,
 		"外部 MCP 发起新轮次：开始修复与验证", "origin-ext-turn-1",
 		uuid.NullUUID{},
-		domain.DispatchModeEnqueue,
+		domain.DispatchModeEnqueue, domain.TurnIntentFollowUp,
 	)
 	if err != nil {
 		t.Fatalf("SubmitAgentTurn (external MCP): %v", err)

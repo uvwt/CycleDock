@@ -23,6 +23,7 @@ func (s *Store) SubmitAgentTurn(
 	content, idempotencyKey string,
 	sourceCardID uuid.NullUUID,
 	dispatchMode domain.DispatchMode,
+	intent domain.TurnIntent,
 ) (SubmitAgentTurnResult, error) {
 	content, _ = agentdata.NormalizeText(strings.TrimSpace(content))
 	idempotencyKey, _ = agentdata.NormalizeText(strings.TrimSpace(idempotencyKey))
@@ -37,6 +38,12 @@ func (s *Store) SubmitAgentTurn(
 	}
 	if dispatchMode != domain.DispatchModeEnqueue && dispatchMode != domain.DispatchModeInterrupt {
 		return SubmitAgentTurnResult{}, fmt.Errorf("%w: invalid dispatch mode %q", domain.ErrConflict, dispatchMode)
+	}
+	if intent == "" {
+		intent = domain.TurnIntentFollowUp
+	}
+	if intent != domain.TurnIntentFollowUp && intent != domain.TurnIntentAppendWork {
+		return SubmitAgentTurnResult{}, fmt.Errorf("%w: invalid message intent %q", domain.ErrConflict, intent)
 	}
 
 	var sourceCardIDStr string
@@ -53,6 +60,11 @@ func (s *Store) SubmitAgentTurn(
 		sourceCardIDStr,
 		string(dispatchMode),
 	)
+	// 只有追加工作要求才把意图计入请求指纹：普通追问保持历史指纹不变，
+	// 让升级前已经发出的调用在重试时仍然能命中原来的幂等记录。
+	if intent == domain.TurnIntentAppendWork {
+		requestHash = stableRequestHash(requestHash, string(intent))
+	}
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -91,6 +103,15 @@ func (s *Store) SubmitAgentTurn(
 		}, nil
 	}
 
+	// 追加工作要求必须在同一事务里先开启新的确认轮次：旧轮次已记录的确认不能算进新要求，
+	// 必要时（卡片已在 Review）把卡片退回 Working，让新要求在后续 Turn 里执行完再重新提验。
+	// 放在幂等检查之后，重复消息就不会把轮次白白推进一格。
+	if intent == domain.TurnIntentAppendWork {
+		if err := openAppendWorkConfirmationRound(ctx, tx, workspaceID, cardID, sourceID); err != nil {
+			return SubmitAgentTurnResult{}, err
+		}
+	}
+
 	eventID := uuid.New()
 	_, err = tx.Exec(ctx, `
 		INSERT INTO events (
@@ -111,6 +132,7 @@ func (s *Store) SubmitAgentTurn(
 		CreatedBySourceID: uuid.NullUUID{UUID: sourceID, Valid: true},
 		SourceEventID:     uuid.NullUUID{UUID: eventID, Valid: true},
 		DispatchMode:      dispatchMode,
+		MessageIntent:     intent,
 		IdempotencyKey:    idempotencyKey,
 		RequestHash:       requestHash,
 	})
