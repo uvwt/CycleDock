@@ -90,6 +90,20 @@ func newOverviewModelServer(t *testing.T, probe *overviewModelProbe) *httptest.S
 		delay := probe.delay
 		probe.mu.Unlock()
 
+		if mode == "cut" {
+			// 模拟上游在生成中途把连接掐断（只读半截就 EOF）：
+			// 这类失败在公开摘要与日志里都必须能归因，不能退化成通用失败。
+			if hijacker, ok := w.(http.Hijacker); ok {
+				conn, _, err := hijacker.Hijack()
+				if err == nil {
+					_ = conn.Close()
+					return
+				}
+			}
+			http.Error(w, "cut", http.StatusBadGateway)
+			return
+		}
+
 		if delay > 0 {
 			// 模拟上游长生成：能否在预算内返回取决于调用方给的超时。
 			time.Sleep(delay)

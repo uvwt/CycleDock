@@ -36,6 +36,9 @@ const (
 	tokenUsageSourceKey = "cycledock.token_usage_source"
 	modelRouteIDKey     = "cycledock.model_route_id"
 	modelProviderKey    = "cycledock.model_provider"
+	// modelFinishReasonKey 透传上游结束原因：调用方据此区分正常结束、被输出上限截断或内容过滤。
+	// 它只是响应元数据，不改变 ADK Turn 的完成语义。
+	modelFinishReasonKey = "cycledock.model_finish_reason"
 
 	// 按 quarter-token（1/4 token）为最小单位累加字符权重：
 	// - ASCII 字符约 4 字符 ≈ 1 token（权重 1）
@@ -523,7 +526,7 @@ func (m *adkRouteModel) GenerateContent(
 					usage, usageSource, usageMetadata := resolveADKTokenUsage(req, completion)
 					response.UsageMetadata = usageMetadata
 					response.ModelVersion = strings.TrimSpace(matchedRoute.Model)
-					response.CustomMetadata = buildModelResponseMetadata(matchedRoute, usageSource)
+					response.CustomMetadata = buildModelResponseMetadata(matchedRoute, usageSource, completion.FinishReason)
 
 					m.storeActiveRouteIndex(i)
 					m.recordTurnReasoning(routeKey, completion)
@@ -1697,10 +1700,13 @@ func normalizedProviderType(provider string) string {
 	return trimmed
 }
 
-func buildModelResponseMetadata(route store.ModelRoute, usageSource TokenUsageSource) map[string]any {
+func buildModelResponseMetadata(route store.ModelRoute, usageSource TokenUsageSource, finishReason string) map[string]any {
 	meta := map[string]any{
 		tokenUsageSourceKey: string(usageSource),
 		modelProviderKey:    normalizedProviderType(route.ProviderType),
+	}
+	if trimmed := strings.TrimSpace(finishReason); trimmed != "" {
+		meta[modelFinishReasonKey] = trimmed
 	}
 	if route.ID != uuid.Nil {
 		meta[modelRouteIDKey] = route.ID.String()

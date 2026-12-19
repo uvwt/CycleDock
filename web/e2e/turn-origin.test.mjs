@@ -33,17 +33,35 @@ test("first visible reply per turn, not per attempt, status or sender", () => {
   assert.deepEqual([...turnOriginRows(items, attempts).keys()], ["first", "different", "scheduled"]);
   assert.equal(turnOriginRows(items.slice(2), attempts).get("second"), review);
 });
-test("sender suffix: short single-line label only, never the card title", () => {
-  const render = (origin) => renderToStaticMarkup(createElement(TurnOriginSuffix, { origin }));
+test("sender suffix: 类别短标签 + 紧靠来源的关联卡片入口", () => {
+  const render = (origin) =>
+    renderToStaticMarkup(
+      createElement(MemoryRouter, null, createElement(TurnOriginSuffix, { origin })),
+    );
   const html = render(review);
   assert.match(html, /data-turn-origin="review"/);
   assert.match(html, /whitespace-nowrap/);
-  assert.match(html, /·\s*<\/span\u003e子任务回调/);
-  // 后缀只有类别短标签：不带卡片标题、不带原文、不是可点击或可折叠控件。
-  assert.doesNotMatch(html, /title|private until opened|href|aria-expanded|\u003cbutton/);
+  assert.match(html, /·\s*<\/span><span class="min-w-0 truncate">子任务回调/);
+  // 入口紧贴标签之后：卡片图标 + 查看卡片，指向关联子卡的站内路由，而不是当前主聊天。
+  assert.match(html, /data-turn-origin-card="child"/);
+  assert.match(html, /href="\/cards\/child"/);
+  assert.match(html, /查看卡片/);
+  // 卡片标题只作出处（title / aria-label），不塞进标签正文，长标题不挤压窄屏。
+  assert.match(html, /title="&lt;b&gt;title&lt;\/b&gt;"/);
+  assert.doesNotMatch(html, />\s*&lt;b&gt;title/);
+  // 小入口只是链接：不带触发原文、不折叠、不是验收/完成按钮，也没有第二个大卡片。
+  assert.doesNotMatch(html, /private until opened|aria-expanded|<button|触发原文/);
+  assert.doesNotMatch(html, /<div|tabindex="-1"/);
   assert.doesNotMatch(html, /系统触发/);
+  // 没有结构化关联时不显示入口，也不解析正文里的卡片 ID 猜目标。
+  const noticeNoCard = render({ source: "system", kind: "notice", content: "子卡 todo-9 已进入 Review" });
+  assert.match(noticeNoCard, /后续跟进待人工确认/);
+  assert.doesNotMatch(noticeNoCard, /href|查看卡片|todo-9/);
   assert.match(render({ source: "system", kind: "webhook" }), /Webhook/);
-  assert.match(render({ source: "system", kind: "notice" }), /后续跟进待人工确认/);
+  assert.doesNotMatch(render({ source: "system", kind: "webhook" }), /href|查看卡片/);
+  // 不同目标各自跳到自己的子卡。
+  assert.match(render({ ...review, kind: "notice", card_id: "todo-c" }), /href="\/cards\/todo-c"/);
+  assert.match(render({ ...review, kind: "followup", card_id: "todo-c" }), /后续跟进核查/);
   // 取不到短标签时退回来源类别，而不是拿卡片全名凑长度。
   assert.match(render({ source: "system" }, ), /系统触发/);
   assert.equal(render({ source: "human" }), "");
