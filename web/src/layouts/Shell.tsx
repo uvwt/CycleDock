@@ -13,6 +13,7 @@ import {
   BriefcaseBusiness,
   CalendarClock,
   Cpu,
+  LayoutDashboard,
   MessageCircle,
   PanelLeft,
   Settings,
@@ -54,6 +55,9 @@ const PlanSidebar = lazy(() =>
 );
 
 function getResetPath(pathname: string, projectID: string): string {
+  if (pathname.startsWith("/overview")) {
+    return projectID ? `/overview/${encodeURIComponent(projectID)}` : "/overview";
+  }
   if (pathname.startsWith("/board") || pathname.startsWith("/cards/")) {
     return projectID ? `/board/${encodeURIComponent(projectID)}` : "/board";
   }
@@ -69,7 +73,7 @@ function getResetPath(pathname: string, projectID: string): string {
   if (pathname.startsWith("/settings")) {
     return "/settings/general";
   }
-  return projectID ? `/chat?project=${encodeURIComponent(projectID)}` : "/chat";
+  return projectID ? `/overview/${encodeURIComponent(projectID)}` : "/overview";
 }
 
 export function Shell({ children }: { children: ReactNode }) {
@@ -129,6 +133,14 @@ export function Shell({ children }: { children: ReactNode }) {
   }[] = [
     {
       to: projectID
+        ? `/overview/${encodeURIComponent(projectID)}`
+        : "/overview",
+      activePath: "/overview",
+      label: t("工作台"),
+      icon: LayoutDashboard,
+    },
+    {
+      to: projectID
         ? `/chat?project=${encodeURIComponent(projectID)}`
         : "/chat",
       activePath: "/chat",
@@ -171,6 +183,9 @@ export function Shell({ children }: { children: ReactNode }) {
   ];
 
   function primaryActive(activePath: string, routerActive: boolean) {
+    if (activePath === "/overview") {
+      return routerActive || location.pathname.startsWith("/overview");
+    }
     if (activePath === "/board") {
       return (
         routerActive ||
@@ -207,6 +222,10 @@ export function Shell({ children }: { children: ReactNode }) {
   function switchProject(nextProjectID: string) {
     setProjectID(nextProjectID);
 
+    if (location.pathname.startsWith("/overview")) {
+      navigate(`/overview/${encodeURIComponent(nextProjectID)}`);
+      return;
+    }
     if (location.pathname.startsWith("/chat")) {
       navigate(`/chat?project=${encodeURIComponent(nextProjectID)}`);
       return;
@@ -374,7 +393,9 @@ export function Shell({ children }: { children: ReactNode }) {
               <PanelLeft className="size-4" />
             </button>
             <div className="truncate text-center text-sm font-semibold text-heading">
-              {location.pathname.startsWith("/board")
+              {location.pathname.startsWith("/overview")
+                ? t("工作台")
+                : location.pathname.startsWith("/board")
                 ? t("任务")
                 : location.pathname.startsWith("/plans")
                   ? t("定时")

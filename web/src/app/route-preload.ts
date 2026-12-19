@@ -8,14 +8,16 @@ export const loadSettingsPage = () =>
   import("../features/settings/SettingsPage");
 export const loadNexusDockPage = () =>
   import("../features/nexusdock/NexusDockPage");
+export const loadOverviewPage = () =>
+  import("../features/overview/OverviewPage");
 
 // 按路径提前拉取对应路由分包，使首屏身份校验（/api/v1/me）与页面 JS 下载并行执行。
 export function preloadRouteForPathname(pathname: string) {
-  if (
-    pathname === "/" ||
-    pathname === "/chat" ||
-    pathname === "/chat/"
-  ) {
+  if (pathname === "/" || pathname.startsWith("/overview")) {
+    void loadOverviewPage();
+    return;
+  }
+  if (pathname === "/chat" || pathname === "/chat/") {
     void loadChatHome();
     return;
   }
