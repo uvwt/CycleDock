@@ -61,6 +61,8 @@ func TestMCPOnDemand_DiscoveryAndInvocation_AndSessionEvents(t *testing.T) {
 
 		switch modelCalls {
 		case 1:
+			writeModelResponse(t, w, "", []modelclient.ToolCall{replyCall("direction-1", "direction-1", "我先确认可用的 GitHub 操作。", false)})
+		case 2:
 			// 验证普通外部 MCP 工具不再被逐个直接暴露，暴露的是两个按需入口
 			if requestIncludesTool(body, "mcp_github_ext_create_issue") {
 				t.Fatalf("external MCP tool should not be exposed directly: %+v", body.Tools)
@@ -77,7 +79,7 @@ func TestMCPOnDemand_DiscoveryAndInvocation_AndSessionEvents(t *testing.T) {
 					Arguments: `{"query":"create github issue"}`,
 				},
 			}})
-		case 2:
+		case 3:
 			// 步骤 2：验证搜索结果包含稳定 ID 及 Schema，发起调用
 			if !strings.Contains(string(rawMessages), "github_ext:create_issue") {
 				t.Fatalf("expected tool_id github_ext:create_issue in search result: %s", rawMessages)
@@ -90,7 +92,7 @@ func TestMCPOnDemand_DiscoveryAndInvocation_AndSessionEvents(t *testing.T) {
 					Arguments: `{"tool_id":"github_ext:create_issue","arguments":{"title":"Found bug","body":"details"}}`,
 				},
 			}})
-		case 3:
+		case 4:
 			// 步骤 3：验证工具执行结果返回，结束当前 Turn
 			if !strings.Contains(string(rawMessages), "https://github.com/org/repo/issues/42") {
 				t.Fatalf("call response missing expected issue URL: %s", rawMessages)
@@ -250,6 +252,8 @@ func TestMCPOnDemand_SameNameToolIsolation(t *testing.T) {
 
 		switch modelCalls {
 		case 1:
+			writeModelResponse(t, w, "", []modelclient.ToolCall{replyCall("direction-1", "direction-1", "我先查询不同来源的同名工具。", false)})
+		case 2:
 			// 步骤 1：搜索 run_query
 			writeModelResponse(t, w, "搜索查询工具", []modelclient.ToolCall{{
 				ID:   "search-1",
@@ -259,7 +263,7 @@ func TestMCPOnDemand_SameNameToolIsolation(t *testing.T) {
 					Arguments: `{"query":"run_query"}`,
 				},
 			}})
-		case 2:
+		case 3:
 			// 验证搜索返回了两个不同 ID：db_prod:run_query 和 db_staging:run_query
 			raw := string(rawMessages)
 			if !strings.Contains(raw, "db_prod:run_query") || !strings.Contains(raw, "db_staging:run_query") {
@@ -284,7 +288,7 @@ func TestMCPOnDemand_SameNameToolIsolation(t *testing.T) {
 					},
 				},
 			})
-		case 3:
+		case 4:
 			raw := string(rawMessages)
 			if !strings.Contains(raw, "prod:SELECT 1") || !strings.Contains(raw, "staging:SELECT 2") {
 				t.Fatalf("responses missing target results: %s", raw)
@@ -388,6 +392,8 @@ func TestMCPOnDemand_CrossWorkspaceIsolation(t *testing.T) {
 
 		switch modelCalls {
 		case 1:
+			writeModelResponse(t, w, "", []modelclient.ToolCall{replyCall("direction-1", "direction-1", "我先检查当前工作区可用的连接。", false)})
+		case 2:
 			// 步骤 1：在 Workspace 2 搜索工具，验证搜不到 server_a
 			writeModelResponse(t, w, "搜索全部工具", []modelclient.ToolCall{{
 				ID:   "search-1",
@@ -397,7 +403,7 @@ func TestMCPOnDemand_CrossWorkspaceIsolation(t *testing.T) {
 					Arguments: `{"query":""}`,
 				},
 			}})
-		case 2:
+		case 3:
 			raw := string(rawMessages)
 			if strings.Contains(raw, "server_a:secret_op") {
 				t.Fatalf("cross-workspace tool leaked in search: %s", raw)
@@ -411,7 +417,7 @@ func TestMCPOnDemand_CrossWorkspaceIsolation(t *testing.T) {
 					Arguments: `{"tool_id":"server_a:secret_op","arguments":{}}`,
 				},
 			}})
-		case 3:
+		case 4:
 			raw := string(rawMessages)
 			if !strings.Contains(raw, "未启用或不存在") {
 				t.Fatalf("expected connection not enabled error for forged tool call: %s", raw)
@@ -503,6 +509,8 @@ func TestMCPOnDemand_DisabledConnection(t *testing.T) {
 
 		switch modelCalls {
 		case 1:
+			writeModelResponse(t, w, "", []modelclient.ToolCall{replyCall("direction-1", "direction-1", "我先核对连接状态。", false)})
+		case 2:
 			// 搜索指定连接
 			writeModelResponse(t, w, "搜索停用连接", []modelclient.ToolCall{{
 				ID:   "search-1",
@@ -512,7 +520,7 @@ func TestMCPOnDemand_DisabledConnection(t *testing.T) {
 					Arguments: `{"connection_name":"my_disabled"}`,
 				},
 			}})
-		case 2:
+		case 3:
 			raw := string(rawMessages)
 			if !strings.Contains(raw, "不存在或未启用") {
 				t.Fatalf("expected disabled message in search: %s", raw)
@@ -526,7 +534,7 @@ func TestMCPOnDemand_DisabledConnection(t *testing.T) {
 					Arguments: `{"tool_id":"my_disabled:ping","arguments":{}}`,
 				},
 			}})
-		case 3:
+		case 4:
 			raw := string(rawMessages)
 			if !strings.Contains(raw, "未启用或不存在") {
 				t.Fatalf("expected disabled error in call: %s", raw)
@@ -629,6 +637,8 @@ func TestMCPOnDemand_ParameterValidation(t *testing.T) {
 
 		switch modelCalls {
 		case 1:
+			writeModelResponse(t, w, "", []modelclient.ToolCall{replyCall("direction-1", "direction-1", "我先检查参数格式。", false)})
+		case 2:
 			// 步骤 1：传入错误参数（缺少必填字段 op，且 x 类型错误）
 			writeModelResponse(t, w, "传入错误参数", []modelclient.ToolCall{{
 				ID:   "call-invalid",
@@ -638,7 +648,7 @@ func TestMCPOnDemand_ParameterValidation(t *testing.T) {
 					Arguments: `{"tool_id":"calc_conn:calc","arguments":{"x":"not-an-int"}}`,
 				},
 			}})
-		case 2:
+		case 3:
 			// 验证返回了参数校验失败的详细可操作错误与 input_schema，且远程服务未被调用
 			raw := string(rawMessages)
 			if !strings.Contains(raw, "参数校验失败") || !strings.Contains(raw, "input_schema") {
@@ -656,7 +666,7 @@ func TestMCPOnDemand_ParameterValidation(t *testing.T) {
 					Arguments: `{"tool_id":"calc_conn:calc","arguments":{"x":5,"op":"add"}}`,
 				},
 			}})
-		case 3:
+		case 4:
 			raw := string(rawMessages)
 			if !strings.Contains(raw, "15") {
 				t.Fatalf("expected valid result in tool response: %s", raw)
@@ -757,6 +767,8 @@ func TestMCPOnDemand_CrossTurnStableToolIDReuse(t *testing.T) {
 		switch step {
 		// Turn 1
 		case 1:
+			writeModelResponse(t, w, "", []modelclient.ToolCall{replyCall("direction-1", "direction-1", "我先确认回显工具的接口。", false)})
+		case 2:
 			writeModelResponse(t, w, "搜索 echo", []modelclient.ToolCall{{
 				ID:   "t1-search",
 				Type: "function",
@@ -765,7 +777,7 @@ func TestMCPOnDemand_CrossTurnStableToolIDReuse(t *testing.T) {
 					Arguments: `{"query":"echo"}`,
 				},
 			}})
-		case 2:
+		case 3:
 			writeModelResponse(t, w, "调用 echo", []modelclient.ToolCall{{
 				ID:   "t1-call",
 				Type: "function",
@@ -774,7 +786,7 @@ func TestMCPOnDemand_CrossTurnStableToolIDReuse(t *testing.T) {
 					Arguments: `{"tool_id":"echo_svc:echo","arguments":{"text":"hello"}}`,
 				},
 			}})
-		case 3:
+		case 4:
 			writeModelResponse(t, w, "", []modelclient.ToolCall{{
 				ID:   "t1-reply",
 				Type: "function",
@@ -785,7 +797,9 @@ func TestMCPOnDemand_CrossTurnStableToolIDReuse(t *testing.T) {
 			}})
 
 		// Turn 2: 同一 Card Session 下，直接复用已有 Schema 调用 call_mcp_tool，不重复搜索
-		case 4:
+		case 5:
+			writeModelResponse(t, w, "", []modelclient.ToolCall{replyCall("direction-5", "direction-5", "我先用已知接口核对回显。", false)})
+		case 6:
 			writeModelResponse(t, w, "直接调用无需重新搜索", []modelclient.ToolCall{{
 				ID:   "t2-direct-call",
 				Type: "function",
@@ -794,7 +808,7 @@ func TestMCPOnDemand_CrossTurnStableToolIDReuse(t *testing.T) {
 					Arguments: `{"tool_id":"echo_svc:echo","arguments":{"text":"world"}}`,
 				},
 			}})
-		case 5:
+		case 7:
 			writeModelResponse(t, w, "", []modelclient.ToolCall{{
 				ID:   "t2-reply",
 				Type: "function",

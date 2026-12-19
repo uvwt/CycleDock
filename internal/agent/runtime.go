@@ -53,6 +53,8 @@ type Runner struct {
 	compactionTokenThreshold int
 	compactionEventRetention int
 	compactionBudgetPolicy   CompactionBudgetPolicy
+	// clock 是 Runner 的时间源；生产使用 time.Now，测试注入可控时钟验证 20/60 秒边界。
+	clock func() time.Time
 }
 
 func NewRunner(
@@ -90,6 +92,7 @@ func NewRunner(
 		compactionTokenThreshold: defaultCompactionTokenThreshold,
 		compactionEventRetention: defaultCompactionEventRetention,
 		compactionBudgetPolicy:   DefaultCompactionBudgetPolicy(),
+		clock:                    time.Now,
 	}
 }
 
@@ -124,7 +127,12 @@ func isRetryableModelRouteError(ctx context.Context, err error) bool {
 		// 账号额度、订阅共享限额、计费问题或账号停用包在 400 里（例如
 		// code=subscription_sharing_usage_limit_exceeded），性质等同 402/429，
 		// 属于当前 Route 自身不可用，必须继续切换备用 Route 才有机会成功。
-		return modelclient.IsRouteAccountUnavailableError(err)
+		if modelclient.IsRouteAccountUnavailableError(err) {
+			return true
+		}
+		// 上游/中转侧的偶发失败同样会被包装成 400（例如 code=upstream_error），
+		// 与请求内容无关，换一条 Route 往往就能成功，因此按路由级可重试处理。
+		return modelclient.IsRouteUpstreamTransientError(err)
 	}
 	var networkErr net.Error
 	return errors.As(err, &networkErr)
@@ -139,7 +147,12 @@ func isRetryableModelRequestError(ctx context.Context, err error) bool {
 	if errors.As(err, &apiErr) {
 		// 只有超时、限流和上游故障值得在原路由重试；400 里的额度/账号类错误
 		// 换 Route 才有意义，继续在原路由重试只会反复刷同一个不可用账号。
-		return apiErr.StatusCode == 408 || apiErr.StatusCode == 429 || apiErr.StatusCode >= 500
+		if apiErr.StatusCode == 408 || apiErr.StatusCode == 429 || apiErr.StatusCode >= 500 {
+			return true
+		}
+		// 400 里的上游偶发失败与 5xx 同性质：先在原路由短退避重试一次，
+		// 无备用路由时也能自愈，仍失败才交给 failover 收尾。
+		return modelclient.IsRouteUpstreamTransientError(err)
 	}
 	var networkErr net.Error
 	return errors.Is(err, context.DeadlineExceeded) ||

@@ -265,6 +265,153 @@ VALUES ($1, $2, $3, 'message', $4, $5, '草稿流式预览', '{"type":"text","pr
 	}
 }
 
+// previewFallbackFixture 固化“上一轮已交出有效结论、本轮正在运行”的卡片现场，
+// 让预览回退的边界用例只描述各自的差异条件，不必重复搭建登录、项目与两轮 Turn。
+type previewFallbackFixture struct {
+	ctx       context.Context
+	api       *API
+	pool      *sqldb.DB
+	dataStore *store.Store
+	live      *realtime.Hub
+	wsID      uuid.UUID
+	humanID   uuid.UUID
+	runnerID  uuid.UUID
+	cardID    uuid.UUID
+	runningID uuid.UUID
+}
+
+func newPreviewFallbackFixture(t *testing.T) *previewFallbackFixture {
+	t.Helper()
+	handler, pool, dataStore := newHTTPIntegration(t)
+	login := doJSON(t, handler, http.MethodPost, "/api/v1/auth/login", map[string]string{"password": httpIntegrationPassword}, nil, nil)
+	var me identityResponse
+	decodeRecorder(t, login, &me)
+
+	ctx := context.Background()
+	wsID := uuid.MustParse(me.Workspace.ID)
+	humanID := uuid.MustParse(me.Source.ID)
+	runner, err := dataStore.CreateSource(ctx, wsID, domain.SourceKindCycleAgent, "Runner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := dataStore.CreateProject(ctx, wsID, "Fallback Preview", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	card, err := dataStore.CreateDiscussion(ctx, wsID, project.ID, humanID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	live := realtime.NewHub()
+	dataStore.SetWorkspaceChangedNotifier(live.NotifyWorkspace)
+	f := &previewFallbackFixture{
+		ctx: ctx, api: &API{pool: pool, store: dataStore, live: live, updatesCache: newCardUpdatesCache()},
+		pool: pool, dataStore: dataStore, live: live,
+		wsID: wsID, humanID: humanID, runnerID: runner.ID, cardID: card.ID,
+	}
+
+	// 第一轮：结束时给出 end_turn=true 的有效结论。
+	firstID := f.startTurn(t, "第一问", domain.DispatchModeEnqueue)
+	if _, _, err := dataStore.PublishReply(ctx, store.PublishReplyParams{
+		WorkspaceID: wsID, CardID: card.ID, AttemptID: firstID, RunnerSourceID: runner.ID,
+		Message: store.ReplyMessage{Type: "text", Content: "上一轮最终有效结论", EndTurn: true},
+		IdempotencyKey: uuid.NewString(), FinishOnEnd: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 第二轮：运行中，只写 end_turn=false 的中间气泡。
+	f.runningID = f.startTurn(t, "第二问", domain.DispatchModeEnqueue)
+	for i := 0; i < 3; i++ {
+		if _, _, err := dataStore.PublishReply(ctx, store.PublishReplyParams{
+			WorkspaceID: wsID, CardID: card.ID, AttemptID: f.runningID, RunnerSourceID: runner.ID,
+			Message: store.ReplyMessage{Type: "text", Content: fmt.Sprintf("过程汇报 %d", i+1), EndTurn: false},
+			IdempotencyKey: uuid.NewString(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f
+}
+
+// startTurn 以人类身份投递一轮对话，并领取这一轮的 Attempt。
+func (f *previewFallbackFixture) startTurn(t *testing.T, content string, mode domain.DispatchMode) uuid.UUID {
+	t.Helper()
+	if _, err := f.dataStore.CreateHumanTurn(f.ctx, f.wsID, f.cardID, f.humanID, content, uuid.NewString(), mode); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := f.dataStore.ClaimNextTurnAttempt(f.ctx, f.wsID, f.runnerID, time.Now(), time.Minute)
+	if err != nil || claim == nil {
+		t.Fatalf("claim attempt for %q: %v", content, err)
+	}
+	return claim.Attempt.ID
+}
+
+// preview 走生产路径读取当前人工视角下的卡片预览。
+func (f *previewFallbackFixture) preview(t *testing.T) cardUpdate {
+	t.Helper()
+	updates, err := f.api.cardUpdatesForSource(f.ctx, f.wsID, f.humanID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range updates {
+		if u.ID == f.cardID.String() {
+			return u
+		}
+	}
+	t.Fatalf("card %s missing from card updates", f.cardID)
+	return cardUpdate{}
+}
+
+// 主线 CI 曾偶发在运行期把「过程汇报 3」当成卡片预览：SQLite 的 created_at 只精确到毫秒，
+// 同一张卡的两轮 Attempt 落在同一毫秒时，“卡片最新 Attempt”会退化成 UUID 随机序，
+// 借用它判断气泡是否定稿就会把运行中的中间气泡放出来。这里人为对齐两个 Attempt 的 created_at，
+// 稳定复现该边界，要求预览仍然锚定在上一轮有效结论上。
+func TestCardUpdatesPreviewIgnoresRunningBubblesWhenAttemptsShareCreatedAt(t *testing.T) {
+	// 同刻创建的“最新 Attempt”退化成 UUID 随机序，单张卡只能碰运气命中错序，
+	// 因此用多张互相独立的卡把“任一错序都会翻车”的条件压成稳定可复现。
+	const tiedCards = 8
+	for i := 0; i < tiedCards; i++ {
+		f := newPreviewFallbackFixture(t)
+		if _, err := f.pool.Exec(f.ctx, `
+UPDATE turn_attempts
+SET created_at = (SELECT MIN(created_at) FROM turn_attempts WHERE workspace_id = $1 AND card_id = $2)
+WHERE workspace_id = $1 AND card_id = $2`, f.wsID, f.cardID); err != nil {
+			t.Fatal(err)
+		}
+		f.live.NotifyWorkspace(f.wsID)
+
+		if got := f.preview(t).MessagePreview; got != "上一轮最终有效结论" {
+			t.Fatalf("card %d: preview while running = %q, want %q", i, got, "上一轮最终有效结论")
+		}
+
+		// 本轮结束后，最后一条非预览气泡才成为卡片摘要。
+		if err := f.dataStore.FinishAttempt(f.ctx, f.wsID, f.cardID, f.runningID, domain.AttemptStatusCompleted, "", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		f.live.NotifyWorkspace(f.wsID)
+		if got := f.preview(t).MessagePreview; got != "过程汇报 3" {
+			t.Fatalf("card %d: preview after attempt completion = %q, want %q", i, got, "过程汇报 3")
+		}
+	}
+}
+
+// 被人类插话替代（superseded）的 Attempt 里留下的中间气泡不是有效结论：
+// 旧 Attempt 已经不在运行，后续轮次也不能把它的过程汇报翻成卡片预览。
+func TestCardUpdatesPreviewIgnoresSupersededAttemptBubbles(t *testing.T) {
+	f := newPreviewFallbackFixture(t)
+	interruptID := f.startTurn(t, "第三问", domain.DispatchModeInterrupt)
+	if interruptID == f.runningID {
+		t.Fatal("interrupting human turn must claim a new attempt, not the superseded one")
+	}
+	f.live.NotifyWorkspace(f.wsID)
+
+	if got := f.preview(t).MessagePreview; got != "上一轮最终有效结论" {
+		t.Fatalf("preview after interrupting turn = %q, want %q", got, "上一轮最终有效结论")
+	}
+}
+
 func TestStreamCardUpdatesCoalescesRapidBurstWithoutDroppingFinalSnapshot(t *testing.T) {
 	_, pool, dataStore := newHTTPIntegration(t)
 	authService, err := auth.New(pool, auth.Config{AdminPassword: httpIntegrationPassword})

@@ -148,6 +148,42 @@ test("完成但没有结果时保留状态，不展示旧进度", () => {
   assert.doesNotMatch(html, /正在生成卡片/);
 });
 
+test("用户轮次尚无可见回复时保持三点加载态，不出现阶段文案或等待秒数", () => {
+  const running = {
+    ...attempt,
+    status: "running",
+    progress_summary: undefined,
+    current_stage: undefined,
+    finished_at: undefined,
+  };
+  const html = render([comment], running);
+  // 等待期间气泡只有原来的三点加载态：不显示“等待模型响应 / 正在执行工具 / 已等待 x 秒”等阶段文案。
+  assert.equal((html.match(/chat-loading-dot/g) || []).length, 3);
+  assert.match(html, /aria-label="正在思考并生成回复"/);
+  assert.equal(html.includes("data-waiting"), false);
+  for (const text of ["等待模型响应", "正在执行工具", "已等待", "等待执行"]) {
+    assert.equal(html.includes(text), false, `不应出现等待阶段文案: ${text}`);
+  }
+
+  // 方向气泡发出后沿用原行为：方向内容可见，等待仍在继续时同样只有三点加载态。
+  const direction = {
+    id: "direction",
+    type: "message",
+    actor_kind: "cycle_agent",
+    actor_name: "Cycle",
+    content: "我先检查卡片和环境，再回报结论。",
+    message: { type: "text", content: "我先检查卡片和环境，再回报结论。", end_turn: false },
+    priority: 0,
+    sequence: 2,
+  };
+  const withDirection = render([comment, direction], running);
+  assert.match(withDirection, /我先检查卡片和环境，再回报结论。/);
+  assert.equal((withDirection.match(/chat-loading-dot/g) || []).length, 3);
+  for (const text of ["等待模型响应", "正在执行工具", "已等待"]) {
+    assert.equal(withDirection.includes(text), false, `方向气泡后不应出现阶段文案: ${text}`);
+  }
+});
+
 test("已完成和被替代执行的问题正文仍可见", () => {
   for (const status of ["completed", "superseded"]) {
     const prompt = { ...result, type: "comment", content: "请确认卡片标题" };
@@ -2589,7 +2625,7 @@ test("气泡轻引用按正文复杂度自动切换行内混排与顶部单行�
   assert.equal(composerHtml.includes("border-l-3"), false);
 });
 
-test("卡片级内置 Cycle Agent 开关：单卡关闭允许无模型排队发送，全局关闭时单卡开关禁用且保留单卡偏好", () => {
+test("卡片级内置 Cycle Agent 开关：单卡关闭允许无模型排队发送，详情默认折叠并说明关闭原因", () => {
   // 1. 纯逻辑：单卡关闭或全局关闭时，即使未配置模型路由（model_configured=false）也允许发送消息排队。
   assert.equal(
     canSendWithAgentStatus(
@@ -2661,7 +2697,7 @@ test("卡片级内置 Cycle Agent 开关：单卡关闭允许无模型排队发�
     assert.ok(submitButtonMatch, "expected submit button");
     assert.doesNotMatch(submitButtonMatch[0], /\sdisabled(?:=""|\s|>)/);
 
-    // 3. 详情卡片：单卡开启态 vs 单卡关闭态 vs 全局关闭时单卡置灰但保留偏好值（aria-checked="true"）。
+    // 3. 详情默认折叠，区分单卡和全局关闭；展开后的偏好及禁用状态由浏览器验证。
     const baseCard = {
       id: "todo-card-switch",
       project_id: "proj-1",
@@ -2674,47 +2710,36 @@ test("卡片级内置 Cycle Agent 开关：单卡关闭允许无模型排队发�
       updated_at: "2026-12-02T10:00:00Z",
     };
 
-    const enabledDetailHtml = renderToStaticMarkup(
-      createElement(CardHeaderInfoCard, {
-        card: baseCard,
-        projectCards: [baseCard],
-      }),
-    );
-    assert.ok(
-      enabledDetailHtml.includes('data-testid="card-detail-builtin-agent-switch"'),
-    );
-    assert.ok(enabledDetailHtml.includes('aria-checked="true"'));
-    assert.ok(enabledDetailHtml.includes("自动认领本卡待处理任务"));
+    const renderSettings = (card, variant = "popover") =>
+      renderToStaticMarkup(createElement(CardHeaderInfoCard, { card, variant }));
+    for (const kind of ["discussion", "todo", "ongoing"]) {
+      for (const variant of ["popover", "sheet"]) {
+        const html = renderSettings({ ...baseCard, kind }, variant);
+        const toggle = html.match(/<button[^>]*data-testid="card-detail-settings-toggle"[^>]*>/)?.[0];
+        assert.ok(toggle, `${kind} ${variant} 缺少卡片设置入口`);
+        assert.match(toggle, /aria-expanded="false"/);
+        const panelID = toggle.match(/aria-controls="([^"]+)"/)?.[1];
+        assert.ok(panelID && html.includes(`id="${panelID}" hidden`));
+        assert.match(html, /推送通知.*aria-label="静音通知".*卡片设置/s);
+        assert.doesNotMatch(html, /card-detail-builtin-agent-(switch|row|status)/);
+      }
+    }
 
-    const disabledCardHtml = renderToStaticMarkup(
-      createElement(CardHeaderInfoCard, {
-        card: { ...baseCard, builtin_agent_enabled: false },
-        projectCards: [{ ...baseCard, builtin_agent_enabled: false }],
-      }),
-    );
-    assert.ok(disabledCardHtml.includes('aria-checked="false"'));
-    assert.ok(disabledCardHtml.includes("已关闭，待处理队列留给外部 MCP 客户端"));
-
-    queryClient.setQueryData(queryKeys.agentStatus, {
-      model_configured: true,
-      builtin_agent_enabled: false,
-      builtin_agent_runtime_enabled: true,
-    });
-    const globalDisabledHtml = renderToStaticMarkup(
-      createElement(CardHeaderInfoCard, {
-        card: baseCard, // 单卡自身仍为 true，不得被全局关闭覆盖
-        projectCards: [baseCard],
-      }),
-    );
-    assert.ok(
-      globalDisabledHtml.includes("工作区或服务端已关闭内置 Cycle Agent"),
-    );
-    const switchMatch = globalDisabledHtml.match(
-      /<button[^>]*data-testid="card-detail-builtin-agent-switch"[^>]*>/,
-    );
-    assert.ok(switchMatch, "expected card-detail-builtin-agent-switch button");
-    assert.ok(switchMatch[0].includes('aria-checked="true"'));
-    assert.match(switchMatch[0], /\sdisabled(?:=""|\s|>)/);
+    const offCard = { ...baseCard, builtin_agent_enabled: false };
+    assert.match(renderSettings(offCard), /card-detail-builtin-agent-status"[^>]*>内置 Cycle Agent 已关闭</);
+    for (const runtimeEnabled of [true, false]) {
+      queryClient.setQueryData(queryKeys.agentStatus, {
+        model_configured: true,
+        builtin_agent_enabled: false,
+        builtin_agent_runtime_enabled: runtimeEnabled,
+      });
+      const reason = runtimeEnabled ? "工作区已关闭内置 Agent" : "服务端已关闭内置 Agent";
+      for (const card of [baseCard, offCard]) {
+        const html = renderSettings(card);
+        assert.ok(html.includes(reason));
+        assert.doesNotMatch(html, /内置 Cycle Agent 已关闭|card-detail-builtin-agent-switch/);
+      }
+    }
 
     // 4. WorkSidebar：单卡关闭时展示轻量外部认领标识。
     const sidebarHtml = renderToStaticMarkup(

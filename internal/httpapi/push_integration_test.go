@@ -946,6 +946,9 @@ func TestPushDedupe_ReviewCallbackSilencesTodoAndNotifiesSupervisorOnce(t *testi
 func TestPushDedupe_ReviewFallbackWhenSupervisorMutedOrMissing(t *testing.T) {
 	t.Run("监督讨论已静音时子任务照常推送不漏推", func(t *testing.T) {
 		env := newSupervisorPushTestEnv(t)
+		if _, err := env.store.SetTodoCompletionNotificationsEnabled(env.ctx, env.workspaceID, true); err != nil {
+			t.Fatal(err)
+		}
 		mainChat, _, err := env.store.EnsureMainDiscussion(env.ctx, env.workspaceID, env.projectID, env.sourceID)
 		if err != nil {
 			t.Fatal(err)
@@ -1003,6 +1006,9 @@ func TestPushDedupe_ReviewFallbackWhenSupervisorMutedOrMissing(t *testing.T) {
 
 	t.Run("无活跃监督讨论时子任务照常推送不漏推", func(t *testing.T) {
 		env := newSupervisorPushTestEnv(t)
+		if _, err := env.store.SetTodoCompletionNotificationsEnabled(env.ctx, env.workspaceID, true); err != nil {
+			t.Fatal(err)
+		}
 		// 不创建 mainDiscussion，也不绑定 sourceDiscussion。
 		todo, err := env.store.CreateTodoCard(env.ctx, env.workspaceID, env.projectID, env.sourceID, "无主聊天兜底", "", uuid.NullUUID{}, 1)
 		if err != nil {
@@ -1039,6 +1045,9 @@ func TestPushDedupe_ReviewFallbackWhenSupervisorMutedOrMissing(t *testing.T) {
 
 	t.Run("来源讨论活跃但已静音时不回退主聊天且子任务照常推送", func(t *testing.T) {
 		env := newSupervisorPushTestEnv(t)
+		if _, err := env.store.SetTodoCompletionNotificationsEnabled(env.ctx, env.workspaceID, true); err != nil {
+			t.Fatal(err)
+		}
 		if _, _, err := env.store.EnsureMainDiscussion(env.ctx, env.workspaceID, env.projectID, env.sourceID); err != nil {
 			t.Fatal(err)
 		}

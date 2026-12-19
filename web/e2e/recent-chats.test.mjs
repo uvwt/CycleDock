@@ -18,9 +18,9 @@ test.after(async () => {
   await vite.close();
 });
 
-const { QUICK_SWITCHER_TAB_ORDER } = await vite.ssrLoadModule(
-  "/src/shared/lib/quick-switcher-tabs.ts",
-);
+const { QUICK_SWITCHER_TAB_ORDER, getSwitcherTabBadge } =
+  await vite.ssrLoadModule("/src/shared/lib/quick-switcher-tabs.ts");
+const { i18n } = await vite.ssrLoadModule("/src/shared/preferences.ts");
 const {
   buildRecentChatFocus,
   buildRecentChatMap,
@@ -55,7 +55,7 @@ function makeChat(cardId, overrides = {}) {
   };
 }
 
-test("「最近聊过」标签紧跟在「焦点」之后，不新增主导航", () => {
+test("「最近」标签紧跟在「焦点」之后，不新增主导航", () => {
   assert.equal(QUICK_SWITCHER_TAB_ORDER[0], "focus");
   assert.equal(QUICK_SWITCHER_TAB_ORDER[1], "recent");
   assert.equal(QUICK_SWITCHER_TAB_ORDER[2], "discussion");
@@ -63,6 +63,37 @@ test("「最近聊过」标签紧跟在「焦点」之后，不新增主导航",
     QUICK_SWITCHER_TAB_ORDER.filter((tab) => tab === "recent").length,
     1,
   );
+});
+
+test("「最近」标签在中英文下分别显示为最近 / Recent", async () => {
+  const originalLanguage = i18n.language;
+  try {
+    await i18n.changeLanguage("zh");
+    assert.equal(i18n.t("最近"), "最近");
+    await i18n.changeLanguage("en");
+    assert.equal(i18n.t("最近"), "Recent");
+  } finally {
+    await i18n.changeLanguage(originalLanguage);
+  }
+});
+
+test("「最近」不显示数量角标，其余标签沿用原有计数与状态配色", () => {
+  const badges = {
+    focus: { count: 4, status: "approval" },
+    discussion: { count: 2, status: "unread" },
+    ongoing: { count: 1, status: "critical" },
+    todo: { count: 0, status: "idle" },
+    working: { count: 3, status: "answering" },
+    review: { count: 1, status: "idle" },
+    done: { count: 0, status: "idle" },
+  };
+  assert.equal(getSwitcherTabBadge("recent", badges), null);
+  assert.equal(getSwitcherTabBadge("recent", {
+    ...badges, recent: { count: 60, status: "warning" },
+  }), null);
+  for (const [tab, badge] of Object.entries(badges)) {
+    assert.deepEqual(getSwitcherTabBadge(tab, badges), badge.count ? badge : null);
+  }
 });
 
 test("混排会话按本人最后发言时间倒序，不看卡片更新时间", () => {
@@ -84,7 +115,7 @@ test("混排会话按本人最后发言时间倒序，不看卡片更新时间",
   );
 });
 
-test("本人没发过言的会话不进入「最近聊过」", () => {
+test("本人没发过言的会话不进入「最近」", () => {
   const cards = [makeCard("todo-a"), makeCard("todo-b"), makeCard("todo-c")];
   // todo-b 只有自动巡检轮次、Agent 输出和卡片更新，没有本人发言记录。
   const chats = [makeChat("todo-a"), makeChat("todo-c")];
@@ -113,7 +144,7 @@ test("每会话只保留一行，同一会话多条记录取本人最新那条",
   );
 });
 
-test("可见范围外的会话（例如搜索过滤后不在列表里）不进「最近聊过」", () => {
+test("可见范围外的会话（例如搜索过滤后不在列表里）不进「最近」", () => {
   const chats = [makeChat("todo-a"), makeChat("todo-hidden")];
   const rows = selectRecentChatCards([makeCard("todo-a")], chats);
   assert.deepEqual(

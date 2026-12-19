@@ -511,5 +511,151 @@ class PlanCheckinDisabledProof(unittest.TestCase):
         page.close()
 
 
+    def _open_mobile_switcher(self, page):
+        trigger = page.get_by_role(
+            "button", name=re.compile(r"快速切换卡片")
+        )
+        trigger.first.click()
+        dialog = page.locator("[role=dialog]")
+        dialog.wait_for()
+        page.wait_for_timeout(300)
+        return dialog
+
+    def _switcher_row(self, dialog, title):
+        return dialog.locator("[data-switcher-card-row]").filter(has_text=title).first
+
+    def test_mobile_switcher_list_keeps_running_primary_and_checkin_state(self):
+        page, errors = self.open_plans(390, 844, install=install_running_fixture)
+        dialog = self._open_mobile_switcher(page)
+
+        # 焦点 Tab 首屏：运行中 + 上次巡检需留意 → 运行标识主显，警告降为无底色提示
+        run_warn = self._switcher_row(dialog, RUN_WARN_TITLE)
+        self.assertEqual(run_warn.locator(RUNNING_BADGE).count(), 1)
+        warning = run_warn.locator('[data-health-status="warning"]')
+        self.assertEqual(warning.count(), 1)
+        self.assertIn("需留意", warning.inner_text())
+        self.assertLess(
+            run_warn.locator(RUNNING_BADGE).bounding_box()["x"],
+            warning.bounding_box()["x"],
+        )
+        self.assertRegex(
+            self.style_of(warning, "backgroundColor"),
+            r"^(transparent|rgba\(0, 0, 0, 0\))$",
+        )
+
+        # 关闭巡检仍在运行：运行标识 + 「巡检已关闭」，旧巡检结果（注入的是 critical）不再出现
+        off_run = self._switcher_row(dialog, OFF_RUN_TITLE)
+        self.assertEqual(off_run.locator(RUNNING_BADGE).count(), 1)
+        self.assertEqual(off_run.locator(TAG).count(), 1)
+        self.assertNotIn("异常", off_run.inner_text())
+        self.assertNotIn("需留意", off_run.inner_text())
+        self.assertLess(
+            off_run.locator(RUNNING_BADGE).bounding_box()["x"],
+            off_run.locator(TAG).bounding_box()["x"],
+        )
+
+        OUT.mkdir(parents=True, exist_ok=True)
+        page.screenshot(
+            path=str(OUT / "plan-running-priority-mobile-switcher-focus.png")
+        )
+
+        # 切到「定时任务」Tab：分组里每张对照卡都按最新结果展示
+        dialog.get_by_role("button", name=re.compile(r"^定时任务")).first.click()
+        page.wait_for_timeout(300)
+
+        tab_run_warn = self._switcher_row(dialog, RUN_WARN_TITLE)
+        self.assertEqual(tab_run_warn.locator(RUNNING_BADGE).count(), 1)
+        self.assertEqual(
+            tab_run_warn.locator('[data-health-status="warning"]').count(), 1
+        )
+
+        done_warn = self._switcher_row(dialog, DONE_WARN_TITLE)
+        self.assertEqual(done_warn.locator(RUNNING_BADGE).count(), 0)
+        self.assertIn("需留意", done_warn.inner_text())
+        # 运行结束后恢复完整的琥珀色提示（不再是运行中的无底色小字）
+        self.assertNotIn("正在执行", done_warn.inner_text())
+
+        done_ok = self._switcher_row(dialog, DONE_OK_TITLE)
+        self.assertEqual(done_ok.locator(RUNNING_BADGE).count(), 0)
+        self.assertNotIn("需留意", done_ok.inner_text())
+
+        off_tab = self._switcher_row(dialog, OFF_RUN_TITLE)
+        self.assertEqual(off_tab.locator(RUNNING_BADGE).count(), 1)
+        self.assertEqual(off_tab.locator(TAG).count(), 1)
+        self.assertNotIn("异常", off_tab.inner_text())
+
+        # 窄屏下徽章不出屏、行高不塌
+        for row in (tab_run_warn, off_tab):
+            for box in row.locator(
+                f'{RUNNING_BADGE}, {TAG}, [data-health-status="warning"]'
+            ).all():
+                box_value = box.bounding_box()
+                self.assertLessEqual(box_value["x"] + box_value["width"], 390)
+
+        page.screenshot(
+            path=str(OUT / "plan-running-priority-mobile-switcher-ongoing.png")
+        )
+        self.assertEqual(errors, [], "Browser JavaScript errors")
+        page.close()
+
+    def _open_mobile_plan_drawer(self, page, card_id):
+        """390 宽下打开定时卡详情页，再点左上角按钮弹出「定时列表」侧边栏抽屉。"""
+        page.goto(f"{BASE}/plans/demo-project/{card_id}")
+        page.wait_for_url(f"**/plans/demo-project/{card_id}")
+        trigger = page.locator('button[aria-label="打开定时列表"]:visible').first
+        trigger.wait_for()
+        trigger.click()
+        dialog = page.locator("[role=dialog]")
+        dialog.wait_for()
+        page.wait_for_timeout(400)
+        sidebar = dialog.locator('aside[aria-label="定时任务列表"]').first
+        sidebar.wait_for()
+        return dialog, sidebar
+
+    def test_mobile_drawer_plan_list_keeps_running_primary_and_checkin_state(self):
+        """手机端侧边栏抽屉（定时列表）与桌面侧边栏同组件，口径必须一致。"""
+        page, errors = self.open_plans(390, 844, install=install_running_fixture)
+        # 抽屉内容来自定时列表响应（已注入对照卡）；详情页本身用 fixture 原生卡片打开。
+        _dialog, sidebar = self._open_mobile_plan_drawer(page, FIXTURE_CARD_ID)
+
+        # 运行中 + 上次巡检需留意：运行标识主显，警告降为无底色小字提示
+        run_warn = sidebar.locator("button").filter(has_text=RUN_WARN_TITLE).first
+        run_warn.wait_for()
+        self.assert_running_is_primary(page, run_warn, "手机侧边栏抽屉")
+
+        # 运行结束仍是需留意：恢复完整警告徽章，不再有运行标识
+        done_warn = sidebar.locator("button").filter(has_text=DONE_WARN_TITLE).first
+        self.assertEqual(done_warn.locator(RUNNING_BADGE).count(), 0)
+        warn = done_warn.locator('[data-health-status="warning"]')
+        self.assertEqual(warn.count(), 1)
+        self.assertNotRegex(
+            self.style_of(warn, "backgroundColor"),
+            r"^(transparent|rgba\(0, 0, 0, 0\))$",
+        )
+
+        # 关闭巡检仍在运行：运行标识 + 「巡检已关闭」，旧巡检异常不再当现状提示
+        off_run = sidebar.locator("button").filter(has_text=OFF_RUN_TITLE).first
+        self.assertEqual(off_run.locator(RUNNING_BADGE).count(), 1)
+        self.assertEqual(off_run.locator(TAG).count(), 1)
+        self.assertEqual(off_run.locator("[data-health-status]").count(), 0)
+        self.assertNotIn("异常", off_run.inner_text())
+        self.assertNotIn("需留意", off_run.inner_text())
+
+        # 抽屉内徽章不出屏、不互相压住
+        for row in (run_warn, off_run):
+            for box in row.locator(
+                f'{RUNNING_BADGE}, {TAG}, [data-health-status="warning"]'
+            ).all():
+                box_value = box.bounding_box()
+                self.assertLessEqual(box_value["x"] + box_value["width"], 390)
+
+        OUT.mkdir(parents=True, exist_ok=True)
+        page.screenshot(
+            path=str(OUT / "plan-running-priority-mobile-drawer.png")
+        )
+        self.assertEqual(errors, [], "Browser JavaScript errors")
+        page.close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -74,7 +74,7 @@ type NavigationState = {
   initialMessage?: string;
   initialDeviceTarget?: DeviceTarget | null;
   initialIdempotencyKey?: string;
-  /** 快速切换「最近聊过」带入的定位点：打开会话后回到本人那条发言。 */
+  /** 快速切换「最近」带入的定位点：打开会话后回到本人那条发言。 */
   focusMessage?: { eventID: string; sequence: number; nonce: string } | null;
 };
 

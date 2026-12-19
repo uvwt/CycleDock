@@ -19,6 +19,7 @@ import (
 )
 
 const (
+	notificationDeliveryLease        = 2 * time.Minute
 	defaultDispatcherBackoffBase     = 10 * time.Second
 	defaultDispatcherBackoffMax      = 5 * time.Minute
 	defaultDispatcherMaxEventRetries = 5
@@ -228,25 +229,26 @@ func (d *Dispatcher) recordChannelFailure(ch store.RemoteChannel, err error) tim
 }
 
 // sendOutboundEvent 封装带「单条最大重试与死信跳过」保护的出站发送：
-// - 返回 (true, nil)：发送成功或该条消息连续失败已达死信阈值被强制跳过，调用方必须立即落盘推进游标；
-// - 返回 (false, err)：本次失败尚未达死信阈值，保留该条游标待退避窗口后重试（已发的前置消息游标不受影响）。
+// - (advance=true, delivered=true)：真正发送成功，调用方必须立即落盘推进游标；
+// - (advance=true, delivered=false)：连续失败达死信阈值或被本地安全配额跳过，推进游标但不标记送达，留给 Web Push 回退；
+// - (advance=false, err)：本次失败尚未达死信阈值，保留该条游标待退避窗口后重试（已发的前置消息游标不受影响）。
 func (d *Dispatcher) sendOutboundEvent(
 	ctx context.Context,
 	ch store.RemoteChannel,
 	cardID uuid.UUID,
 	eventKey string,
 	msg OutboundMessage,
-) (bool, error) {
+) (bool, bool, error) {
 	err := d.manager.SendToChannel(ctx, ch, msg)
 	if err == nil {
 		d.mu.Lock()
 		delete(d.eventFailures, eventKey)
 		delete(d.channelBackoff, ch.ID)
 		d.mu.Unlock()
-		return true, nil
+		return true, true, nil
 	}
 	if errors.Is(err, ErrTargetNotBound) {
-		return false, err
+		return false, false, err
 	}
 	if errors.Is(err, ErrWeixinProactiveQuotaExceeded) {
 		// 微信主动推送触发本地 24h 安全配额时，直接跳过该条非关键主动推送并推进游标，
@@ -258,14 +260,14 @@ func (d *Dispatcher) sendOutboundEvent(
 			"event_key", eventKey,
 			"err", err,
 		)
-		return true, nil
+		return true, false, nil
 	}
 	if errors.Is(err, ErrWeixinSendThrottled) {
 		// 微信 ret=-2 属于网关账号级限流冷却：
 		// - 专属对话卡的用户实时回复不计入死信丢弃，待冷却解除或用户新入站消息后继续投递；
 		// - 非专属卡片（主聊天镜像/历史通知）照常受 maxEventRetries 限制，避免旧积压长期卡住通道。
 		if ch.ConversationCardID.Valid && cardID == ch.ConversationCardID.UUID {
-			return false, err
+			return false, false, err
 		}
 	}
 	d.mu.Lock()
@@ -286,10 +288,10 @@ func (d *Dispatcher) sendOutboundEvent(
 			"attempts", attempts,
 			"err", err,
 		)
-		return true, nil
+		return true, false, nil
 	}
 	d.mu.Unlock()
-	return false, err
+	return false, false, err
 }
 
 // Run 订阅工作区变更实时投递，只有无信号时才按兜底间隔扫描。
@@ -1008,19 +1010,99 @@ func (o *cardOutbound) persist() error {
 
 // deliver 发送一条出站消息；返回 nil 表示已发送、已跳过或已进入待合并批次，调用方据此推进游标。
 func (o *cardOutbound) deliver(eventKey string, kind weixinNoticeKind, msg OutboundMessage) error {
+	triggerKey := ""
+	if o.ch.Role == domain.ChannelRoleMainChat {
+		triggerKey = notificationTriggerKeyForEvent(o.card.ID, eventKey)
+	}
 	if o.batch != nil && msg.Proactive {
 		o.batch.add(weixinNotice{
-			cardID:    o.card.ID,
-			cardTitle: o.card.Title,
-			eventKey:  eventKey,
-			kind:      kind,
-			text:      msg.Text,
-			cardURL:   msg.CardURL,
+			cardID:     o.card.ID,
+			cardTitle:  o.card.Title,
+			eventKey:   eventKey,
+			triggerKey: triggerKey,
+			kind:       kind,
+			text:       msg.Text,
+			cardURL:    msg.CardURL,
 		})
 		return nil
 	}
-	_, err := o.d.sendOutboundEvent(o.ctx, o.ch, o.card.ID, eventKey, msg)
-	return err
+	return o.deliverMainChatEventWithDedup(eventKey, triggerKey, msg)
+}
+
+// notificationTriggerKeyForEvent 将外部通道事件映射为与 Web Push 共享的触发键：
+// 同一张卡的同一次待验收、执行失败、工具审批或主聊天消息，在外部主推与 Web Push 共用同一账本行。
+func notificationTriggerKeyForEvent(cardID uuid.UUID, eventKey string) string {
+	parts := strings.Split(eventKey, ":")
+	if len(parts) < 2 {
+		return ""
+	}
+	switch parts[0] {
+	case "msg":
+		if len(parts) >= 4 {
+			return "message:" + cardID.String() + ":" + parts[len(parts)-1]
+		}
+	case "status":
+		if len(parts) >= 4 {
+			return "todo-review:" + cardID.String() + ":" + parts[len(parts)-1]
+		}
+	case "attempt":
+		if len(parts) >= 5 {
+			return "attempt-failure:" + cardID.String() + ":" + parts[3]
+		}
+	case "approval":
+		if len(parts) >= 4 {
+			return "tool-approval:" + cardID.String() + ":" + parts[3]
+		}
+	}
+	return ""
+}
+
+// deliverMainChatEventWithDedup 在发送前抢占共享通知账本：Web Push 已送达或正在投递时跳过本次外部推送；
+// 外部发送成功标记 delivered；达到死信阈值/本地额度跳过时标记 skipped 让 Web Push 回退；
+// 可重试失败保留 claimed 到租约过期，期间本通道重试可续租，过期后 Web Push 才兜底，避免已送达后重复推。
+func (o *cardOutbound) deliverMainChatEventWithDedup(eventKey, triggerKey string, msg OutboundMessage) error {
+	d := o.d
+	claimed := false
+	if triggerKey != "" && d.store != nil {
+		ok, reason, _, err := d.store.ClaimExternalCardNotificationDelivery(
+			o.ctx, o.ch.WorkspaceID, o.card.ID, triggerKey, o.ch.ID, d.now(), notificationDeliveryLease,
+		)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			d.logger.Info("remote channel notification skipped by dedup",
+				"workspace_id", o.ch.WorkspaceID,
+				"card_id", o.card.ID,
+				"channel_id", o.ch.ID,
+				"trigger_key", triggerKey,
+				"reason", reason,
+			)
+			return nil
+		}
+		claimed = true
+	}
+	advance, delivered, err := d.sendOutboundEvent(o.ctx, o.ch, o.card.ID, eventKey, msg)
+	if err != nil {
+		return err
+	}
+	if !claimed {
+		return nil
+	}
+	status := ""
+	if delivered {
+		if markErr := d.store.MarkExternalCardNotificationDelivered(o.ctx, o.ch.WorkspaceID, o.card.ID, triggerKey, o.ch.ID, d.now()); markErr != nil {
+			d.logger.Warn("mark external notification delivered failed",
+				"workspace_id", o.ch.WorkspaceID, "card_id", o.card.ID, "trigger_key", triggerKey, "err", markErr)
+		}
+	} else if advance {
+		status = store.DeliveryExternalSkipped
+		if markErr := d.store.MarkExternalCardNotificationFinished(o.ctx, o.ch.WorkspaceID, o.card.ID, triggerKey, o.ch.ID, status, d.now()); markErr != nil {
+			d.logger.Warn("mark external notification skipped failed",
+				"workspace_id", o.ch.WorkspaceID, "card_id", o.card.ID, "trigger_key", triggerKey, "err", markErr)
+		}
+	}
+	return nil
 }
 
 // deliverMainChatChannel 投递 main_chat 通道本轮的全部卡片事件。
