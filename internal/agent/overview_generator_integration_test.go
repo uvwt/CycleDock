@@ -26,6 +26,7 @@ import (
 type overviewModelProbe struct {
 	mu     sync.Mutex
 	mode   string
+	delay  time.Duration
 	calls  int
 	inputs []overview.ModelInput
 }
@@ -40,6 +41,12 @@ func (p *overviewModelProbe) callCount() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.calls
+}
+
+func (p *overviewModelProbe) setDelay(delay time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.delay = delay
 }
 
 func (p *overviewModelProbe) lastInput() overview.ModelInput {
@@ -80,7 +87,13 @@ func newOverviewModelServer(t *testing.T, probe *overviewModelProbe) *httptest.S
 		probe.calls++
 		probe.inputs = append(probe.inputs, input)
 		mode := probe.mode
+		delay := probe.delay
 		probe.mu.Unlock()
+
+		if delay > 0 {
+			// 模拟上游长生成：能否在预算内返回取决于调用方给的超时。
+			time.Sleep(delay)
+		}
 
 		w.Header().Set("Content-Type", "application/json")
 		switch mode {

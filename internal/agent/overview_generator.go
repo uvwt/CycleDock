@@ -11,6 +11,7 @@ import (
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
 
+	"github.com/uvwt/CycleDock/internal/agentconfig"
 	"github.com/uvwt/CycleDock/internal/domain"
 	"github.com/uvwt/CycleDock/internal/overview"
 	"github.com/uvwt/CycleDock/internal/store"
@@ -19,7 +20,10 @@ import (
 // defaultOverviewRefreshEvery 是首页概要后台扫描的默认节奏；事实指纹没变时不调用模型。
 const defaultOverviewRefreshEvery = 60 * time.Second
 
-const overviewGenerationTimeout = 30 * time.Second
+// overviewGenerationTimeout 是单次概要生成的硬预算。它不能比内置模型单请求上限更短：
+// 概要生成与内置 Agent 共用同一条模型路由，路由自身的请求上限是 agentconfig.DefaultModelRequestTimeout，
+// 外层预算比它更短时，本来能在 30 秒以上正常完成的结构化生成会被一律判成超时。
+const overviewGenerationTimeout = agentconfig.DefaultModelRequestTimeout + 10*time.Second
 
 // 概要生成失败的错误码，落到快照表用于前端区分失败原因与退避。
 const (
@@ -98,22 +102,35 @@ func (d *Dispatcher) refreshOverviews(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			if err := d.refreshProjectOverview(ctx, workspaceID, project.ID, settings); err != nil && ctx.Err() == nil {
-				d.logger.Warn("Refresh project overview failed",
-					"workspace_id", workspaceID, "project_id", project.ID, "error", publicRunError(err))
+			failures, err := d.refreshProjectOverview(ctx, workspaceID, project.ID, settings)
+			if err == nil || ctx.Err() != nil {
+				continue
 			}
+			summary := publicRunError(err)
+			if failures > 1 {
+				// 同一条连续失败只在第一次尝试时告警；退避期内的重复失败降级为 Info，
+				// 避免一条长期失败路径每轮都刷一条 WARN。
+				d.logger.Info("Refresh project overview still failing",
+					"workspace_id", workspaceID, "project_id", project.ID,
+					"consecutive_failures", failures, "error", summary)
+				continue
+			}
+			d.logger.Warn("Refresh project overview failed",
+				"workspace_id", workspaceID, "project_id", project.ID, "error", summary)
 		}
 	}
 }
 
 // refreshProjectOverview 在项目级互斥锁内检查事实指纹并按需生成概要，
 // 保证同一项目的并发刷新只有一个实例/请求真正调用模型。
+// 返回值为本次尝试之后的连续失败次数（没有真正发起生成时为 0），供上层做退避观测与日志降噪。
 func (d *Dispatcher) refreshProjectOverview(
 	ctx context.Context,
 	workspaceID, projectID uuid.UUID,
 	settings store.AgentSettings,
-) error {
-	return d.store.WithProjectOverviewLock(ctx, workspaceID, projectID, func(ctx context.Context, session store.OverviewSession) error {
+) (int, error) {
+	var failures int
+	err := d.store.WithProjectOverviewLock(ctx, workspaceID, projectID, func(ctx context.Context, session store.OverviewSession) error {
 		source, err := session.LoadSource(ctx)
 		if err != nil {
 			return err
@@ -132,9 +149,12 @@ func (d *Dispatcher) refreshProjectOverview(
 		stored, err := d.generateOverviewSummary(ctx, workspaceID, settings, source, facts, overview.PreviousStored(snapshot))
 		if err != nil {
 			code := overviewErrorCode(err)
-			if saveErr := session.SaveFailure(ctx, fingerprint, code); saveErr != nil {
+			count, saveErr := session.SaveFailure(ctx, fingerprint, code)
+			if saveErr != nil {
 				d.logger.Error("Save overview failure state failed",
 					"workspace_id", workspaceID, "project_id", projectID, "error", saveErr)
+			} else {
+				failures = count
 			}
 			return err
 		}
@@ -144,6 +164,15 @@ func (d *Dispatcher) refreshProjectOverview(
 		}
 		return nil
 	})
+	return failures, err
+}
+
+// overviewGenerationBudget 返回单次概要生成的预算；测试可注入更短的预算。
+func (d *Dispatcher) overviewGenerationBudget() time.Duration {
+	if d != nil && d.overviewTimeout > 0 {
+		return d.overviewTimeout
+	}
+	return overviewGenerationTimeout
 }
 
 // generateOverviewSummary 使用与内置 Agent 相同的路由配置与 failover，但只做一次无工具的结构化调用。
@@ -155,7 +184,7 @@ func (d *Dispatcher) generateOverviewSummary(
 	facts []overview.Fact,
 	previous overview.Stored,
 ) (overview.Stored, error) {
-	ctx, cancel := context.WithTimeout(ctx, overviewGenerationTimeout)
+	ctx, cancel := context.WithTimeout(ctx, d.overviewGenerationBudget())
 	defer cancel()
 
 	input := overview.BuildModelInput(source, facts, previous, time.Now())
