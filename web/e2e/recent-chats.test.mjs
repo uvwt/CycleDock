@@ -18,9 +18,8 @@ test.after(async () => {
   await vite.close();
 });
 
-const { QUICK_SWITCHER_TAB_ORDER } = await vite.ssrLoadModule(
-  "/src/shared/lib/quick-switcher-tabs.ts",
-);
+const { QUICK_SWITCHER_TAB_ORDER, getSwitcherTabBadge } =
+  await vite.ssrLoadModule("/src/shared/lib/quick-switcher-tabs.ts");
 const {
   buildRecentChatFocus,
   buildRecentChatMap,
@@ -63,6 +62,25 @@ test("「最近聊过」标签紧跟在「焦点」之后，不新增主导航",
     QUICK_SWITCHER_TAB_ORDER.filter((tab) => tab === "recent").length,
     1,
   );
+});
+
+test("「最近聊过」不显示数量角标，其余标签沿用原有计数与状态配色", () => {
+  const badges = {
+    focus: { count: 4, status: "approval" },
+    discussion: { count: 2, status: "unread" },
+    ongoing: { count: 1, status: "critical" },
+    todo: { count: 0, status: "idle" },
+    working: { count: 3, status: "answering" },
+    review: { count: 1, status: "idle" },
+    done: { count: 0, status: "idle" },
+  };
+  assert.equal(getSwitcherTabBadge("recent", badges), null);
+  assert.equal(getSwitcherTabBadge("recent", {
+    ...badges, recent: { count: 60, status: "warning" },
+  }), null);
+  for (const [tab, badge] of Object.entries(badges)) {
+    assert.deepEqual(getSwitcherTabBadge(tab, badges), badge.count ? badge : null);
+  }
 });
 
 test("混排会话按本人最后发言时间倒序，不看卡片更新时间", () => {

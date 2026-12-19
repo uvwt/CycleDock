@@ -2332,14 +2332,45 @@ class CycleDockSmoke(unittest.TestCase):
                 }
             )
 
-        self.page.route(
-            "**/api/v1/projects/demo-project/cards",
-            lambda route: route.fulfill(
-                status=200,
-                content_type="application/json",
-                body=json.dumps(mock_cards),
-            ),
-        )
+        # 有本人发言记录，「最近聊过」才有内容可检查：旧实现此时会在标签上显示条数
+        mock_recent_chats = [
+            {
+                "card_id": "todo-1",
+                "message_id": "event-9",
+                "sequence": 2,
+                "preview": "先检查上一轮日志。",
+                "occurred_at": "2026-11-29T09:50:00Z",
+            },
+            {
+                "card_id": "discussion-1",
+                "message_id": "event-recent-discussion-1",
+                "sequence": 1,
+                "preview": "先按天跑巡检。",
+                "occurred_at": "2026-11-29T08:30:00Z",
+            },
+        ]
+
+        def mock_switcher(page):
+            page.route(
+                "**/api/v1/projects/demo-project/recent-chats",
+                lambda route: route.fulfill(json=mock_recent_chats),
+            )
+            page.route(
+                "**/api/v1/projects/demo-project/cards",
+                lambda route: route.fulfill(json=mock_cards),
+            )
+
+        def check_tabs(panel):
+            expect(panel.locator("[data-switcher-card-row]")).to_have_count(2)
+            recent = panel.locator('[data-switcher-tab="recent"]')
+            expect(recent).to_have_text("最近聊过")
+            expect(recent.locator("svg")).to_have_count(1)
+            expect(recent.locator(":scope > *")).to_have_count(2)  # 只有图标和名称
+            for tab, text in [("focus", "焦点13"), ("discussion", "讨论1"),
+                              ("ongoing", "定时任务1"), ("working", "进行中11")]:
+                expect(panel.locator(f'[data-switcher-tab="{tab}"]')).to_have_text(text)
+
+        mock_switcher(self.page)
         self.page.goto(BASE + "/chat")
         self.page.get_by_role("heading", name="今天想推进什么？").wait_for()
 
@@ -2350,6 +2381,10 @@ class CycleDockSmoke(unittest.TestCase):
 
         search_input = switcher.get_by_label("搜索卡片标题或描述...")
         expect(search_input).to_be_focused()
+        # 「最近聊过」只显示图标与名称，有内容也不带数字角标；其他标签计数照旧
+        expect(switcher.locator('[data-switcher-tab="recent"]')).to_have_text(
+            "最近聊过"
+        )
         hints = switcher.locator('[data-switcher-keyboard-hints="true"]')
         expect(hints).to_be_visible()
         expect(hints).to_contain_text("选择")
@@ -2393,14 +2428,15 @@ class CycleDockSmoke(unittest.TestCase):
 
         # 3. 搜索框为空时 ← / → 循环切换顶部 Tab，并重置高亮到新 Tab 首项
         # 顶部顺序固定为 焦点 → 最近聊过 → 讨论 → 定时：先在「最近聊过」停一拍，
-        # 本夹具没有本人发言记录，该 Tab 为空、列表里没有可高亮的行。
+        # 本人最后发言最新的 todo-1 排在首项并高亮。
         self.page.keyboard.press("ArrowRight")
         expect(switcher.locator('[data-switcher-tab="recent"]')).to_have_attribute(
             "data-state", "active"
         )
         expect(
-            switcher.locator('[data-switcher-card-row]')
-        ).to_have_count(0)
+            switcher.locator('[data-switcher-card-row="todo-1"]')
+        ).to_have_attribute("data-highlighted", "true")
+        check_tabs(switcher)
 
         self.page.keyboard.press("ArrowRight")
         expect(switcher.locator('[data-switcher-tab="discussion"]')).to_have_attribute(
@@ -2454,14 +2490,7 @@ class CycleDockSmoke(unittest.TestCase):
             mpage = mobile_ctx.new_page()
             merrors = []
             mpage.on("pageerror", lambda error: merrors.append(str(error)))
-            mpage.route(
-                "**/api/v1/projects/demo-project/cards",
-                lambda route: route.fulfill(
-                    status=200,
-                    content_type="application/json",
-                    body=json.dumps(mock_cards),
-                ),
-            )
+            mock_switcher(mpage)
             mpage.goto(BASE + "/chat")
             mpage.get_by_role("heading", name="今天想推进什么？").wait_for()
             mpage.locator('button[aria-label="快速切换卡片 (⌘K)"]:visible').first.click()
@@ -2474,10 +2503,18 @@ class CycleDockSmoke(unittest.TestCase):
             expect(
                 mswitcher.locator('[data-switcher-keyboard-hints="true"]')
             ).not_to_be_visible()
+            mswitcher.locator('[data-switcher-tab="recent"]').click()
+            check_tabs(mswitcher)
             overflow = mswitcher.evaluate(
                 "el => el.scrollWidth > el.clientWidth + 1"
             )
             self.assertFalse(overflow)
+            # 点选「最近聊过」的行：核对实际高亮的消息 ID，滚动位置不在此断言范围内
+            mswitcher.locator('[data-switcher-card-row="todo-1"]').click()
+            mpage.wait_for_url("**/cards/demo-project/todo-1")
+            expect(mpage.locator("#event-event-9")).to_have_class(
+                re.compile(r"quote-jump-highlight")
+            )
             self.assertEqual(merrors, [], "Browser JS errors on mobile quick switcher")
         finally:
             mobile_ctx.close()
