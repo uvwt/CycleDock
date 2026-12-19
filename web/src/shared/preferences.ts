@@ -713,7 +713,7 @@ const en = {
   创建第一个触发器: "Create your first trigger",
   已启用: "Enabled",
   已停用: "Disabled",
-  最近: "Latest",
+  最近: "Recent",
   已命中: "Triggered",
   已过滤: "Filtered",
   未命中: "Ignored",
