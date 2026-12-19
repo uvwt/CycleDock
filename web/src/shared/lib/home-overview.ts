@@ -1,6 +1,6 @@
 import type {
   CardKind,
-  OverviewItemStatus,
+  OverviewCounts,
   ProjectOverview,
 } from "../api/types.ts";
 
@@ -13,46 +13,73 @@ export type OverviewTranslate = (
 export const OVERVIEW_STATE_NOTICE = {
   generating: "正在整理你的项目近况…",
   outdated: "有新变化，正在刷新…",
-  stale: "刷新失败，显示上次概要",
+  stale: "刷新失败，显示已核实的事项",
   failed: "概要生成失败，先显示已核实的事项",
   no_model: "未配置模型，仅显示已核实的事项",
 } as const;
 
 export type OverviewNoticeTone = "muted" | "warn";
-
 export type OverviewNotice = {
   key: string;
   spin: boolean;
   tone: OverviewNoticeTone;
 };
 
-export type OverviewItemTone =
+export type OverviewTone =
   | "critical"
   | "warning"
+  | "acknowledged"
   | "pending"
   | "review"
   | "reply"
+  | "running"
+  | "healthy"
   | "muted";
 
-/** 事项状态对应的短标签文案键与配色语义（图标与类名由组件层决定）。 */
-export function overviewItemStatus(status: OverviewItemStatus): {
-  labelKey: string;
-  tone: OverviewItemTone;
+/**
+ * 后端解析出的状态对应的短标签与语义色。
+ * 只认后端给的有效状态：关闭巡检（disabled）不会显示旧巡检结论，
+ * 已确认的异常（acknowledged）不会被当成仍待处理的异常。
+ */
+export function overviewStatusMeta(status: string): {
+  label: string;
+  tone: OverviewTone;
 } {
   switch (status) {
     case "critical":
-      return { labelKey: "异常", tone: "critical" };
+      return { label: "巡检异常", tone: "critical" };
     case "warning":
-      return { labelKey: "需留意", tone: "warning" };
+      return { label: "需要留意", tone: "warning" };
+    case "acknowledged":
+      return { label: "已确认", tone: "acknowledged" };
     case "pending":
-      return { labelKey: "待确认", tone: "pending" };
+      return { label: "待确认", tone: "pending" };
     case "review":
-      return { labelKey: "待验收", tone: "review" };
+      return { label: "待验收", tone: "review" };
     case "new_reply":
-      return { labelKey: "新回复", tone: "reply" };
+      return { label: "新回复", tone: "reply" };
+    case "running":
+      return { label: "运行中", tone: "running" };
+    case "queued":
+      return { label: "排队中", tone: "running" };
+    case "healthy":
+      return { label: "巡检正常", tone: "healthy" };
+    case "disabled":
+      return { label: "巡检已关闭", tone: "muted" };
+    case "unknown":
+      return { label: "巡检状态未知", tone: "muted" };
+    case "note":
+      return { label: "进展", tone: "healthy" };
     default:
-      return { labelKey: "需查看", tone: "muted" };
+      return { label: "需查看", tone: "muted" };
   }
+}
+
+/** 真实执行状态文案：只认后端给出的当前 Attempt 状态，不把 working 当成运行中。 */
+export function attemptStatusLabel(status: string): string {
+  if (status === "running") return "运行中";
+  if (status === "queued") return "排队中";
+  return "";
 }
 
 export function overviewKindKey(kind: CardKind): string {
@@ -64,72 +91,83 @@ export function overviewKindKey(kind: CardKind): string {
 
 /** 概要状态提示；ready 时保持安静，不额外占据首屏。 */
 export function overviewStateNotice(
-  data: ProjectOverview,
+  data: Pick<ProjectOverview, "state" | "refreshing">,
 ): OverviewNotice | null {
   switch (data.state) {
     case "generating":
-      return {
-        key: OVERVIEW_STATE_NOTICE.generating,
-        spin: false,
-        tone: "muted",
-      };
+      return { key: OVERVIEW_STATE_NOTICE.generating, spin: false, tone: "muted" };
     case "outdated":
       if (data.refreshing) {
-        return {
-          key: OVERVIEW_STATE_NOTICE.outdated,
-          spin: true,
-          tone: "muted",
-        };
+        return { key: OVERVIEW_STATE_NOTICE.outdated, spin: true, tone: "muted" };
       }
-      return {
-        key: OVERVIEW_STATE_NOTICE.stale,
-        spin: false,
-        tone: "warn",
-      };
+      return { key: OVERVIEW_STATE_NOTICE.stale, spin: false, tone: "warn" };
     case "failed":
-      return {
-        key: OVERVIEW_STATE_NOTICE.failed,
-        spin: false,
-        tone: "warn",
-      };
+      return { key: OVERVIEW_STATE_NOTICE.failed, spin: false, tone: "warn" };
     case "no_model":
-      return {
-        key: OVERVIEW_STATE_NOTICE.no_model,
-        spin: false,
-        tone: "muted",
-      };
+      return { key: OVERVIEW_STATE_NOTICE.no_model, spin: false, tone: "muted" };
     default:
       return null;
   }
 }
 
-/** 没有可信 AI 摘要时的回退句：只陈述程序核实到的数量，不说“一切正常”。 */
+const EMPTY_COUNTS: OverviewCounts = {
+  critical: 0,
+  warning: 0,
+  pending_approvals: 0,
+  review: 0,
+  new_replies: 0,
+  running: 0,
+  checkin_total: 0,
+  checkin_alerts: 0,
+  routine_healthy: 0,
+  attention_total: 0,
+};
+
+/** 没有可信摘要时的回退句：只用程序计数陈述，不说“一切正常”。 */
 export function overviewFallbackSummary(
-  data: ProjectOverview,
+  counts: Partial<OverviewCounts> | undefined,
   t: OverviewTranslate,
 ): string {
-  const count = data.items.length;
-  if (count === 0) return t("暂未发现需要你处理的事项。");
-  const urgent = data.items.filter(
-    (item) => item.urgency === "critical" || item.urgency === "high",
-  ).length;
-  if (urgent > 0) {
-    return t("有 {{count}} 项待处理，其中 {{urgent}} 项较紧急。", {
-      count,
-      urgent,
-    });
+  const merged = { ...EMPTY_COUNTS, ...(counts || {}) };
+  const parts: string[] = [];
+  if (merged.critical > 0) {
+    parts.push(t("{{count}} 项巡检异常待处理", { count: merged.critical }));
   }
-  return t("有 {{count}} 项待处理，按紧急程度排列。", { count });
+  if (merged.warning > 0) {
+    parts.push(t("{{count}} 项巡检需留意", { count: merged.warning }));
+  }
+  if (merged.pending_approvals > 0) {
+    parts.push(t("{{count}} 个工具审批待确认", { count: merged.pending_approvals }));
+  }
+  if (merged.review > 0) {
+    parts.push(t("{{count}} 项任务待验收", { count: merged.review }));
+  }
+  if (merged.new_replies > 0) {
+    parts.push(t("{{count}} 个会话有新回复", { count: merged.new_replies }));
+  }
+  if (parts.length === 0) {
+    if (merged.running > 0) {
+      return t("{{count}} 项任务正在运行，当前没有需要你处理的异常或确认事项。", {
+        count: merged.running,
+      });
+    }
+    return t("当前没有需要你处理的异常或确认事项。");
+  }
+  let text = `${parts.join("，")}。`;
+  if (merged.running > 0) {
+    text += t("另有 {{count}} 项任务正在运行。", { count: merged.running });
+  }
+  return text;
 }
 
-/** 当前应展示的一句结论：可信 AI 摘要优先，否则退回程序核实的数量描述。 */
+/** 当前应展示的一句结论：可信 AI/程序摘要优先，缺失时按实时计数补一句。 */
 export function overviewSummaryText(
   data: ProjectOverview,
   t: OverviewTranslate,
 ): string {
-  const aiSummary =
-    data.summary_source === "ai" ? data.summary.trim() : "";
-  return aiSummary || overviewFallbackSummary(data, t);
+  const summary = (data.summary || "").trim();
+  if (summary) return summary;
+  return overviewFallbackSummary(data.counts, t);
 }
 
 /** 相对更新时间：只保留到分钟/小时，超过一天给具体日期时间。 */
@@ -155,9 +193,7 @@ export function formatOverviewUpdatedAt(
 }
 
 export function overviewRoutineCount(data: ProjectOverview): number {
-  return (
-    data.routine.healthy_ongoings.length + data.routine.notes.length
-  );
+  return data.routine.healthy_ongoings.length + data.routine.notes.length;
 }
 
 function cardBasePath(
@@ -166,11 +202,11 @@ function cardBasePath(
   kind: CardKind,
 ): string {
   if (kind === "discussion") return `/chat/${projectID}/${cardID}`;
-  if (kind === "todo") return `/plans/${projectID}/${cardID}`;
+  if (kind === "ongoing") return `/plans/${projectID}/${cardID}`;
   return `/cards/${projectID}/${cardID}`;
 }
 
-/** 卡片入口路径：讨论走聊天页，待办走计划页，定时任务走卡片页。 */
+/** 卡片入口路径：讨论走聊天页，定时任务走计划页，待办走卡片页（与 CardPage 规范化路径一致）。 */
 export function overviewCardPath(
   projectID: string,
   cardID: string,

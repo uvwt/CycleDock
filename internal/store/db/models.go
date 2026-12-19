@@ -425,6 +425,7 @@ type ProjectOverviewSnapshot struct {
 	GeneratedAt         sqldb.Timestamptz `json:"generated_at"`
 	AttemptedAt         sqldb.Timestamptz `json:"attempted_at"`
 	UpdatedAt           sqldb.Timestamptz `json:"updated_at"`
+	LayoutJson          string            `json:"layout_json"`
 }
 
 type PushCardRevision struct {

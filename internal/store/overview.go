@@ -37,10 +37,14 @@ type OverviewCard struct {
 	Health           string // ongoing 最新巡检状态；其他类型为空
 	CheckinAcked     bool
 	CheckinDisabled  bool
+	LastCheckinAt    time.Time // 最新一次巡检发生时间；巡检关闭或无巡检时为零值
 	PendingApprovals int64
-	LatestMessageSeq int64
-	UpdatedAt        time.Time
-	Messages         []OverviewMessage
+	// CurrentAttemptStatus 只取当前排队/运行中的 Attempt（queued/running），其余为空。
+	CurrentAttemptStatus    string
+	CurrentAttemptStartedAt time.Time
+	LatestMessageSeq        int64
+	UpdatedAt               time.Time
+	Messages                []OverviewMessage
 }
 
 // ProjectOverviewSource 是某个项目当前可用于概要计算的全部事实来源。
@@ -61,6 +65,7 @@ type ProjectOverviewSnapshot struct {
 	Summary             string
 	ItemsJSON           string
 	RoutineJSON         string
+	LayoutJSON          string
 	GeneratedAt         time.Time
 	AttemptedAt         time.Time
 }
@@ -83,7 +88,7 @@ type overviewConn interface {
 type OverviewSession interface {
 	LoadSource(ctx context.Context) (ProjectOverviewSource, error)
 	GetSnapshot(ctx context.Context) (ProjectOverviewSnapshot, error)
-	SaveResult(ctx context.Context, fingerprint, summary string, items, routineNotes any) error
+	SaveResult(ctx context.Context, fingerprint, summary string, items, routineNotes, sections any) error
 	SaveFailure(ctx context.Context, fingerprint, errorCode string) error
 }
 
@@ -201,6 +206,32 @@ func loadProjectOverviewSource(
 				) THEN 1 ELSE 0
 			END AS checkin_acked,
 			CASE WHEN c.checkin_disabled THEN 1 ELSE 0 END AS checkin_disabled,
+			CASE
+				WHEN c.kind = 'ongoing' AND NOT c.checkin_disabled THEN (
+					SELECT e.created_at FROM events e
+					WHERE e.workspace_id = c.workspace_id
+					  AND e.card_id = c.id
+					  AND e.event_type = 'checkin'
+					ORDER BY e.sequence DESC
+					LIMIT 1
+				)
+			END AS last_checkin_at,
+			COALESCE((
+				SELECT a.status FROM turn_attempts a
+				WHERE a.workspace_id = c.workspace_id
+				  AND a.card_id = c.id
+				  AND a.status IN ('queued', 'running')
+				ORDER BY a.created_at DESC
+				LIMIT 1
+			), '') AS current_attempt_status,
+			(
+				SELECT a.started_at FROM turn_attempts a
+				WHERE a.workspace_id = c.workspace_id
+				  AND a.card_id = c.id
+				  AND a.status IN ('queued', 'running')
+				ORDER BY a.created_at DESC
+				LIMIT 1
+			) AS current_attempt_started_at,
 			(
 				SELECT COUNT(*) FROM card_tool_approvals ta
 				WHERE ta.workspace_id = c.workspace_id
@@ -229,14 +260,23 @@ func loadProjectOverviewSource(
 		var card OverviewCard
 		var acked, disabled int64
 		var updated sqldb.Timestamptz
+		var lastCheckin, attemptStarted sqldb.Timestamptz
 		if err := rows.Scan(
 			&card.ID, &card.Kind, &card.Title, &card.State, &card.Health,
-			&acked, &disabled, &card.PendingApprovals, &card.LatestMessageSeq, &updated,
+			&acked, &disabled, &lastCheckin,
+			&card.CurrentAttemptStatus, &attemptStarted,
+			&card.PendingApprovals, &card.LatestMessageSeq, &updated,
 		); err != nil {
 			return ProjectOverviewSource{}, err
 		}
 		card.CheckinAcked = acked != 0
 		card.CheckinDisabled = disabled != 0
+		if lastCheckin.Valid {
+			card.LastCheckinAt = lastCheckin.Time.UTC()
+		}
+		if attemptStarted.Valid {
+			card.CurrentAttemptStartedAt = attemptStarted.Time.UTC()
+		}
 		if updated.Valid {
 			card.UpdatedAt = updated.Time.UTC()
 		}
@@ -310,12 +350,12 @@ func getProjectOverviewSnapshot(
 	var generatedAt, attemptedAt sqldb.Timestamptz
 	err := q.QueryRow(ctx, `
 		SELECT computed_fingerprint, attempt_fingerprint, error_code,
-		       summary, items_json, routine_json, generated_at, attempted_at
+		       summary, items_json, routine_json, layout_json, generated_at, attempted_at
 		FROM project_overview_snapshots
 		WHERE workspace_id = $1 AND project_id = $2
 	`, workspaceID, projectID).Scan(
 		&snapshot.ComputedFingerprint, &snapshot.AttemptFingerprint, &snapshot.ErrorCode,
-		&snapshot.Summary, &snapshot.ItemsJSON, &snapshot.RoutineJSON,
+		&snapshot.Summary, &snapshot.ItemsJSON, &snapshot.RoutineJSON, &snapshot.LayoutJSON,
 		&generatedAt, &attemptedAt,
 	)
 	if err != nil {
@@ -339,7 +379,7 @@ func saveProjectOverviewResult(
 	q overviewConn,
 	workspaceID, projectID uuid.UUID,
 	fingerprint, summary string,
-	items, routineNotes any,
+	items, routineNotes, sections any,
 ) error {
 	itemsJSON, err := json.Marshal(items)
 	if err != nil {
@@ -349,11 +389,15 @@ func saveProjectOverviewResult(
 	if err != nil {
 		return fmt.Errorf("marshal overview routine: %w", err)
 	}
+	layoutJSON, err := json.Marshal(sections)
+	if err != nil {
+		return fmt.Errorf("marshal overview layout: %w", err)
+	}
 	_, err = q.Exec(ctx, `
 		INSERT INTO project_overview_snapshots (
 			workspace_id, project_id, computed_fingerprint, attempt_fingerprint, error_code,
-			summary, items_json, routine_json, generated_at, attempted_at, updated_at
-		) VALUES ($1, $2, $3, $3, '', $4, $5, $6, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+			summary, items_json, routine_json, layout_json, generated_at, attempted_at, updated_at
+		) VALUES ($1, $2, $3, $3, '', $4, $5, $6, $7, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
 		ON CONFLICT (workspace_id, project_id) DO UPDATE SET
 			computed_fingerprint = EXCLUDED.computed_fingerprint,
 			attempt_fingerprint = EXCLUDED.attempt_fingerprint,
@@ -361,10 +405,11 @@ func saveProjectOverviewResult(
 			summary = EXCLUDED.summary,
 			items_json = EXCLUDED.items_json,
 			routine_json = EXCLUDED.routine_json,
+			layout_json = EXCLUDED.layout_json,
 			generated_at = EXCLUDED.generated_at,
 			attempted_at = EXCLUDED.attempted_at,
 			updated_at = EXCLUDED.updated_at
-	`, workspaceID, projectID, fingerprint, summary, string(itemsJSON), string(routineJSON))
+	`, workspaceID, projectID, fingerprint, summary, string(itemsJSON), string(routineJSON), string(layoutJSON))
 	return err
 }
 
@@ -396,8 +441,8 @@ func (s *overviewSession) GetSnapshot(ctx context.Context) (ProjectOverviewSnaps
 	return getProjectOverviewSnapshot(ctx, s.q, s.workspaceID, s.projectID)
 }
 
-func (s *overviewSession) SaveResult(ctx context.Context, fingerprint, summary string, items, routineNotes any) error {
-	return saveProjectOverviewResult(ctx, s.q, s.workspaceID, s.projectID, fingerprint, summary, items, routineNotes)
+func (s *overviewSession) SaveResult(ctx context.Context, fingerprint, summary string, items, routineNotes, sections any) error {
+	return saveProjectOverviewResult(ctx, s.q, s.workspaceID, s.projectID, fingerprint, summary, items, routineNotes, sections)
 }
 
 func (s *overviewSession) SaveFailure(ctx context.Context, fingerprint, errorCode string) error {

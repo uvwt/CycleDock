@@ -740,69 +740,206 @@ const failFirstComment = new Set();
 let failNextDiscussionCreate = false;
 
 // 首页「概要」夹具：默认给出异常 + 待审批 + 讨论新回复的混排，方便视觉与交互冒烟；
-// 通过 /api/v1/__fixture/overview-mode 切换无急事、生成中、旧内容刷新中、失败与无模型状态。
+// 通过 /api/v1/__fixture/overview-mode 切换场景：mixed/clear/single/warning/multi（AI 编排夹具）与 generating/outdated/failed/no_model/invalid/legacy（降级与旧快照夹具）。
 let overviewMode = "mixed";
 let overviewRequestCount = 0;
 
+function overviewSection(component, emphasis, title, items = [], extra = {}) {
+  return {
+    component,
+    emphasis,
+    title,
+    hint: "",
+    ai_sourced: true,
+    items,
+    ...extra,
+  };
+}
+
+const emptyCounts = {
+  critical: 0,
+  warning: 0,
+  pending_approvals: 0,
+  review: 0,
+  new_replies: 0,
+  running: 0,
+  checkin_total: 0,
+  checkin_alerts: 0,
+  routine_healthy: 0,
+  attention_total: 0,
+};
+
+const alertItem = {
+  key: "ongoing_alert:critical:ongoing-1",
+  kind: "attention",
+  category: "alert",
+  status: "critical",
+  urgency: "critical",
+  title: "存储节点磁盘占用 92%，巡检报异常",
+  detail: "先确认告警，再安排清理，避免写入失败。",
+  card_id: "ongoing-1",
+  card_kind: "ongoing",
+  updated_at: minutesAgo(6),
+  ai_refined: true,
+  actions: ["open_card"],
+};
+const approvalItem = {
+  key: "pending_approval:pending:todo-1",
+  kind: "attention",
+  category: "approval",
+  status: "pending",
+  urgency: "high",
+  title: "等待你放行清理脚本",
+  detail: "挂起的设备命令在等人工确认，Agent 停在这里。",
+  card_id: "todo-1",
+  card_kind: "todo",
+  updated_at: minutesAgo(4),
+  execution_status: "running",
+  execution_started_at: minutesAgo(3),
+  ai_refined: true,
+  actions: ["open_card"],
+};
+const replyItem = {
+  key: "message:discussion-1",
+  kind: "attention",
+  category: "message",
+  status: "new_reply",
+  urgency: "normal",
+  title: "服务器巡检计划有新回复",
+  detail: "查看 Cycle 的回复，决定是否沿用当前检查范围。",
+  card_id: "discussion-1",
+  card_kind: "discussion",
+  message_event_id: "event-2",
+  updated_at: minutesAgo(9),
+  ai_refined: true,
+  actions: ["open_card", "open_message"],
+};
+const checkinCritical = {
+  key: "checkin:ongoing-1",
+  kind: "checkin",
+  status: "critical",
+  title: "每天检查服务器健康",
+  card_id: "ongoing-1",
+  card_kind: "ongoing",
+  checkin_at: minutesAgo(6),
+  updated_at: minutesAgo(6),
+  actions: ["open_card"],
+};
+const checkinHealthy = {
+  key: "checkin:ongoing-2",
+  kind: "checkin",
+  status: "healthy",
+  title: "每天备份数据库",
+  card_id: "ongoing-2",
+  card_kind: "ongoing",
+  checkin_at: minutesAgo(40),
+  updated_at: minutesAgo(40),
+  actions: ["open_card"],
+};
+const routineHealthy = {
+  key: "routine:routine-1",
+  kind: "routine",
+  status: "healthy",
+  title: "每天检查服务器健康",
+  card_id: "routine-1",
+  card_kind: "ongoing",
+  checkin_at: minutesAgo(35),
+  updated_at: minutesAgo(35),
+  actions: ["open_card"],
+};
+const routineNote = {
+  key: "routine:discussion-2",
+  kind: "routine",
+  status: "note",
+  title: "讨论告警通知渠道",
+  detail: "已确认走即时通知，无需进一步动作。",
+  card_id: "discussion-2",
+  card_kind: "discussion",
+  updated_at: minutesAgo(50),
+  ai_refined: true,
+  actions: ["open_card"],
+};
+
+const mixedCounts = {
+  critical: 1,
+  warning: 0,
+  pending_approvals: 1,
+  review: 0,
+  new_replies: 1,
+  running: 1,
+  checkin_total: 2,
+  checkin_alerts: 1,
+  routine_healthy: 1,
+  attention_total: 3,
+};
+
 function mockOverview(projectID) {
+  const facts_as_of = minutesAgo(1);
   const base = {
     project_id: projectID,
     state: "ready",
     summary: "磁盘告警和一条待审批卡着发布，先处理这两件。",
     summary_source: "ai",
     generated_at: minutesAgo(4),
+    facts_as_of,
     refreshing: false,
+    layout: { version: 1, source: "ai", sections: [] },
+    counts: { ...emptyCounts },
     items: [],
     routine: { healthy_ongoings: [], notes: [] },
   };
+
   if (projectID !== project.id) {
+    const healthyCard = { card_id: "routine-1", title: "每天检查服务器健康" };
     return {
       ...base,
-      summary: "现在没有需要你介入的事，例行巡检都正常。",
-      routine: {
-        healthy_ongoings: [{ card_id: "ongoing-1", title: "每天检查服务器健康" }],
-        notes: [],
+      summary: "巡检都正常，现在没有需要你处理的异常或确认事项。",
+      generated_at: minutesAgo(12),
+      counts: { ...emptyCounts, checkin_total: 1, routine_healthy: 1 },
+      layout: {
+        version: 1,
+        source: "ai",
+        sections: [
+          overviewSection("summary", "hero", "概要"),
+          overviewSection("checkin_board", "secondary", "巡检状态", [routineHealthy]),
+          overviewSection("routine_list", "compact", "例行正常", [routineHealthy]),
+          overviewSection("stat_strip", "compact", "实时计数"),
+        ],
       },
+      routine: { healthy_ongoings: [healthyCard], notes: [] },
     };
   }
-  const mixedItems = [
-    {
-      key: "fact:ongoing:critical:ongoing-1",
-      category: "alert",
-      status: "critical",
-      urgency: "critical",
-      title: "存储节点磁盘占用 92%，巡检报异常",
-      next_step: "先确认告警，再安排清理，避免写入失败。",
-      ai_refined: true,
-      card_id: "ongoing-1",
-      card_kind: "ongoing",
-    },
-    {
-      key: "fact:todo:pending:todo-1",
-      category: "approval",
-      status: "pending",
-      urgency: "high",
-      title: "等待你放行清理脚本",
-      next_step: "挂起的设备命令在等人工确认，Agent 停在这里。",
-      ai_refined: true,
-      card_id: "todo-1",
-      card_kind: "todo",
-    },
-    {
-      key: "message:discussion-1",
-      category: "message",
-      status: "new_reply",
-      urgency: "normal",
-      title: "服务器巡检计划有新回复",
-      next_step: "查看 Cycle 的回复，决定是否沿用当前检查范围。",
-      ai_refined: true,
-      card_id: "discussion-1",
-      card_kind: "discussion",
-      message_event_id: "event-2",
-    },
+
+  const mixedAttention = [alertItem, approvalItem, replyItem];
+  const mixedProgramSections = [
+    overviewSection("summary", "hero", "概要", [], {
+      ai_sourced: false,
+    }),
+    overviewSection("attention_list", "primary", "需要处理的异常", mixedAttention, {
+      ai_sourced: false,
+    }),
+    overviewSection("checkin_board", "secondary", "巡检状态", [checkinCritical, checkinHealthy], {
+      ai_sourced: false,
+    }),
+    overviewSection("stat_strip", "compact", "实时计数", [], { ai_sourced: false }),
+    overviewSection("routine_list", "compact", "例行正常", [routineHealthy, routineNote], {
+      ai_sourced: false,
+    }),
   ];
+  const mixedItems = mixedAttention.map((item) => ({
+    key: item.key,
+    category: item.category,
+    status: item.status,
+    urgency: item.urgency,
+    title: item.title,
+    next_step: item.detail,
+    ai_refined: true,
+    card_id: item.card_id,
+    card_kind: item.card_kind,
+    message_event_id: item.message_event_id,
+  }));
   const mixedRoutine = {
-    healthy_ongoings: [],
+    healthy_ongoings: [{ card_id: "routine-1", title: "每天检查服务器健康" }],
     notes: [
       {
         card_id: "discussion-2",
@@ -812,59 +949,359 @@ function mockOverview(projectID) {
       },
     ],
   };
+
   switch (overviewMode) {
-    case "clear":
+    case "clear": {
+      const healthyCheckinA = { ...checkinHealthy, key: "checkin:routine-1", card_id: "routine-1", title: "每天检查服务器健康" };
       return {
         ...base,
-        summary: "现在没有需要你介入的事，例行巡检都正常。",
+        summary: "巡检都正常，现在没有需要你处理的异常或确认事项。",
+        generated_at: minutesAgo(5),
+        counts: { ...emptyCounts, checkin_total: 2, routine_healthy: 1 },
         items: [],
         routine: {
-          healthy_ongoings: [{ card_id: "ongoing-1", title: "每天检查服务器健康" }],
+          healthy_ongoings: [{ card_id: "routine-1", title: "每天检查服务器健康" }],
           notes: [],
         },
+        layout: {
+          version: 1,
+          source: "ai",
+          sections: [
+            overviewSection("summary", "hero", "概要"),
+            overviewSection("checkin_board", "secondary", "巡检状态", [healthyCheckinA, checkinHealthy]),
+            overviewSection("routine_list", "compact", "例行正常", [routineHealthy]),
+            overviewSection("stat_strip", "compact", "实时计数"),
+          ],
+        },
       };
+    }
+    case "single": {
+      const singleCounts = { ...emptyCounts, critical: 1, checkin_total: 2, checkin_alerts: 1, routine_healthy: 1, attention_total: 1 };
+      return {
+        ...base,
+        summary: "磁盘巡检报异常，先确认告警再安排清理。",
+        counts: singleCounts,
+        items: [mixedItems[0]],
+        routine: mixedRoutine,
+        layout: {
+          version: 1,
+          source: "ai",
+          sections: [
+            overviewSection("summary", "hero", "概要"),
+            overviewSection("attention_list", "primary", "先处理磁盘异常", [alertItem]),
+            overviewSection("checkin_board", "secondary", "巡检状态", [checkinCritical, checkinHealthy]),
+            overviewSection("stat_strip", "compact", "实时计数"),
+            overviewSection("routine_list", "compact", "例行正常", [routineHealthy]),
+          ],
+        },
+      };
+    }
+    case "warning": {
+      const warningItem = {
+        key: "ongoing_alert:warning:ongoing-3",
+        kind: "attention",
+        category: "alert",
+        status: "warning",
+        urgency: "high",
+        title: "证书有效期不足 7 天",
+        detail: "最新巡检结果需要留意，尚未确认。",
+        card_id: "ongoing-3",
+        card_kind: "ongoing",
+        updated_at: minutesAgo(8),
+        actions: ["open_card"],
+      };
+      const checkinWarning = {
+        key: "checkin:ongoing-3",
+        kind: "checkin",
+        status: "warning",
+        title: "证书到期巡检",
+        card_id: "ongoing-3",
+        card_kind: "ongoing",
+        checkin_at: minutesAgo(8),
+        actions: ["open_card"],
+      };
+      const checkinAcknowledged = {
+        key: "checkin:ongoing-4",
+        kind: "checkin",
+        status: "acknowledged",
+        title: "磁盘容量巡检",
+        card_id: "ongoing-4",
+        card_kind: "ongoing",
+        checkin_at: minutesAgo(20),
+        actions: ["open_card"],
+      };
+      const checkinDisabled = {
+        key: "checkin:ongoing-5",
+        kind: "checkin",
+        status: "disabled",
+        title: "旧版日志巡检",
+        card_id: "ongoing-5",
+        card_kind: "ongoing",
+        checkin_disabled: true,
+        actions: ["open_card"],
+      };
+      return {
+        ...base,
+        state: "ready",
+        summary: "证书快到期需要留意；另一项异常你已确认，无需重复处理。",
+        counts: { ...emptyCounts, warning: 1, checkin_total: 3, checkin_alerts: 1, attention_total: 1 },
+        items: [
+          {
+            key: warningItem.key,
+            category: "alert",
+            status: "warning",
+            urgency: "high",
+            title: warningItem.title,
+            next_step: warningItem.detail,
+            ai_refined: false,
+            card_id: warningItem.card_id,
+            card_kind: "ongoing",
+          },
+        ],
+        routine: { healthy_ongoings: [], notes: [] },
+        layout: {
+          version: 1,
+          source: "ai",
+          sections: [
+            overviewSection("summary", "hero", "概要"),
+            overviewSection("attention_list", "primary", "需要留意", [warningItem]),
+            overviewSection("checkin_board", "primary", "巡检状态", [checkinWarning, checkinAcknowledged, checkinDisabled]),
+            overviewSection("stat_strip", "compact", "实时计数"),
+          ],
+        },
+      };
+    }
+    case "multi": {
+      const critical2 = {
+        ...alertItem,
+        key: "ongoing_alert:critical:ongoing-6",
+        title: "证书链不完整，HTTPS 握手失败",
+        detail: "最新巡检结果为异常，尚未确认。",
+        card_id: "ongoing-6",
+      };
+      const warning2 = {
+        ...alertItem,
+        key: "ongoing_alert:warning:ongoing-7",
+        status: "warning",
+        urgency: "high",
+        title: "备份延迟 3 小时",
+        detail: "最新巡检结果需要留意，尚未确认。",
+        card_id: "ongoing-7",
+      };
+      const reviewItem = {
+        key: "review_waiting:review:todo-2",
+        kind: "attention",
+        category: "review",
+        status: "review",
+        urgency: "normal",
+        title: "磁盘扩容脚本待验收",
+        detail: "任务已到待验收，确认后才算完成。",
+        card_id: "todo-2",
+        card_kind: "todo",
+        updated_at: minutesAgo(12),
+        actions: ["open_card"],
+      };
+      const approval2 = { ...approvalItem, key: "pending_approval:pending:todo-3", card_id: "todo-3" };
+      const checkin6 = { ...checkinCritical, key: "checkin:ongoing-6", title: "HTTPS 证书巡检", card_id: "ongoing-6" };
+      const runningItem = {
+        key: "running_attempt:running:todo-1",
+        kind: "running",
+        status: "running",
+        title: "部署服务",
+        card_id: "todo-1",
+        card_kind: "todo",
+        execution_status: "running",
+        execution_started_at: minutesAgo(10),
+        updated_at: minutesAgo(2),
+        actions: ["open_card"],
+      };
+      return {
+        ...base,
+        summary: "两项巡检异常、一项待留意、一项待确认和一项待验收，先处理异常与放行。",
+        counts: {
+          ...emptyCounts,
+          critical: 2,
+          warning: 1,
+          pending_approvals: 1,
+          review: 1,
+          running: 1,
+          checkin_total: 3,
+          checkin_alerts: 2,
+          attention_total: 5,
+        },
+        items: [alertItem, critical2, warning2, approval2, reviewItem].map((item) => ({
+          key: item.key,
+          category: item.category,
+          status: item.status,
+          urgency: item.urgency,
+          title: item.title,
+          next_step: item.detail,
+          ai_refined: Boolean(item.ai_refined),
+          card_id: item.card_id,
+          card_kind: item.card_kind,
+        })),
+        routine: { healthy_ongoings: [], notes: [] },
+        layout: {
+          version: 1,
+          source: "ai",
+          sections: [
+            overviewSection("summary", "hero", "概要"),
+            overviewSection("attention_list", "primary", "异常和待验收优先", [alertItem, critical2, warning2, approval2, reviewItem]),
+            overviewSection("running_list", "secondary", "正在执行", [runningItem]),
+            overviewSection("checkin_board", "secondary", "巡检状态", [checkinCritical, checkin6, checkinHealthy]),
+            overviewSection("stat_strip", "compact", "实时计数"),
+          ],
+        },
+      };
+    }
     case "generating":
       return {
         ...base,
         state: "generating",
         refreshing: true,
-        summary: "",
-        summary_source: "fallback",
+        summary: "1 项巡检异常待处理，1 个工具审批待确认，1 个会话有新回复。另有 1 项任务正在运行。",
+        summary_source: "program",
         generated_at: undefined,
+        counts: mixedCounts,
         items: mixedItems,
         routine: mixedRoutine,
+        layout: { version: 1, source: "program", sections: mixedProgramSections },
       };
     case "outdated":
       return {
         ...base,
         state: "outdated",
         refreshing: true,
+        summary: "1 项巡检异常待处理，1 个工具审批待确认，1 个会话有新回复。另有 1 项任务正在运行。",
+        summary_source: "program",
+        generated_at: undefined,
+        counts: mixedCounts,
         items: mixedItems,
         routine: mixedRoutine,
+        layout: { version: 1, source: "program", sections: mixedProgramSections },
       };
     case "failed":
       return {
         ...base,
         state: "failed",
         error_code: "model_error",
-        summary: "",
-        summary_source: "fallback",
+        summary: "1 项巡检异常待处理，1 个工具审批待确认，1 个会话有新回复。另有 1 项任务正在运行。",
+        summary_source: "program",
         generated_at: undefined,
+        counts: mixedCounts,
         items: mixedItems,
         routine: mixedRoutine,
+        layout: { version: 1, source: "program", sections: mixedProgramSections },
       };
     case "no_model":
       return {
         ...base,
         state: "no_model",
-        summary: "",
-        summary_source: "fallback",
+        summary: "1 项巡检异常待处理，1 个工具审批待确认，1 个会话有新回复。另有 1 项任务正在运行。",
+        summary_source: "program",
         generated_at: undefined,
+        counts: mixedCounts,
         items: mixedItems,
         routine: mixedRoutine,
+        layout: { version: 1, source: "program", sections: mixedProgramSections },
       };
+    case "invalid": {
+      // 模拟后端/快照异常：AI 布局里混入未知组件、越权动作与不存在的条目，应被前端注册表丢弃并回退。
+      const badLayout = [
+        overviewSection("html_panel", "hero", "恶意面板", [{ ...alertItem, key: "xss:1" }]),
+        overviewSection("attention_list", "primary", "正常标题", [
+          alertItem,
+          {
+            ...approvalItem,
+            key: "pending_approval:pending:evil",
+            actions: ["open_card", "run_shell"],
+          },
+        ]),
+        overviewSection("routine_list", "primary", "非法强调级别", [routineNote]),
+        // 文本里的 HTML/脚本/外链/协议链接：只能按纯文字降级，绝不落成元素或可点链接。
+        overviewSection("text_block", "secondary", "注入文本", [], {
+          body:
+            "**粗体** <img src=x onerror=\"window.__xss=1\"> 与 [外链](https://evil.example/x)、[脚本](javascript:alert(1))、[站内](/chat/demo-project/discussion-1) 混排",
+        }),
+      ];
+      return {
+        ...base,
+        state: "ready",
+        summary: "磁盘告警和一条待审批卡着发布，先处理这两件。",
+        summary_source: "ai",
+        counts: mixedCounts,
+        items: mixedItems,
+        routine: mixedRoutine,
+        layout: { version: 1, source: "ai", sections: badLayout },
+      };
+    }
+    case "legacy": {
+      // 上一轮（放宽自由度之前）存下的旧快照：没有 width/height，也没有文本块/要点/数字卡等新字段，
+      // 新版前端必须原样渲染这些已知组件，不能当成非法输出整体退回程序布局。
+      const legacySections = [
+        overviewSection("summary", "hero", "概要"),
+        overviewSection("attention_list", "primary", "需要处理的异常", [alertItem]),
+        overviewSection("checkin_board", "secondary", "巡检状态", [checkinCritical, checkinHealthy]),
+        overviewSection("stat_strip", "compact", "实时计数"),
+        overviewSection("routine_list", "compact", "例行正常", [routineHealthy, routineNote]),
+      ];
+      return {
+        ...base,
+        state: "ready",
+        summary: "磁盘告警和一条待审批卡着发布，先处理这两件。",
+        summary_source: "ai",
+        counts: mixedCounts,
+        items: mixedItems,
+        routine: mixedRoutine,
+        layout: { version: 1, source: "ai", sections: legacySections },
+      };
+    }
     default:
-      return { ...base, items: mixedItems, routine: mixedRoutine };
+      // 混排夹具覆盖放宽后的编排自由度：半栏并排（数字卡 + 进度卡）、自由文本块（受限 Markdown）、
+      // 要点列表、时间线与整行/半栏混排；文本里故意留一段 HTML 注入片段验证只按文本渲染。
+      return {
+        ...base,
+        counts: mixedCounts,
+        items: mixedItems,
+        routine: mixedRoutine,
+        layout: {
+          version: 2,
+          source: "ai",
+          intro:
+            "**今天先处理 2 件**：存储告警影响写入，清理脚本待你放行；定时任务其余正常，巡检健康 1/2。",
+          sections: [
+            overviewSection("summary", "hero", "概要"),
+            overviewSection("metric_card", "primary", "异常数", [], {
+              width: "half",
+              height: "short",
+              metric: { key: "critical", value: 1, tone: "critical" },
+            }),
+            overviewSection("progress_card", "secondary", "巡检健康占比", [], {
+              width: "half",
+              height: "short",
+              progress: { key: "checkin_healthy", kind: "ratio", percent: 50, value: "1", total: "2" },
+            }),
+            overviewSection("attention_list", "primary", "需要先处理", mixedAttention),
+            overviewSection("text_block", "secondary", "编排说明", [], {
+              width: "half",
+              body:
+                "## 本周重点\n- **先处理**磁盘告警与待审批\n- 首页入口 `overview`\n- 详情见 [服务器巡检计划](/chat/demo-project/discussion-1)",
+            }),
+            overviewSection("bullet_list", "secondary", "下一步", [], {
+              width: "half",
+              bullets: [
+                "确认**存储节点**告警后安排清理",
+                "放行 [清理脚本](/cards/demo-project/todo-1)",
+                "查看 [新回复](/chat/demo-project/discussion-1)",
+              ],
+            }),
+            overviewSection("checkin_board", "secondary", "巡检状态", [checkinCritical]),
+            overviewSection("timeline", "secondary", "近期动态", [checkinHealthy, routineNote]),
+            overviewSection("stat_strip", "compact", "实时计数"),
+            overviewSection("routine_list", "compact", "例行正常", [routineHealthy]),
+          ],
+        },
+      };
   }
 }
 let settings = {
