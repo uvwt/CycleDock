@@ -79,6 +79,9 @@ type providerFailure struct {
 	code     string
 	typeName string
 	message  string
+	// 顶层可能只是网关包装，不能让它遮住 error 对象中的明确请求错误。
+	nestedCode string
+	nestedType string
 }
 
 // parseProviderFailure 按 OpenAI 兼容错误体取 code / type / message。
@@ -109,15 +112,17 @@ func parseProviderFailure(body string) providerFailure {
 		message:  payload.Message,
 	}
 	if payload.Error != nil {
-		// error 对象与顶层字段同时存在时，以 error 对象为准，只回落到它缺失的字段。
+		// 保留原有额度判定的取值顺序：message 优先用内层，code/type 优先用顶层。
+		failure.nestedType = normalizeErrorToken(payload.Error.Type)
+		failure.nestedCode = normalizeErrorToken(jsonScalar(payload.Error.Code))
 		if message := strings.TrimSpace(payload.Error.Message); message != "" {
 			failure.message = message
 		}
 		if failure.typeName == "" {
-			failure.typeName = normalizeErrorToken(payload.Error.Type)
+			failure.typeName = failure.nestedType
 		}
 		if failure.code == "" {
-			failure.code = normalizeErrorToken(jsonScalar(payload.Error.Code))
+			failure.code = failure.nestedCode
 		}
 	}
 	if strings.TrimSpace(failure.message) == "" {

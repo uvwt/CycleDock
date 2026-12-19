@@ -21,6 +21,7 @@ const { default: PlanPage } = await server.ssrLoadModule(
 );
 const {
   buildPlanSidebarGroups,
+  getPlanCardFocusReason,
   getPlanCardVisualStatus,
   isPlanActivelyRunning,
 } = await server.ssrLoadModule("/src/features/plans/plan-sidebar-model.ts");
@@ -317,4 +318,34 @@ test("侧边栏：巡检关闭的运行中卡片同时显示运行标识与「�
   assert.match(row, /巡检已关闭/);
   assert.doesNotMatch(row, /data-health-status/);
   assert.ok(row.indexOf("正在执行") < row.indexOf("巡检已关闭"));
+});
+
+// 手机侧边栏列表是快速切换器（Sheet 内容走 portal，SSR 渲染为空），这里只校验它复用的判定口径，
+// 实际渲染由 e2e/plan-checkin-disabled-proof.py 在 390 宽浏览器里核对。
+test("手机列表口径：运行中的定时卡进入焦点时仍保留「需留意」原因，排队不算运行中", () => {
+  assert.equal(getPlanCardFocusReason(runningWarnCard), "warning");
+  assert.equal(getPlanCardFocusReason(queuedWarnCard), "warning");
+  assert.equal(getPlanCardFocusReason(finishedWarnCard), "warning");
+  assert.equal(getPlanCardFocusReason(finishedHealthyCard), null);
+  assert.equal(
+    getPlanCardFocusReason(
+      makeCard("plain-run", "普通定时任务", {
+        current_attempt_status: "running",
+      }),
+    ),
+    "answering",
+  );
+});
+
+test("手机列表口径：关闭巡检后不再拿旧巡检结果当焦点原因", () => {
+  assert.equal(getPlanCardFocusReason(disabledRunningCard), "answering");
+  assert.equal(
+    getPlanCardFocusReason(
+      makeCard("off-idle", "关闭巡检的旧异常卡", {
+        checkin_disabled: true,
+        health: "critical",
+      }),
+    ),
+    null,
+  );
 });
