@@ -53,3 +53,25 @@ func TestFollowupFactTrimsInternalInstruction(t *testing.T) {
 		}
 	}
 }
+
+// 待人工确认的提示同样不能把尾部内部规则带进原文（含历史缩写版本），且事实本身不被误裁。
+func TestNoticeFactTrimsInternalInstruction(t *testing.T) {
+	ws, card, actor, target, followup := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	facts := "[后续跟进待人工确认] 子任务回执（card_id=" + target.String() + "）的跟进项需要用户确认，系统不会自动销账。\n" +
+		"followup_id=" + followup.String() + "\nround=1\n原因=等待用户确认；已交代内容：waiting_for=；next_step=；note=请先核实实际进展后再说明"
+	key := "card-followup:" + followup.String() + ":notice"
+	for _, suffix := range []string{"", "\n" + noticeInstruction, "\n请用自然的一句中文向用户说明现在卡在哪一步、需要用户确认什么。"} {
+		content := facts + suffix
+		hash := stableRequestHash("card_followup", ws.String(), card.String(), actor.String(), key, content)
+		got := callbackFacts(ws, card, actor, key, hash, content)
+		if got.target != target || got.kind != "notice" || got.text != facts {
+			t.Fatalf("notice snapshot mismatch: %+v", got)
+		}
+		if strings.Contains(got.text, noticeInstruction) || strings.Contains(got.text, "reply_message") {
+			t.Fatal("internal instruction leaked into notice text")
+		}
+		if callbackFacts(ws, card, actor, key, "", content).kind != "" {
+			t.Fatal("forged notice classified")
+		}
+	}
+}
