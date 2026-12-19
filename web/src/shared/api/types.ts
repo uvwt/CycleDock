@@ -184,7 +184,17 @@ export type TimelineEvent = {
   checkin_status?: string;
   created_at: string;
 };
+export type TurnOrigin = {
+  source: PendingTurn["source"];
+  kind?: string;
+  card_id?: string;
+  card_title?: string;
+  created_at: string;
+  content?: string;
+  filtered?: boolean;
+};
 export type Attempt = {
+  origin?: TurnOrigin;
   device_node_id?: string;
   device_name?: string;
   model?: string;
@@ -293,7 +303,7 @@ export type CardTimelinePaged = {
 };
 
 /**
- * 快速切换「最近聊过」的一行：会话 + 当前用户本人最后那条可见消息。
+ * 快速切换「最近」的一行：会话 + 当前用户本人最后那条可见消息。
  * sequence/message_id 指向 Timeline 里真实存在的事件，用来定位回原对话。
  */
 export type RecentChat = {
@@ -563,6 +573,7 @@ export type ModelCallTrace = {
 };
 
 export type TraceOverview = {
+  origin?: TurnOrigin;
   attempt_id: string;
   turn_id: string;
   status: string;

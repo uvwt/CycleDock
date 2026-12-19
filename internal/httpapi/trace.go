@@ -5,8 +5,11 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/uvwt/CycleDock/internal/agentdata"
 	"github.com/uvwt/CycleDock/internal/agentsession"
-	"github.com/uvwt/CycleDock/internal/domain"
+	"github.com/uvwt/CycleDock/internal/store"
 	"github.com/uvwt/CycleDock/internal/store/db"
 )
 
@@ -32,6 +35,7 @@ type modelCallResponse struct {
 }
 
 type traceOverviewResponse struct {
+	Origin            *store.TurnOrigin   `json:"origin,omitempty"`
 	AttemptID         string              `json:"attempt_id"`
 	TurnID            string              `json:"turn_id"`
 	Status            string              `json:"status"`
@@ -71,7 +75,13 @@ func (api *API) getAttemptTrace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	origins, err := api.store.TurnOrigins(r.Context(), identity.WorkspaceID, cardID, []uuid.UUID{attempt.TurnID})
+	if err != nil {
+		api.handleError(w, err)
+		return
+	}
 	response := traceOverviewResponse{
+		Origin:       origins[attempt.TurnID],
 		AttemptID:    attempt.ID.String(),
 		TurnID:       attempt.TurnID.String(),
 		Status:       string(attempt.Status),
@@ -158,36 +168,25 @@ func (api *API) getAttemptTraceEvents(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 
 	type traceEvent struct {
-		Sequence     int64           `json:"sequence"`
-		ID           string          `json:"id"`
-		InvocationID string          `json:"invocation_id"`
-		OccurredAt   time.Time       `json:"occurred_at"`
-		Event        json.RawMessage `json:"event"`
+		Sequence     int64        `json:"sequence"`
+		ID           string       `json:"id"`
+		InvocationID string       `json:"invocation_id"`
+		OccurredAt   time.Time    `json:"occurred_at"`
+		Event        tracePayload `json:"event"`
 	}
 	events := make([]traceEvent, 0)
 	for rows.Next() {
 		var item traceEvent
-		if err := rows.Scan(&item.Sequence, &item.ID, &item.InvocationID, &item.OccurredAt, &item.Event); err != nil {
+		var raw json.RawMessage
+		if err := rows.Scan(&item.Sequence, &item.ID, &item.InvocationID, &item.OccurredAt, &raw); err != nil {
 			api.handleError(w, err)
 			return
 		}
-		// 如果 Attempt 绑定了 invocation_id，则只返回该 invocation 的事件或 compaction 事件
-		if attempt.InvocationID != "" {
-			if item.InvocationID != attempt.InvocationID {
-				// 检查是否是 compaction 事件（通常 compaction 拥有独立 invocation_id）
-				// 如果 event 中包含 compaction 动作，则保留
-				var check struct {
-					Actions struct {
-						Compaction json.RawMessage `json:"compaction"`
-					} `json:"actions"`
-				}
-				if err := json.Unmarshal(item.Event, &check); err == nil && check.Actions.Compaction != nil {
-					events = append(events, item)
-				}
-				continue
-			}
+		// 压缩有独立 invocation；其他轮次的工具不能借压缩记录带入。
+		item.Event = visibleTracePayload(raw, attempt.InvocationID == "" || item.InvocationID == attempt.InvocationID)
+		if len(item.Event.Content.Parts) > 0 || item.Event.Actions.Compaction != nil {
+			events = append(events, item)
 		}
-		events = append(events, item)
 	}
 	if err := rows.Err(); err != nil {
 		api.handleError(w, err)
@@ -198,5 +197,63 @@ func (api *API) getAttemptTraceEvents(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// 避免编译未使用
-var _ = domain.ErrNotFound
+// 追踪只输出面板所需的工具与压缩字段。不能透传 ADK 原始事件：其中还可能有
+// 填充后的输入、内部指令和历史思考片段。触发原文另取自经过校验的 Turn。
+type tracePayload struct {
+	Content struct {
+		Parts []traceToolPart `json:"parts,omitempty"`
+	} `json:"content"`
+	Actions struct {
+		Compaction *struct {
+			Start            json.RawMessage `json:"startTimestamp,omitempty"`
+			End              json.RawMessage `json:"endTimestamp,omitempty"`
+			CompactedContent struct {
+				Parts []struct {
+					Text      string `json:"text"`
+					Thought   bool   `json:"thought,omitempty"`
+					Signature string `json:"thoughtSignature,omitempty"`
+				} `json:"parts"`
+			} `json:"compactedContent"`
+		} `json:"compaction,omitempty"`
+	} `json:"actions"`
+}
+
+type traceToolPart struct {
+	Thought   bool           `json:"thought,omitempty"`
+	Signature string         `json:"thoughtSignature,omitempty"`
+	Call      map[string]any `json:"functionCall,omitempty"`
+	Response  map[string]any `json:"functionResponse,omitempty"`
+}
+
+func visibleTracePayload(raw json.RawMessage, includeTools bool) tracePayload {
+	var event tracePayload
+	if json.Unmarshal(raw, &event) != nil {
+		return tracePayload{}
+	}
+	parts := event.Content.Parts
+	event.Content.Parts = nil
+	if includeTools {
+		for _, p := range parts {
+			if p.Thought || p.Signature != "" || (p.Call == nil && p.Response == nil) {
+				continue
+			}
+			if p.Call != nil {
+				p.Call = agentdata.Sanitize(p.Call).(map[string]any)
+			}
+			if p.Response != nil {
+				p.Response = agentdata.Sanitize(p.Response).(map[string]any)
+			}
+			event.Content.Parts = append(event.Content.Parts, p)
+		}
+	}
+	if c := event.Actions.Compaction; c != nil {
+		parts := c.CompactedContent.Parts
+		c.CompactedContent.Parts = nil
+		for _, p := range parts {
+			if !p.Thought && p.Signature == "" && p.Text != "" {
+				c.CompactedContent.Parts = append(c.CompactedContent.Parts, p)
+			}
+		}
+	}
+	return event
+}

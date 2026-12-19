@@ -32,11 +32,7 @@ import {
 import type { Card } from "../api/types";
 import { api } from "../api/client";
 import { keys } from "../../app/query";
-import {
-  CardStatusDot,
-  getCardVisualStatus,
-  type CardVisualStatus,
-} from "./CardStatusDot";
+import { CardStatusDot, getCardVisualStatus } from "./CardStatusDot";
 import {
   EXTERNAL_CLAIM_BADGE_CLASS,
   formatClaimSummary,
@@ -97,6 +93,7 @@ import {
 } from "../lib/quick-switcher-recent";
 import {
   QUICK_SWITCHER_TAB_ORDER,
+  getSwitcherTabBadge,
   type SwitcherTab,
 } from "../lib/quick-switcher-tabs";
 import {
@@ -108,7 +105,7 @@ import {
   stepSwitcherTab,
 } from "../lib/quick-switcher-keyboard";
 
-/** 「最近聊过」点选时要回到的本人发言位置：Timeline 事件 ID 与事件序号。 */
+/** 「最近」点选时要回到的本人发言位置：Timeline 事件 ID 与事件序号。 */
 type RecentChatFocus = { eventID: string; sequence: number };
 
 export interface QuickCardSwitcherTriggerProps {
@@ -379,7 +376,7 @@ export function QuickCardSwitcherModal({
   });
   const mainDiscussionID = mainDiscussion.data?.id || "";
 
-  // 「最近聊过」和卡片列表是两条独立查询：面板打开时才拉取本人发言，
+  // 「最近」和卡片列表是两条独立查询：面板打开时才拉取本人发言，
   // 不在每次卡片列表刷新时额外增加请求。
   const recentChatsQuery = useQuery({
     queryKey: keys.recentChats(projectID),
@@ -446,7 +443,7 @@ export function QuickCardSwitcherModal({
           : targetCard.kind === "ongoing"
             ? `/plans/${targetCard.project_id}/${targetCard.id}`
             : `/cards/${targetCard.project_id}/${targetCard.id}`;
-      // 「最近聊过」要回到本人那条发言：把定位随导航带过去，
+      // 「最近」要回到本人那条发言：把定位随导航带过去，
       // 会话页据此在时间线里找回它，而不是照常停在最新消息。
       navigate(
         path,
@@ -463,7 +460,7 @@ export function QuickCardSwitcherModal({
   );
 
   // 所有入口（鼠标点选、键盘、悬停跳转）统一走这里：
-  // 「最近聊过」带上本人最后一条发言的位置，其余 Tab 维持原有直接跳转。
+  // 「最近」带上本人最后一条发言的位置，其余 Tab 维持原有直接跳转。
   const handleActivateCard = useCallback(
     (targetCard: Card) => {
       const chat =
@@ -593,10 +590,6 @@ export function QuickCardSwitcherModal({
         count: focusCards.length,
         status: focusSummary.highestVisualStatus,
       },
-      recent: {
-        count: recentCards.length,
-        status: summarize(recentCards).status,
-      },
       discussion: summarize(discussionCards),
       todo: summarize(todoCards),
       working: summarize(workingCards),
@@ -609,7 +602,6 @@ export function QuickCardSwitcherModal({
     activeAttemptStatus,
     focusCards.length,
     focusSummary.highestVisualStatus,
-    recentCards,
     discussionCards,
     todoCards,
     workingCards,
@@ -623,25 +615,19 @@ export function QuickCardSwitcherModal({
       id: SwitcherTab;
       label: string;
       icon: typeof PlayCircle;
-      count: number;
-      badgeStatus: CardVisualStatus;
       colorClasses: string;
     }[] = [
       {
         id: "focus",
         label: t("焦点"),
         icon: Sparkles,
-        count: tabFocusMeta.focus.count,
-        badgeStatus: tabFocusMeta.focus.status,
         colorClasses:
           "data-[state=active]:text-primary dark:data-[state=active]:text-primary",
       },
       {
         id: "recent",
-        label: t("最近聊过"),
+        label: t("最近"),
         icon: History,
-        count: tabFocusMeta.recent.count,
-        badgeStatus: tabFocusMeta.recent.status,
         colorClasses:
           "data-[state=active]:text-teal-600 dark:data-[state=active]:text-teal-400",
       },
@@ -649,8 +635,6 @@ export function QuickCardSwitcherModal({
         id: "discussion",
         label: t("讨论"),
         icon: MessageSquare,
-        count: tabFocusMeta.discussion.count,
-        badgeStatus: tabFocusMeta.discussion.status,
         colorClasses:
           "data-[state=active]:text-indigo-600 dark:data-[state=active]:text-indigo-400",
       },
@@ -658,8 +642,6 @@ export function QuickCardSwitcherModal({
         id: "ongoing",
         label: t("定时任务"),
         icon: CalendarClock,
-        count: tabFocusMeta.ongoing.count,
-        badgeStatus: tabFocusMeta.ongoing.status,
         colorClasses:
           "data-[state=active]:text-violet-600 dark:data-[state=active]:text-violet-400",
       },
@@ -667,8 +649,6 @@ export function QuickCardSwitcherModal({
         id: "todo",
         label: t("待办"),
         icon: ListTodo,
-        count: tabFocusMeta.todo.count,
-        badgeStatus: tabFocusMeta.todo.status,
         colorClasses:
           "data-[state=active]:text-slate-700 dark:data-[state=active]:text-slate-300",
       },
@@ -676,8 +656,6 @@ export function QuickCardSwitcherModal({
         id: "working",
         label: t("进行中"),
         icon: PlayCircle,
-        count: tabFocusMeta.working.count,
-        badgeStatus: tabFocusMeta.working.status,
         colorClasses:
           "data-[state=active]:text-sky-600 dark:data-[state=active]:text-sky-400",
       },
@@ -685,8 +663,6 @@ export function QuickCardSwitcherModal({
         id: "review",
         label: t("待验收"),
         icon: ShieldCheck,
-        count: tabFocusMeta.review.count,
-        badgeStatus: tabFocusMeta.review.status,
         colorClasses:
           "data-[state=active]:text-amber-600 dark:data-[state=active]:text-amber-400",
       },
@@ -694,8 +670,6 @@ export function QuickCardSwitcherModal({
         id: "done",
         label: t("已完成"),
         icon: CheckCircle2,
-        count: tabFocusMeta.done.count,
-        badgeStatus: tabFocusMeta.done.status,
         colorClasses:
           "data-[state=active]:text-emerald-600 dark:data-[state=active]:text-emerald-400",
       },
@@ -706,7 +680,7 @@ export function QuickCardSwitcherModal({
         QUICK_SWITCHER_TAB_ORDER.indexOf(b.id),
     );
     return list;
-  }, [t, tabFocusMeta]);
+  }, [t]);
   const renderedTabIDs = useMemo(() => tabs.map((tab) => tab.id), [tabs]);
 
   // 仅在「焦点」Tab 且未输入搜索词时按语义轻分组（需要关注 / 置顶常驻 / 进行中）；
@@ -1120,6 +1094,7 @@ export function QuickCardSwitcherModal({
             {tabs.map((tab) => {
               const Icon = tab.icon;
               const isActive = activeTab === tab.id;
+              const badge = getSwitcherTabBadge(tab.id, tabFocusMeta);
               return (
                 <button
                   key={tab.id}
@@ -1152,19 +1127,19 @@ export function QuickCardSwitcherModal({
                     className={cn("size-3.5", isActive ? "" : "opacity-70")}
                   />
                   <span>{tab.label}</span>
-                  {tab.count > 0 && (
+                  {badge && (
                     <span
                       className={cn(
                         "rounded-full px-1.5 py-0.2 text-[10px] font-bold tabular-nums",
-                        tab.badgeStatus === "answering"
+                        badge.status === "answering"
                           ? "bg-emerald-500 text-white"
-                          : tab.badgeStatus === "approval"
+                          : badge.status === "approval"
                             ? "bg-orange-500 text-white"
-                            : tab.badgeStatus === "critical"
+                            : badge.status === "critical"
                               ? "bg-rose-500 text-white"
-                              : tab.badgeStatus === "warning"
+                              : badge.status === "warning"
                                 ? "bg-amber-500 text-white"
-                                : tab.badgeStatus === "unread"
+                                : badge.status === "unread"
                                   ? "bg-sky-500 text-white"
                                   : tab.id === "review"
                                     ? "bg-amber-500/20 text-amber-700 dark:text-amber-300"
@@ -1173,7 +1148,7 @@ export function QuickCardSwitcherModal({
                                       : "bg-muted text-muted-foreground",
                       )}
                     >
-                      {tab.count}
+                      {badge.count}
                     </span>
                   )}
                 </button>
@@ -1276,7 +1251,7 @@ export function QuickCardSwitcherModal({
                 const cardIndex = visibleCardIndexMap.get(card.id);
                 const isHighlighted =
                   cardIndex !== undefined && cardIndex === highlightedIndex;
-                // 「最近聊过」的每一行都带本人那条发言的预览与时间；
+                // 「最近」的每一行都带本人那条发言的预览与时间；
                 // 其它 Tab 仍按原样只显示标题。
                 const recentChat =
                   activeTab === "recent"
