@@ -392,3 +392,25 @@ export function buildTimelineItems<TRow extends TimelineRowLike>(
 
   return items;
 }
+
+// 以实际显示顺序选首个回复。重试、状态行、翻页重叠都不应让同一轮反复出现说明。
+export function turnOriginRows(
+  items: TimelineItem<TimelineRowLike>[],
+  attempts: Attempt[],
+) {
+  const byAttempt = new Map(attempts.map((a) => [a.id, a]));
+  const firstByTurn = new Set<string>();
+  const origins = new Map<string, NonNullable<Attempt["origin"]>>();
+  for (const item of items) {
+    if (item.kind !== "event") continue;
+    const event = item.row.event;
+    if (!event.attempt_id || event.actor_kind === "human" ||
+        !["message", "finding", "result", "checkin"].includes(event.type)) continue;
+    const attempt = byAttempt.get(event.attempt_id);
+    if (!attempt?.turn_id || !attempt.origin || attempt.origin.source === "human" ||
+        firstByTurn.has(attempt.turn_id)) continue;
+    firstByTurn.add(attempt.turn_id);
+    origins.set(event.id, attempt.origin);
+  }
+  return origins;
+}

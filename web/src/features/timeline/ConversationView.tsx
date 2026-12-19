@@ -59,6 +59,7 @@ import {
   ChatMessageList,
   QuoteMarkIcon,
 } from "../../shared/ui/chat";
+import { TurnOriginLine } from "./TurnOriginLine";
 import { CheckinTimelineItem } from "./CheckinTimelineItem";
 import {
   AttemptMetadata,
@@ -102,6 +103,7 @@ import { cn } from "../../shared/lib/utils";
 import {
   TWO_HOURS_MS,
   buildTimelineItems,
+  turnOriginRows,
   groupExecutionAttempts,
   orderTimelineEvents,
   type ExecutionAttempt,
@@ -1801,6 +1803,7 @@ export function ConversationView({
     return t(copy.key, { count: copy.count });
   })();
 
+  const originRows = turnOriginRows(timelineItems, executions);
   const groupStarts = new Set<string>();
   const statusByHeader = new Map<string, Attempt[]>();
   let headerID = "";
@@ -1823,6 +1826,7 @@ export function ConversationView({
     // 跨卡片委派、外部评论与普通回复（以及不同来源卡片的委派）不能跨语义合并，避免来源标签被隐藏或归属错位。
     const continuesGroup =
       !startsUnreadSection &&
+      !originRows.has(event.id) &&
       !!previousEvent &&
       !systemTypes.has(previousEvent.type) &&
       !systemTypes.has(event.type) &&
@@ -2603,6 +2607,7 @@ export function ConversationView({
           const matchedAttempt = executions.find(
             (attempt) => attempt.id === event.attempt_id,
           );
+          const origin = originRows.get(event.id);
           const rowHeaderAttempts = statusByHeader.get(event.id) || [];
           const replyModel =
             event.message?.model ||
@@ -2654,6 +2659,7 @@ export function ConversationView({
                   dividerRef={unreadDividerElRef}
                 />
               )}
+              {origin && <TurnOriginLine key={matchedAttempt?.turn_id} origin={origin} />}
               <EventRow
                 event={event}
                 cardID={card?.id}
