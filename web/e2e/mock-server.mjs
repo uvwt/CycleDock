@@ -30,6 +30,8 @@ const hoursAgo = (hours) =>
   new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
 const minutesAgo = (minutes) =>
   new Date(Date.now() - minutes * 60 * 1000).toISOString();
+const minutesFromNow = (minutes) =>
+  new Date(Date.now() + minutes * 60 * 1000).toISOString();
 // 设备执行记录样例：三种展示状态（全部成功 / 含失败 / 重试合并）各有对应卡片。
 const deviceUsageRow = (minutes, fields) => ({
   observed_at: minutesAgo(minutes),
@@ -192,6 +194,54 @@ let remoteChannels = [
     updated_at: now(),
   },
   {
+    id: "ch-weixin-backlog",
+    workspace_id: "demo-workspace",
+    name: "个人微信 · 积压通知待补发",
+    platform: "weixin",
+    role: "main_chat",
+    transport: "long_poll",
+    enabled: true,
+    project_id: secondProject.id,
+    target_card_id: null,
+    push_filter: "all",
+    mirror_web_messages: true,
+    group_policy: "mention_only",
+    allow_from: ["wxid_demo_user"],
+    config: { base_url: "https://ilinkai.weixin.qq.com", target_chat_id: "wxid_demo_user" },
+    has_secrets: true,
+    secret_hints: { bot_token: "wx_****7fQ2" },
+    runtime_status: "connected",
+    last_error: "",
+    last_heartbeat_at: now(),
+    created_at: hoursAgo(1),
+    updated_at: now(),
+    undelivered_notices: [
+      {
+        id: "notice-waiting-1",
+        status: "waiting",
+        reason: "quota_exhausted",
+        label: "4 条通知合并（待验收 1、主聊天消息 3）",
+        item_count: 4,
+        important: true,
+        attempts: 1,
+        next_retry_at: minutesFromNow(9),
+        first_failed_at: minutesAgo(6),
+        last_failed_at: minutesAgo(2),
+      },
+      {
+        id: "notice-undelivered-1",
+        status: "undelivered",
+        reason: "platform_throttled",
+        label: "2 条通知合并（执行异常 1、主聊天消息 1）",
+        item_count: 2,
+        important: true,
+        attempts: 5,
+        first_failed_at: hoursAgo(3),
+        last_failed_at: hoursAgo(2),
+      },
+    ],
+  },
+  {
     id: "ch-tg-topics",
     workspace_id: "demo-workspace",
     name: "Telegram 巡检 Topic",
@@ -226,8 +276,6 @@ let deviceToolGuards = [
     updated_at: now(),
   },
 ];
-const minutesFromNow = (minutes) =>
-  new Date(Date.now() + minutes * 60 * 1000).toISOString();
 
 let triggers = [
   {
@@ -435,6 +483,8 @@ let cardWatchers = [
     updated_at: hoursAgo(2.5),
   },
 ];
+// live-handoff 场景下统计卡片详情读取次数，用于在测试中制造可控的拉取延迟。
+let detailReads = 0;
 const cards = [
   {
     id: "discussion-1",
@@ -650,8 +700,157 @@ const events = {
     },
   ],
 };
+// 翻看历史时下方来新消息的场景（仅在 MOCK_SCROLL_SCENARIO=arrivals 时启用，默认 fixture 行为不变）：
+// 先给 todo-1 追加一屏以上的历史消息，滚动起来后才能上翻历史观察右下角入口。
+if (process.env.MOCK_SCROLL_SCENARIO === "arrivals") {
+  const historyCount = Number(process.env.MOCK_SCROLL_HISTORY_EVENTS || 22);
+  const rows = events["todo-1"];
+  for (let index = 0; index < historyCount; index += 1) {
+    rows.push({
+      id: `event-scroll-history-${index}`,
+      sequence: ++seq,
+      type: "comment",
+      content: `历史记录 ${index + 1}：上一轮核对的细节，用来撑开可滚动的时间线高度。`,
+      actor_kind: index % 2 === 0 ? "human" : "cycle_agent",
+      actor_name: index % 2 === 0 ? "测试用户" : "Cycle Agent",
+      created_at: new Date(
+        Date.now() - (historyCount - index) * 60000,
+      ).toISOString(),
+    });
+  }
+}
+
 const failFirstComment = new Set();
 let failNextDiscussionCreate = false;
+
+// 首页「概要」夹具：默认给出异常 + 待审批 + 讨论新回复的混排，方便视觉与交互冒烟；
+// 通过 /api/v1/__fixture/overview-mode 切换无急事、生成中、旧内容刷新中、失败与无模型状态。
+let overviewMode = "mixed";
+let overviewRequestCount = 0;
+
+function mockOverview(projectID) {
+  const base = {
+    project_id: projectID,
+    state: "ready",
+    summary: "磁盘告警和一条待审批卡着发布，先处理这两件。",
+    summary_source: "ai",
+    generated_at: minutesAgo(4),
+    refreshing: false,
+    items: [],
+    routine: { healthy_ongoings: [], notes: [] },
+  };
+  if (projectID !== project.id) {
+    return {
+      ...base,
+      summary: "现在没有需要你介入的事，例行巡检都正常。",
+      routine: {
+        healthy_ongoings: [{ card_id: "ongoing-1", title: "每天检查服务器健康" }],
+        notes: [],
+      },
+    };
+  }
+  const mixedItems = [
+    {
+      key: "fact:ongoing:critical:ongoing-1",
+      category: "alert",
+      status: "critical",
+      urgency: "critical",
+      title: "存储节点磁盘占用 92%，巡检报异常",
+      next_step: "先确认告警，再安排清理，避免写入失败。",
+      ai_refined: true,
+      card_id: "ongoing-1",
+      card_kind: "ongoing",
+    },
+    {
+      key: "fact:todo:pending:todo-1",
+      category: "approval",
+      status: "pending",
+      urgency: "high",
+      title: "等待你放行清理脚本",
+      next_step: "挂起的设备命令在等人工确认，Agent 停在这里。",
+      ai_refined: true,
+      card_id: "todo-1",
+      card_kind: "todo",
+    },
+    {
+      key: "message:discussion-1",
+      category: "message",
+      status: "new_reply",
+      urgency: "normal",
+      title: "服务器巡检计划有新回复",
+      next_step: "查看 Cycle 的回复，决定是否沿用当前检查范围。",
+      ai_refined: true,
+      card_id: "discussion-1",
+      card_kind: "discussion",
+      message_event_id: "event-2",
+    },
+  ];
+  const mixedRoutine = {
+    healthy_ongoings: [],
+    notes: [
+      {
+        card_id: "discussion-2",
+        card_kind: "discussion",
+        title: "讨论告警通知渠道",
+        note: "已确认走即时通知，无需进一步动作。",
+      },
+    ],
+  };
+  switch (overviewMode) {
+    case "clear":
+      return {
+        ...base,
+        summary: "现在没有需要你介入的事，例行巡检都正常。",
+        items: [],
+        routine: {
+          healthy_ongoings: [{ card_id: "ongoing-1", title: "每天检查服务器健康" }],
+          notes: [],
+        },
+      };
+    case "generating":
+      return {
+        ...base,
+        state: "generating",
+        refreshing: true,
+        summary: "",
+        summary_source: "fallback",
+        generated_at: undefined,
+        items: mixedItems,
+        routine: mixedRoutine,
+      };
+    case "outdated":
+      return {
+        ...base,
+        state: "outdated",
+        refreshing: true,
+        items: mixedItems,
+        routine: mixedRoutine,
+      };
+    case "failed":
+      return {
+        ...base,
+        state: "failed",
+        error_code: "model_error",
+        summary: "",
+        summary_source: "fallback",
+        generated_at: undefined,
+        items: mixedItems,
+        routine: mixedRoutine,
+      };
+    case "no_model":
+      return {
+        ...base,
+        state: "no_model",
+        summary: "",
+        summary_source: "fallback",
+        generated_at: undefined,
+        items: mixedItems,
+        routine: mixedRoutine,
+      };
+    default:
+      return { ...base, items: mixedItems, routine: mixedRoutine };
+  }
+}
 let settings = {
   configured: true,
   builtin_agent_enabled: true,
@@ -907,6 +1106,20 @@ http
           Object.assign(project, await body(req));
           return data(res, project);
         }
+        if (route === "/__fixture/overview-mode" && req.method === "POST") {
+          const input = await body(req);
+          overviewMode =
+            typeof input?.mode === "string" ? input.mode : "mixed";
+          return data(res, { mode: overviewMode });
+        }
+        if (route === "/__fixture/overview-requests" && req.method === "GET") {
+          return data(res, { count: overviewRequestCount });
+        }
+        const overviewPath = route.match(/^\/projects\/([^/]+)\/overview$/);
+        if (overviewPath && req.method === "GET") {
+          overviewRequestCount += 1;
+          return data(res, mockOverview(overviewPath[1]));
+        }
         const activityAgents = [
           {
             id: "11111111-1111-4111-8111-111111111111",
@@ -1139,6 +1352,221 @@ http
             if (id === "todo-1") {
               const send = (event, obj) =>
                 res.write(`event: ${event}\ndata: ${JSON.stringify(obj)}\n\n`);
+              if (process.env.MOCK_STREAM_SCENARIO === "live-handoff") {
+                // 收尾交接场景：流式预览 → 正式消息落库 → Attempt 收尾。
+                // 只在该环境变量开启时生效，默认 fixture 行为保持不变。
+                const attemptID = "attempt-running";
+                const replyID = "preview-live";
+                const finalText =
+                  "日志已核对：最近 24 小时没有新的错误，容器重启记录与预期一致。";
+                const trailing = Number(
+                  process.env.MOCK_HANDOFF_TRAILING_EVENTS || 0,
+                );
+                const persistedPreview =
+                  process.env.MOCK_HANDOFF_PERSIST_PREVIEW === "1";
+                const previewEventID = "event-preview-live";
+                const appendPreviewRow = (content, seqValue) => {
+                  const rows = events["todo-1"];
+                  const existing = rows.find(
+                    (item) => item.id === previewEventID,
+                  );
+                  const message = {
+                    type: "text",
+                    content,
+                    preview_id: replyID,
+                    preview: true,
+                  };
+                  if (existing) {
+                    existing.content = content;
+                    existing.message = message;
+                    return seqValue;
+                  }
+                  const sequence = seqValue;
+                  rows.push({
+                    id: previewEventID,
+                    sequence,
+                    attempt_id: attemptID,
+                    type: "message",
+                    actor_kind: "cycle_agent",
+                    actor_name: "Cycle Agent",
+                    content,
+                    message,
+                    created_at: now(),
+                  });
+                  return sequence;
+                };
+                const timers = [
+                  setTimeout(
+                    () =>
+                      send("attempt.started", {
+                        attempt_id: attemptID,
+                        started_at: new Date(Date.now() - 35000).toISOString(),
+                      }),
+                    300,
+                  ),
+                  setTimeout(() => {
+                    if (persistedPreview) {
+                      const sequence = appendPreviewRow("日志已核对：", ++seq);
+                      send("event.created", { sequence });
+                    }
+                    send("reply.preview", {
+                      attempt_id: attemptID,
+                      reply_id: replyID,
+                      order: 1,
+                      text: "日志已核对：",
+                    });
+                  }, 800),
+                  setTimeout(
+                    () => {
+                      if (persistedPreview) appendPreviewRow(finalText, 0);
+                      send("reply.preview", {
+                        attempt_id: attemptID,
+                        reply_id: replyID,
+                        order: 1,
+                        text: finalText,
+                      });
+                    },
+                    1400,
+                  ),
+                  setTimeout(() => {
+                    const eventID = "event-live-final";
+                    // 真实后端可能不回显 preview_id：此时前端只能靠 reply.committed 的 event_id 绑定原位。
+                    const finalMessage =
+                      process.env.MOCK_HANDOFF_FINAL_WITHOUT_PREVIEW_ID === "1"
+                        ? {
+                            type: "text",
+                            content: finalText,
+                            preview: false,
+                            end_turn: true,
+                          }
+                        : {
+                            type: "text",
+                            content: finalText,
+                            preview_id: replyID,
+                            preview: false,
+                            end_turn: true,
+                          };
+                    const previewRow = events["todo-1"].find(
+                      (item) => item.id === previewEventID,
+                    );
+                    // 本批新事件先落地时，正式消息就不是这一批里的第一条，会被逐条放出节奏推迟。
+                    if (process.env.MOCK_HANDOFF_TRAILING_BEFORE === "1") {
+                      for (let index = 0; index < trailing; index += 1) {
+                        events["todo-1"].push({
+                          id: `event-trailing-${index}`,
+                          sequence: ++seq,
+                          attempt_id: attemptID,
+                          type: "progress",
+                          actor_kind: "cycle_agent",
+                          actor_name: "Cycle Agent",
+                          content: `收尾步骤 ${index + 1}`,
+                          created_at: now(),
+                        });
+                      }
+                    }
+                    if (previewRow) {
+                      // 与真实服务端一致：正式提交原地更新同一事件并移除 preview 标记。
+                      previewRow.content = finalText;
+                      previewRow.message = finalMessage;
+                    } else {
+                      events["todo-1"].push({
+                        id: eventID,
+                        sequence: ++seq,
+                        attempt_id: attemptID,
+                        type: "message",
+                        actor_kind: "cycle_agent",
+                        actor_name: "Cycle Agent",
+                        content: finalText,
+                        message: finalMessage,
+                        created_at: now(),
+                      });
+                    }
+                    for (let index = 0; index < trailing; index += 1) {
+                      events["todo-1"].push({
+                        id: `event-trailing-${index}`,
+                        sequence: ++seq,
+                        attempt_id: attemptID,
+                        type: "progress",
+                        actor_kind: "cycle_agent",
+                        actor_name: "Cycle Agent",
+                        content: `收尾步骤 ${index + 1}`,
+                        created_at: now(),
+                      });
+                    }
+                    if (process.env.MOCK_HANDOFF_SKIP_COMMITTED !== "1") {
+                      send("reply.committed", {
+                        attempt_id: attemptID,
+                        reply_id: replyID,
+                        event_id: previewRow ? previewEventID : eventID,
+                      });
+                    }
+                  }, 1800),
+                  setTimeout(
+                    () =>
+                      send("attempt.replied", {
+                        attempt_id: attemptID,
+                        replied: true,
+                      }),
+                    2000,
+                  ),
+                  setTimeout(() => {
+                    const card = cards.find((x) => x.id === id);
+                    if (card) card.current_attempt_status = "completed";
+                    send("attempt.finished", { attempt_id: attemptID });
+                  }, 2300),
+                  setTimeout(() => {
+                    if (process.env.MOCK_HANDOFF_NEXT_ATTEMPT !== "1") return;
+                    const card = cards.find((x) => x.id === id);
+                    if (card) card.current_attempt_status = "running";
+                    send("attempt.started", {
+                      attempt_id: "attempt-next",
+                      started_at: new Date().toISOString(),
+                    });
+                  }, 3000),
+                ];
+                req.on("close", () => timers.forEach(clearTimeout));
+                return;
+              }
+              if (process.env.MOCK_SCROLL_SCENARIO === "arrivals") {
+                // 翻看历史时下方来新消息：按固定节奏把消息追加到时间线，并用 event.created 通知前端刷新。
+                // 仅在显式开启时生效，默认 fixture 行为保持不变。
+                const arrivalDelay = Number(
+                  process.env.MOCK_SCROLL_ARRIVAL_DELAY_MS || 2000,
+                );
+                const arrivalGap = Number(
+                  process.env.MOCK_SCROLL_ARRIVAL_GAP_MS || 400,
+                );
+                const arrivalCount = Number(
+                  process.env.MOCK_SCROLL_ARRIVALS || 2,
+                );
+                let pushed = 0;
+                const pushArrival = () => {
+                  if (res.writableEnded) return;
+                  pushed += 1;
+                  const content = `新到的回复 ${pushed}：这是刚刚到达、位于时间线最底部的新消息。`;
+                  const arrival = {
+                    id: `event-scroll-arrival-${pushed}`,
+                    sequence: ++seq,
+                    type: "message",
+                    content,
+                    actor_kind: "cycle_agent",
+                    actor_name: "Cycle Agent",
+                    created_at: now(),
+                    message: { type: "text", content, end_turn: true },
+                  };
+                  events["todo-1"].push(arrival);
+                  send("event.created", {
+                    card_id: "todo-1",
+                    event_id: arrival.id,
+                  });
+                  if (pushed < arrivalCount) {
+                    setTimeout(pushArrival, arrivalGap);
+                  }
+                };
+                const arrivalTimer = setTimeout(pushArrival, arrivalDelay);
+                req.on("close", () => clearTimeout(arrivalTimer));
+                return;
+              }
               const timers = [
                 setTimeout(
                   () =>
@@ -1171,7 +1599,21 @@ http
             }
             return;
           }
-          if (!rest && req.method === "GET") return data(res, details(id));
+          if (!rest && req.method === "GET") {
+            if (
+              process.env.MOCK_STREAM_SCENARIO === "live-handoff" &&
+              id === "todo-1"
+            ) {
+              detailReads += 1;
+              const delay = Number(
+                process.env.MOCK_HANDOFF_DETAIL_DELAY_MS || 0,
+              );
+              if (detailReads > 1 && delay > 0) {
+                await new Promise((resolve) => setTimeout(resolve, delay));
+              }
+            }
+            return data(res, details(id));
+          }
           if (rest === "timeline" && req.method === "GET") {
             const beforeSeq = Number(
               url.searchParams.get("before_sequence") || Number.MAX_SAFE_INTEGER,

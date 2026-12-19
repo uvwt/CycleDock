@@ -6,9 +6,11 @@ export const keys = {
   workspaces: ["workspaces"] as const,
   projects: ["projects"] as const,
   cards: (id: string) => ["cards", id] as const,
+  recentChats: (id: string) => ["recent-chats", id] as const,
   mainDiscussion: (id: string) => ["main-discussion", id] as const,
   card: (id: string) => ["card", id] as const,
   schedules: (id: string) => ["project-schedules", id] as const,
+  overview: (id: string) => ["project-overview", id] as const,
   activity: (id: string, sourceID = "") =>
     ["project-activity", id, sourceID] as const,
   activityAgents: (id: string) => ["activity-agents", id] as const,

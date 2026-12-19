@@ -39,13 +39,15 @@ const (
 
 type DispatcherConfig struct {
 	// DisableBuiltInAgent 为 true 时仅保留定时计划、Watcher 与租约过期回收等通用领域维护，
-	// 不启动内置 Cycle Agent 的 Turn 认领、讨论标题自动生成与内置主动对话。
+	// 不启动内置 Cycle Agent 的 Turn 认领、讨论标题自动生成、首页概要与内置主动对话。
 	DisableBuiltInAgent       bool
 	MaxConcurrentPerWorkspace int
 	PollInterval              time.Duration
 	MaintenanceEvery          time.Duration
 	MaxConcurrent             int
 	LeaseDuration             time.Duration
+	// OverviewRefreshEvery 是首页概要后台扫描节奏；只在事实指纹变化时才真正调用模型。
+	OverviewRefreshEvery      time.Duration
 	PublicBaseURL             string
 	SessionService            session.Service
 	ArtifactService           artifact.Service
@@ -69,6 +71,7 @@ type Dispatcher struct {
 	maxConcurrentPerWorkspace int
 	maxConcurrent             int
 	leaseDuration             time.Duration
+	overviewRefreshEvery      time.Duration
 	// wake 只有一个缓冲。pending 补上「信号还在缓冲里、新提交只能丢掉发送」的窗口：
 	// 消费方查完库后若发现期间又有提交，会再查一次。
 	wake    chan struct{}
@@ -101,6 +104,9 @@ func NewDispatcher(
 	if config.LeaseDuration <= 0 {
 		config.LeaseDuration = store.DefaultClaimLease
 	}
+	if config.OverviewRefreshEvery <= 0 {
+		config.OverviewRefreshEvery = defaultOverviewRefreshEvery
+	}
 	runner := NewRunner(dataStore, model, logger, RunnerConfig{
 		HeartbeatInterval: config.LeaseDuration / 4,
 		LeaseDuration:     config.LeaseDuration,
@@ -118,6 +124,7 @@ func NewDispatcher(
 		disableBuiltInAgent: config.DisableBuiltInAgent,
 		pollInterval:        config.PollInterval, maintenanceEvery: config.MaintenanceEvery,
 		maxConcurrent: config.MaxConcurrent, leaseDuration: config.LeaseDuration,
+		overviewRefreshEvery:      config.OverviewRefreshEvery,
 		maxConcurrentPerWorkspace: config.MaxConcurrentPerWorkspace,
 		wake:                      make(chan struct{}, 1),
 		stalledTodo:               config.StalledTodo,
@@ -173,6 +180,18 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 		close(metadataDone)
 	}
 	defer func() { <-metadataDone }()
+
+	// 首页概要刷新同样独立于主 Attempt，只写概要快照表；部署级关闭内置 Cycle Agent 时跳过。
+	overviewDone := make(chan struct{})
+	if !d.disableBuiltInAgent {
+		go func() {
+			defer close(overviewDone)
+			d.runOverviewRefresh(ctx)
+		}()
+	} else {
+		close(overviewDone)
+	}
+	defer func() { <-overviewDone }()
 
 	if err := d.maintain(ctx); err != nil {
 		d.logger.Error("Cycle Agent maintenance failed", "error", err)
@@ -236,6 +255,9 @@ func (d *Dispatcher) maintain(ctx context.Context) error {
 		}
 		if _, err := d.store.ProcessDueCardWatchers(ctx, workspaceID, now, 100); err != nil {
 			return fmt.Errorf("process card watchers for workspace %s: %w", workspaceID, err)
+		}
+		if _, err := d.store.ProcessDueCardFollowups(ctx, workspaceID, now, 100); err != nil {
+			return fmt.Errorf("process card followups for workspace %s: %w", workspaceID, err)
 		}
 		if !d.disableBuiltInAgent {
 			if _, err := d.store.ProcessBuiltInProactiveTurns(ctx, workspaceID, now); err != nil {

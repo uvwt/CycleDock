@@ -74,6 +74,8 @@ type NavigationState = {
   initialMessage?: string;
   initialDeviceTarget?: DeviceTarget | null;
   initialIdempotencyKey?: string;
+  /** 快速切换「最近聊过」带入的定位点：打开会话后回到本人那条发言。 */
+  focusMessage?: { eventID: string; sequence: number; nonce: string } | null;
 };
 
 export default function CardPage() {
@@ -270,6 +272,9 @@ function CardPageContent({
   const navigate = useNavigate();
   const location = useLocation();
   const navState = (location.state as NavigationState | null) || null;
+  // 首页概要深链携带 ?event=<来源消息ID>，仅用于定位并高亮来源消息，不改变任何已读状态。
+  const initialJumpEventID =
+    new URLSearchParams(location.search).get("event")?.trim() || undefined;
   const [pendingInitialTurn, setPendingInitialTurn] = useState<string | null>(
     navState?.initialMessage?.trim() || null,
   );
@@ -1173,12 +1178,14 @@ function CardPageContent({
                 }
                 currentAttempt={detail.data.current_attempt}
                 attemptHistory={combinedAttempts}
+                focusMessage={navState?.focusMessage ?? null}
                 bottomInsetPx={composerDockHeight}
                 hasMoreBefore={hasMoreBefore}
                 loadingMoreBefore={loadingMoreBefore}
                 onLoadMoreBefore={loadMoreBefore}
                 unreadDividerAfterSequence={unreadDividerAfterSequence}
                 onNearBottomChange={handleNearBottomChange}
+                initialJumpEventID={initialJumpEventID}
                 retryingAttemptID={retryingAttemptID}
                 regeneratingEventID={regeneratingEventID}
                 onRetryAttempt={(attemptID, preferredModelRouteID) =>

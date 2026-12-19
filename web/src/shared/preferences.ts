@@ -964,6 +964,8 @@ const en = {
   "1 条未读消息": "1 unread message",
   "{{count}} 条未读消息": "{{count}} unread messages",
   "查看未读 {{count}} 条消息": "View {{count}} unread messages",
+  "回到最新消息": "Jump to latest message",
+  "回到最新消息（{{count}} 条新消息）": "Jump to latest ({{count}} new messages)",
   未读状态更新失败: "Failed to update unread state",
   置顶: "Pin",
   取消置顶: "Unpin",
@@ -1096,6 +1098,39 @@ const en = {
   刚刚: "Just now",
   "内置 Cycle": "Built-in Cycle",
   "Agent 正在回答…": "Agent is responding…",
+  卡片: "Card",
+  新回复: "New reply",
+  需查看: "Needs a look",
+  "{{count}} 分钟前": "{{count}} min ago",
+  "{{count}} 小时前": "{{count}} h ago",
+  "AI 整理": "AI refined",
+  程序核实: "Verified by code",
+  回到原消息: "Jump to message",
+  打开卡片: "Open card",
+  详情: "Details",
+  巡检正常: "Check-ins normal",
+  首页视图: "Home view",
+  概要: "Overview",
+  "AI 概要": "AI overview",
+  "更新于 {{time}}": "Updated {{time}}",
+  "正在整理你的项目近况…": "Summarizing your project…",
+  "有新变化，正在刷新…": "Changes detected, refreshing…",
+  "刷新失败，显示上次概要": "Refresh failed, showing the last overview",
+  "概要生成失败，先显示已核实的事项":
+    "Overview failed, showing verified items only",
+  "未配置模型，仅显示已核实的事项": "No model configured, showing verified items only",
+  "暂未发现需要你处理的事项。": "Nothing needs your attention right now.",
+  "有 {{count}} 项待处理，其中 {{urgent}} 项较紧急。":
+    "{{count}} open items, {{urgent}} of them urgent.",
+  "有 {{count}} 项待处理，按紧急程度排列。":
+    "{{count}} open items, ordered by urgency.",
+  概要加载失败: "Failed to load the overview",
+  "来源：{{kind}} · {{source}}": "Source: {{kind}} · {{source}}",
+  现在没有需要你处理的事: "Nothing needs your attention",
+  "例行正常与进展会收在下方折叠区。":
+    "Routine check-ins and progress are folded below.",
+  "例行正常与进展（{{count}}）":
+    "Routine check-ins and progress ({{count}})",
 } as const;
 
 void i18n.use(initReactI18next).init({

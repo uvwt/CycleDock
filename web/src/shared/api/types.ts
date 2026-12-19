@@ -292,6 +292,18 @@ export type CardTimelinePaged = {
   attempt_history: Attempt[];
 };
 
+/**
+ * 快速切换「最近聊过」的一行：会话 + 当前用户本人最后那条可见消息。
+ * sequence/message_id 指向 Timeline 里真实存在的事件，用来定位回原对话。
+ */
+export type RecentChat = {
+  card_id: string;
+  message_id: string;
+  sequence: number;
+  preview: string;
+  occurred_at: string;
+};
+
 export type DoneCardsPaged = {
   cards: Card[];
   total_count: number;
@@ -799,6 +811,29 @@ export type RemoteChannel = {
   last_outbound_at?: string;
   created_at: string;
   updated_at: string;
+  // 未送达通知：waiting 表示还在等待重试（例如主动推送额度冷却中），
+  // undelivered 表示已停止重试的最终未送达。界面据此如实展示，不把失败当成功。
+  undelivered_notices: RemoteChannelUndeliveredNotice[];
+};
+
+export type RemoteChannelNoticeStatus = "waiting" | "undelivered";
+
+export type RemoteChannelNoticeReason =
+  | "quota_exhausted"
+  | "platform_throttled"
+  | "delivery_failed";
+
+export type RemoteChannelUndeliveredNotice = {
+  id: string;
+  status: RemoteChannelNoticeStatus;
+  reason: RemoteChannelNoticeReason;
+  label: string;
+  item_count: number;
+  important: boolean;
+  attempts: number;
+  next_retry_at?: string;
+  first_failed_at: string;
+  last_failed_at: string;
 };
 
 export type RemoteChannelInput = {
@@ -855,4 +890,55 @@ export type QRConnectSession = {
   expires_at: string;
   created_at: string;
   updated_at: string;
+};
+
+// 首页「概要」：程序核实的待处理事实 + 最近一次可信的 AI 短摘要。
+export type OverviewState =
+  | "ready"
+  | "outdated"
+  | "generating"
+  | "failed"
+  | "no_model";
+export type OverviewItemCategory =
+  | "alert"
+  | "approval"
+  | "review"
+  | "message";
+export type OverviewItemStatus =
+  | "critical"
+  | "warning"
+  | "pending"
+  | "review"
+  | "new_reply";
+export type OverviewItemUrgency = "critical" | "high" | "normal" | "low";
+export type ProjectOverviewItem = {
+  key: string;
+  category: OverviewItemCategory;
+  status: OverviewItemStatus;
+  urgency: OverviewItemUrgency;
+  title: string;
+  next_step: string;
+  ai_refined: boolean;
+  card_id: string;
+  card_kind: CardKind;
+  message_event_id?: string;
+};
+export type ProjectOverview = {
+  project_id: string;
+  state: OverviewState;
+  error_code?: string;
+  summary: string;
+  summary_source: "ai" | "fallback";
+  generated_at?: string;
+  refreshing: boolean;
+  items: ProjectOverviewItem[];
+  routine: {
+    healthy_ongoings: Array<{ card_id: string; title: string }>;
+    notes: Array<{
+      card_id: string;
+      card_kind: CardKind;
+      title: string;
+      note: string;
+    }>;
+  };
 };

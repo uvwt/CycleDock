@@ -1,0 +1,433 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/uvwt/CycleDock/internal/domain"
+	"github.com/uvwt/CycleDock/internal/modelclient"
+	"github.com/uvwt/CycleDock/internal/overview"
+	"github.com/uvwt/CycleDock/internal/sqldb"
+	"github.com/uvwt/CycleDock/internal/store"
+)
+
+type overviewModelProbe struct {
+	mu     sync.Mutex
+	mode   string
+	calls  int
+	inputs []overview.ModelInput
+}
+
+func (p *overviewModelProbe) setMode(mode string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.mode = mode
+}
+
+func (p *overviewModelProbe) callCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.calls
+}
+
+func (p *overviewModelProbe) lastInput() overview.ModelInput {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.inputs) == 0 {
+		return overview.ModelInput{}
+	}
+	return p.inputs[len(p.inputs)-1]
+}
+
+func newOverviewModelServer(t *testing.T, probe *overviewModelProbe) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body modelRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode overview model request: %v", err)
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		// 概要生成是无工具的一次性调用：不应暴露任何 tools。
+		if len(body.Tools) > 0 {
+			t.Errorf("overview generation must not expose tools, got %d", len(body.Tools))
+		}
+		var payload string
+		for _, message := range body.Messages {
+			if message.Role == "user" {
+				payload = message.PlainText()
+			}
+		}
+		var input overview.ModelInput
+		if err := json.Unmarshal([]byte(payload), &input); err != nil {
+			t.Errorf("overview model input is not structured JSON: %v", err)
+			http.Error(w, "bad payload", http.StatusBadRequest)
+			return
+		}
+		probe.mu.Lock()
+		probe.calls++
+		probe.inputs = append(probe.inputs, input)
+		mode := probe.mode
+		probe.mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		switch mode {
+		case "error":
+			http.Error(w, `{"error":{"message":"upstream exploded"}}`, http.StatusInternalServerError)
+		case "invalid":
+			writeModelResponse(t, w, `{"summary":"","items":[],"routine_notes":[]}`, nil)
+		default:
+			writeModelResponse(t, w, overviewStructuredAnswer(input), nil)
+		}
+	}))
+}
+
+func overviewStructuredAnswer(input overview.ModelInput) string {
+	items := make([]map[string]any, 0)
+	factCards := make(map[string]bool)
+	for _, fact := range input.Facts {
+		factCards[fact.CardID] = true
+		items = append(items, map[string]any{
+			"fact_id":   fact.FactID,
+			"title":     "请处理：" + fact.CardTitle,
+			"next_step": "下一步：" + fact.CardTitle,
+		})
+	}
+	seenMessageCards := make(map[string]bool)
+	for _, message := range input.ContextMessages {
+		if factCards[message.CardID] || seenMessageCards[message.CardID] {
+			continue
+		}
+		seenMessageCards[message.CardID] = true
+		items = append(items, map[string]any{
+			"message_card_id": message.CardID,
+			"title":           "等你回复：" + message.CardTitle,
+			"next_step":       "回到原消息查看",
+		})
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"summary":       fmt.Sprintf("AI 概要：%d 项需要你处理", len(input.Facts)),
+		"items":         items,
+		"routine_notes": []any{},
+	})
+	return string(payload)
+}
+
+func insertOverviewCheckin(t *testing.T, pool *sqldb.DB, workspaceID, cardID, actorID uuid.UUID, status string) {
+	t.Helper()
+	_, err := pool.Exec(context.Background(), `
+		INSERT INTO events (id, workspace_id, card_id, event_type, actor_source_id, content, checkin_status)
+		VALUES ($1, $2, $3, 'checkin', $4, $5, $6)
+	`, uuid.New(), workspaceID, cardID, actorID, "巡检结果："+status, status)
+	if err != nil {
+		t.Fatalf("insert checkin event: %v", err)
+	}
+}
+
+func insertOverviewComment(t *testing.T, pool *sqldb.DB, workspaceID, cardID, actorID uuid.UUID, content string) uuid.UUID {
+	t.Helper()
+	eventID := uuid.New()
+	_, err := pool.Exec(context.Background(), `
+		INSERT INTO events (id, workspace_id, card_id, event_type, actor_source_id, content)
+		VALUES ($1, $2, $3, 'comment', $4, $5)
+	`, eventID, workspaceID, cardID, actorID, content)
+	if err != nil {
+		t.Fatalf("insert comment event: %v", err)
+	}
+	return eventID
+}
+
+func countAllEvents(t *testing.T, pool *sqldb.DB) int {
+	t.Helper()
+	var count int
+	if err := pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM events`).Scan(&count); err != nil {
+		t.Fatalf("count events: %v", err)
+	}
+	return count
+}
+
+func renderOverviewForTest(t *testing.T, dataStore *store.Store, workspaceID, projectID uuid.UUID) overview.View {
+	t.Helper()
+	ctx := context.Background()
+	source, err := dataStore.LoadProjectOverviewSource(ctx, workspaceID, projectID)
+	if err != nil {
+		t.Fatalf("load overview source: %v", err)
+	}
+	snapshot, err := dataStore.GetProjectOverviewSnapshot(ctx, workspaceID, projectID)
+	if err != nil {
+		t.Fatalf("load overview snapshot: %v", err)
+	}
+	return overview.Render(source, snapshot, true, time.Now())
+}
+
+func TestOverviewRefresh_BackgroundPipelineAndFallbacks(t *testing.T) {
+	dataStore, pool := newAgentIntegrationStore(t)
+	ctx := context.Background()
+
+	workspace, err := dataStore.CreateWorkspace(ctx, "Overview WS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	human, err := dataStore.CreateSource(ctx, workspace.ID, domain.SourceKindHuman, "Human")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentSource, err := dataStore.CreateSource(ctx, workspace.ID, domain.SourceKindCycleAgent, "Cycle Agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := dataStore.CreateProject(ctx, workspace.ID, "Overview Project", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	probe := &overviewModelProbe{mode: "ok"}
+	modelHTTP := newOverviewModelServer(t, probe)
+	defer modelHTTP.Close()
+	if _, err := dataStore.SaveAgentSettings(ctx, workspace.ID, testRunnerSettings(modelHTTP.URL, "overview-model")); err != nil {
+		t.Fatalf("save agent settings: %v", err)
+	}
+
+	// 三类卡片混合：异常定时、待放行工具审批的待办、待验收待办、正常定时与有可见消息的讨论。
+	alertCard, err := dataStore.CreateOngoingCard(ctx, workspace.ID, project.ID, human.ID, "磁盘巡检", "检查磁盘", uuid.NullUUID{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertOverviewCheckin(t, pool, workspace.ID, alertCard.ID, agentSource.ID, "critical")
+
+	healthyCard, err := dataStore.CreateOngoingCard(ctx, workspace.ID, project.ID, human.ID, "备份巡检", "检查备份", uuid.NullUUID{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertOverviewCheckin(t, pool, workspace.ID, healthyCard.ID, agentSource.ID, "healthy")
+
+	approvalCard, err := dataStore.CreateTodoCard(ctx, workspace.ID, project.ID, human.ID, "部署服务", "", uuid.NullUUID{}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dataStore.CreateToolApproval(ctx, store.CreateToolApprovalParams{
+		WorkspaceID: workspace.ID, CardID: approvalCard.ID, ToolCallID: "call-overview-1",
+		ToolName: "exec_command", Arguments: map[string]any{"cmd": "rm -rf /tmp/x"},
+		RiskLevel: "high", Reversible: false, Reason: "高风险命令需要人工确认",
+	}); err != nil {
+		t.Fatalf("create tool approval: %v", err)
+	}
+
+	reviewCard, err := dataStore.CreateTodoCard(ctx, workspace.ID, project.ID, human.ID, "验收首页概要", "", uuid.NullUUID{}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE cards SET todo_state = 'review' WHERE workspace_id = $1 AND id = $2`, workspace.ID, reviewCard.ID); err != nil {
+		t.Fatalf("mark todo review: %v", err)
+	}
+
+	discussionCard, err := dataStore.CreateDiscussion(ctx, workspace.ID, project.ID, human.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE cards SET title = $3 WHERE workspace_id = $1 AND id = $2`, workspace.ID, discussionCard.ID, "首页方案讨论"); err != nil {
+		t.Fatalf("title discussion: %v", err)
+	}
+	commentEventID := insertOverviewComment(t, pool, workspace.ID, discussionCard.ID, human.ID, "这个方案什么时候能上线？")
+
+	dispatcher := NewDispatcher(dataStore, modelclient.New(), slog.New(slog.NewTextHandler(io.Discard, nil)), DispatcherConfig{})
+	eventsBefore := countAllEvents(t, pool)
+
+	// 1. 首次后台刷新 → 生成结构化概要，跨类型事实与 AI 改写合并。
+	dispatcher.refreshOverviews(ctx)
+	if probe.callCount() != 1 {
+		t.Fatalf("expected 1 model call after first refresh, got %d", probe.callCount())
+	}
+	view := renderOverviewForTest(t, dataStore, workspace.ID, project.ID)
+	if view.State != overview.StateReady || view.SummarySource != "ai" || !strings.Contains(view.Summary, "3 项") {
+		t.Fatalf("expected ready AI overview, got %+v", view)
+	}
+	if len(view.Items) != 4 {
+		t.Fatalf("expected 4 items (alert/approval/review/message), got %d: %+v", len(view.Items), view.Items)
+	}
+	if view.Items[0].CardID != alertCard.ID.String() || view.Items[0].Status != overview.StatusCritical ||
+		view.Items[0].Title != "请处理：磁盘巡检" || !view.Items[0].AIRefined {
+		t.Fatalf("first item should be AI-refined critical alert: %+v", view.Items[0])
+	}
+	if view.Items[1].CardID != approvalCard.ID.String() || view.Items[1].Category != overview.CategoryApproval {
+		t.Fatalf("second item should be pending approval: %+v", view.Items[1])
+	}
+	if view.Items[2].CardID != reviewCard.ID.String() || view.Items[2].Category != overview.CategoryReview {
+		t.Fatalf("third item should be review waiting: %+v", view.Items[2])
+	}
+	if view.Items[3].CardID != discussionCard.ID.String() || view.Items[3].MessageEventID != commentEventID.String() {
+		t.Fatalf("fourth item should point at the real discussion message: %+v", view.Items[3])
+	}
+	if len(view.Routine.HealthyOngoings) != 1 || view.Routine.HealthyOngoings[0].CardID != healthyCard.ID.String() {
+		t.Fatalf("healthy ongoing should be folded: %+v", view.Routine)
+	}
+	if probe.lastInput().PreviousOpenItems != nil {
+		t.Fatalf("first generation should have no previous open items: %+v", probe.lastInput())
+	}
+
+	// 2. 无变化再次刷新 → 不调用模型。
+	dispatcher.refreshOverviews(ctx)
+	if probe.callCount() != 1 {
+		t.Fatalf("unchanged facts must not call model again, got %d calls", probe.callCount())
+	}
+
+	// 3. 反复正常巡检不冲掉待处理事项，也不触发模型空转。
+	insertOverviewCheckin(t, pool, workspace.ID, healthyCard.ID, agentSource.ID, "healthy")
+	insertOverviewCheckin(t, pool, workspace.ID, healthyCard.ID, agentSource.ID, "healthy")
+	dispatcher.refreshOverviews(ctx)
+	if probe.callCount() != 1 {
+		t.Fatalf("repeated healthy checkins must not call model, got %d calls", probe.callCount())
+	}
+	view = renderOverviewForTest(t, dataStore, workspace.ID, project.ID)
+	if view.State != overview.StateReady || len(view.Items) != 4 || view.Items[0].CardID != alertCard.ID.String() {
+		t.Fatalf("repeated healthy checkins must keep pending items: %+v", view)
+	}
+
+	// 4. AI 失败（上游 500）→ 记为 model_error，保留上次摘要并显示失败状态。
+	if err := dataStore.AcknowledgeCheckin(ctx, workspace.ID, alertCard.ID, human.ID, "已知晓，正在处理"); err != nil {
+		t.Fatalf("acknowledge checkin: %v", err)
+	}
+	probe.setMode("error")
+	callsBeforeError := probe.callCount()
+	dispatcher.refreshOverviews(ctx)
+	// 上游 5xx 属于可重试错误，路由内部可能重试；只要确实尝试过模型调用即可。
+	callsAfterError := probe.callCount()
+	if callsAfterError <= callsBeforeError {
+		t.Fatalf("expected model attempt after acked facts changed, got %d calls", callsAfterError)
+	}
+	view = renderOverviewForTest(t, dataStore, workspace.ID, project.ID)
+	if view.State != overview.StateOutdated || view.ErrorCode != "model_error" || view.Refreshing {
+		t.Fatalf("expected outdated+model_error after upstream failure: %+v", view)
+	}
+	if view.SummarySource != "ai" || len(view.Items) != 3 {
+		t.Fatalf("failure must fall back to previous summary with live facts: %+v", view)
+	}
+
+	// 5. 退避窗口内再次刷新 → 不重复打模型。
+	dispatcher.refreshOverviews(ctx)
+	if probe.callCount() != callsAfterError {
+		t.Fatalf("backoff window must not retry model, got %d calls (was %d)", probe.callCount(), callsAfterError)
+	}
+
+	// 6. 退避过后返回非法 JSON → 记为 invalid_output，仍不覆盖成功摘要；随后恢复正常。
+	if _, err := pool.Exec(ctx, `UPDATE project_overview_snapshots SET attempted_at = $3 WHERE workspace_id = $1 AND project_id = $2`,
+		workspace.ID, project.ID, time.Now().UTC().Add(-2*overview.RetryBackoff)); err != nil {
+		t.Fatalf("rewind attempt time: %v", err)
+	}
+	probe.setMode("invalid")
+	callsBeforeInvalid := probe.callCount()
+	dispatcher.refreshOverviews(ctx)
+	callsAfterInvalid := probe.callCount()
+	if callsAfterInvalid <= callsBeforeInvalid {
+		t.Fatalf("expected retry after backoff, got %d calls (was %d)", callsAfterInvalid, callsBeforeInvalid)
+	}
+	snapshot, err := dataStore.GetProjectOverviewSnapshot(ctx, workspace.ID, project.ID)
+	if err != nil {
+		t.Fatalf("load snapshot: %v", err)
+	}
+	if snapshot.ErrorCode != "invalid_output" || snapshot.Summary == "" {
+		t.Fatalf("invalid output should record error without clearing summary: %+v", snapshot)
+	}
+
+	if _, err := pool.Exec(ctx, `UPDATE project_overview_snapshots SET attempted_at = $3 WHERE workspace_id = $1 AND project_id = $2`,
+		workspace.ID, project.ID, time.Now().UTC().Add(-2*overview.RetryBackoff)); err != nil {
+		t.Fatalf("rewind attempt time: %v", err)
+	}
+	probe.setMode("ok")
+	callsBeforeSuccess := probe.callCount()
+	dispatcher.refreshOverviews(ctx)
+	if probe.callCount() != callsBeforeSuccess+1 {
+		t.Fatalf("expected one successful retry, got %d calls (was %d)", probe.callCount(), callsBeforeSuccess)
+	}
+	view = renderOverviewForTest(t, dataStore, workspace.ID, project.ID)
+	if view.State != overview.StateReady || view.ErrorCode != "" || len(view.Items) != 3 {
+		t.Fatalf("acknowledged alert must disappear after regeneration: %+v", view)
+	}
+	for _, item := range view.Items {
+		if item.CardID == alertCard.ID.String() {
+			t.Fatalf("resolved alert still occupies first screen: %+v", item)
+		}
+	}
+
+	// 7. 新可见消息到来 → 增量重新生成并更新消息入口。
+	newEventID := insertOverviewComment(t, pool, workspace.ID, discussionCard.ID, human.ID, "补充：先做窄屏版本")
+	callsBeforeMessage := probe.callCount()
+	dispatcher.refreshOverviews(ctx)
+	if probe.callCount() != callsBeforeMessage+1 {
+		t.Fatalf("new visible message should trigger regeneration, got %d calls (was %d)", probe.callCount(), callsBeforeMessage)
+	}
+	view = renderOverviewForTest(t, dataStore, workspace.ID, project.ID)
+	foundMessage := false
+	for _, item := range view.Items {
+		if item.CardID == discussionCard.ID.String() {
+			foundMessage = true
+			if item.MessageEventID != newEventID.String() {
+				t.Fatalf("message item should point to newest real event %s, got %s", newEventID, item.MessageEventID)
+			}
+		}
+	}
+	if !foundMessage {
+		t.Fatalf("discussion message item missing after update: %+v", view.Items)
+	}
+	// 上一轮未解决事项作为上下文传给模型，避免丢失。
+	previousOpen := strings.Join(probe.lastInput().PreviousOpenItems, "|")
+	if !strings.Contains(previousOpen, "部署服务") || !strings.Contains(previousOpen, "验收首页概要") {
+		t.Fatalf("previous open items should be provided to model, got %q", previousOpen)
+	}
+
+	// 8. 概要刷新只写快照表：不产生任何新 Event / 卡片状态 / 未读变化。
+	// 只有测试显式写入的 4 条事件（2 次健康巡检 + 1 次人工确认 + 1 条新消息）。
+	if after := countAllEvents(t, pool); after != eventsBefore+4 {
+		t.Fatalf("overview refresh must not write card events (expected +4 explicit test events), got before=%d after=%d", eventsBefore, after)
+	}
+	var approvalState string
+	if err := pool.QueryRow(ctx, `SELECT todo_state FROM cards WHERE workspace_id = $1 AND id = $2`, workspace.ID, approvalCard.ID).Scan(&approvalState); err != nil {
+		t.Fatalf("approval card should stay readable: %v", err)
+	}
+	if approvalState != "todo" {
+		t.Fatalf("overview refresh must not change card state, got %q", approvalState)
+	}
+	var pendingApprovals int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM card_tool_approvals WHERE workspace_id = $1 AND card_id = $2 AND status = 'pending'`, workspace.ID, approvalCard.ID).Scan(&pendingApprovals); err != nil {
+		t.Fatalf("count approvals: %v", err)
+	}
+	if pendingApprovals != 1 {
+		t.Fatalf("overview refresh must not resolve approvals, pending=%d", pendingApprovals)
+	}
+
+	// 9. 工作区/项目隔离：另一个工作区不能读取本项目事实与概要快照。
+	otherWorkspace, err := dataStore.CreateWorkspace(ctx, "Other WS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dataStore.LoadProjectOverviewSource(ctx, otherWorkspace.ID, project.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("cross-workspace overview read must be rejected, got %v", err)
+	}
+	otherHuman, err := dataStore.CreateSource(ctx, otherWorkspace.ID, domain.SourceKindHuman, "Other Human")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherProject, err := dataStore.CreateProject(ctx, otherWorkspace.ID, "Other Project", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dataStore.CreateTodoCard(ctx, otherWorkspace.ID, otherProject.ID, otherHuman.ID, "另一个项目的任务", "", uuid.NullUUID{}, 1); err != nil {
+		t.Fatal(err)
+	}
+	otherView := renderOverviewForTest(t, dataStore, otherWorkspace.ID, otherProject.ID)
+	if len(otherView.Items) != 0 || otherView.Summary != "" {
+		t.Fatalf("other workspace project must not inherit summaries or items: %+v", otherView)
+	}
+}

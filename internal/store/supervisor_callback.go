@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -106,10 +107,19 @@ func notifySupervisorReview(ctx context.Context, tx *sqldb.Tx, workspaceID, card
 		return err
 	}
 	content := fmt.Sprintf(
-		"子任务终态回调：%s（%s）已进入 Review。\ncard_id=%s\nkind=todo\noutcome=review\n请向用户总结结果。这是完成回调，不要自动重开。",
+		"子任务终态回调：%s（%s）已进入 Review。\ncard_id=%s\nkind=todo\noutcome=review\n请向用户总结结果。这是完成回调，不要自动重开。\n"+
+			"如果这次回执后还有后续安排（例如等待外部结果、安排合入或需要用户决定），请在最终回复的 reply_message 里带上可选 followup 字段交代状态、下一步和等待项；没有后续安排时可写 state=needs_user（等用户决定），带可核实证据的结案用 state=settled。",
 		displayCardTitle(target.Title, target.CardID), target.CardID, target.CardID,
 	)
-	return enqueueSupervisorCallback(ctx, tx, workspaceID, target, actorSourceID, supervisorReviewCallbackSuffix(cardID, confirmationRound), content)
+	turnID, supervisorCardID, _, err := enqueueSupervisorCallback(
+		ctx, tx, workspaceID, target, actorSourceID,
+		supervisorReviewCallbackSuffix(cardID, confirmationRound), content,
+	)
+	if err != nil || turnID == uuid.Nil {
+		return err
+	}
+	// 可信 Review 回调入队即自动登记一条持久跟进项，不依赖主聊天额外调用记录工具。
+	return openReviewFollowupTx(ctx, tx, workspaceID, target, supervisorCardID, turnID, confirmationRound, time.Now().UTC())
 }
 
 // decideSupervisorFailure 基于同一 Turn 下真实故障（failed / expired）的记录计算
@@ -179,12 +189,15 @@ func notifySupervisorFailure(
 		decision.AttemptNumber, supervisorProgressBudget, decision.SameCount,
 		decision.CircuitOpen, summary, action,
 	)
-	return enqueueSupervisorCallback(
+	_, _, _, err = enqueueSupervisorCallback(
 		ctx, tx, workspaceID, target, actorSourceID,
 		"attempt:"+attemptID.String(), content,
 	)
+	return err
 }
 
+// enqueueSupervisorCallback 解析目标主聊天后入队回调 Turn，返回实际回调 Turn、所在主聊天卡片与是否新建；
+// 重复回调（幂等命中）返回已有 Turn 且 created=false。
 func enqueueSupervisorCallback(
 	ctx context.Context,
 	tx *sqldb.Tx,
@@ -192,13 +205,18 @@ func enqueueSupervisorCallback(
 	target supervisorTarget,
 	actorSourceID uuid.UUID,
 	idempotencySuffix, content string,
-) error {
+) (uuid.UUID, uuid.UUID, bool, error) {
 	discussionID, err := supervisorDiscussionID(ctx, tx, workspaceID, target)
 	if err != nil || discussionID == uuid.Nil || discussionID == target.CardID {
-		return err
+		return uuid.Nil, uuid.Nil, false, err
 	}
-	_, _, err = enqueueSupervisorTurn(ctx, tx, workspaceID, target, discussionID, actorSourceID, idempotencySuffix, content)
-	return err
+	turnID, created, err := enqueueSupervisorTurn(
+		ctx, tx, workspaceID, target, discussionID, actorSourceID, idempotencySuffix, content,
+	)
+	if err != nil {
+		return uuid.Nil, uuid.Nil, false, err
+	}
+	return turnID, discussionID, created, nil
 }
 
 // enqueueSupervisorTurn 把一条系统回调 Turn 入队到已经解析好的目标 Discussion 卡片。

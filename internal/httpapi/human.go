@@ -32,7 +32,9 @@ func (api *API) mountHumanRoutes(r chi.Router) {
 	r.Patch("/projects/{projectID}", api.updateProject)
 	r.Get("/projects/{projectID}/cards", api.listProjectCards)
 	r.Get("/projects/{projectID}/cards/done", api.listProjectDoneCards)
+	r.Get("/projects/{projectID}/recent-chats", api.listProjectRecentChats)
 	r.Get("/projects/{projectID}/schedules", api.listProjectSchedules)
+	r.Get("/projects/{projectID}/overview", api.getProjectOverview)
 	r.Get("/projects/{projectID}/activity", api.listProjectActivity)
 	r.Get("/projects/{projectID}/activity/agents", api.listProjectActivityAgents)
 	r.Post("/projects/{projectID}/discussions", api.createDiscussion)
@@ -187,10 +189,10 @@ type cardResponse struct {
 	// PreferredReasoningEffort 是该卡会话级思考强度覆盖，空串表示跟随路由默认。
 	PreferredReasoningEffort string `json:"preferred_reasoning_effort"`
 	// ReasoningLevels 是当前生效模型可选的档位，输入框选择器只列这些值；为空表示该模型没有档位证据。
-	ReasoningLevels []string `json:"reasoning_levels,omitempty"`
-	PinnedAt                 *time.Time `json:"pinned_at,omitempty"`
-	NotificationsMuted       bool       `json:"notifications_muted"`
-	BuiltinAgentEnabled      bool       `json:"builtin_agent_enabled"`
+	ReasoningLevels     []string   `json:"reasoning_levels,omitempty"`
+	PinnedAt            *time.Time `json:"pinned_at,omitempty"`
+	NotificationsMuted  bool       `json:"notifications_muted"`
+	BuiltinAgentEnabled bool       `json:"builtin_agent_enabled"`
 	// CheckinCriteria 是 Ongoing 卡的巡检判定条件（自然语言），未配置时返回 null。
 	CheckinCriteria *string   `json:"checkin_criteria"`
 	CheckinDisabled bool      `json:"checkin_disabled"`
@@ -208,6 +210,16 @@ type cardResponse struct {
 	ManagedByRemoteChannelID       *string `json:"managed_by_remote_channel_id,omitempty"`
 	ManagedByRemoteChannelName     *string `json:"managed_by_remote_channel_name,omitempty"`
 	ManagedByRemoteChannelPlatform *string `json:"managed_by_remote_channel_platform,omitempty"`
+}
+
+// recentChatResponse 是「最近聊过」的一行：会话 + 本人最后那条可见消息。
+// MessageID/Sequence 指向 Timeline 里真实存在的事件，前端据此定位回原对话。
+type recentChatResponse struct {
+	CardID     string    `json:"card_id"`
+	MessageID  string    `json:"message_id"`
+	Sequence   int64     `json:"sequence"`
+	Preview    string    `json:"preview"`
+	OccurredAt time.Time `json:"occurred_at"`
 }
 
 func applyRemoteChannelBinding(resp *cardResponse, b store.RemoteChannelConversationBinding) {
@@ -573,6 +585,54 @@ func (api *API) listProjectDoneCards(w http.ResponseWriter, r *http.Request) {
 		TotalCount: totalCount,
 		HasMore:    int64(offset+len(doneCards)) < totalCount,
 	})
+}
+
+func (api *API) listProjectRecentChats(w http.ResponseWriter, r *http.Request) {
+	projectID, ok := parseUUIDParam(w, r, "projectID")
+	if !ok {
+		return
+	}
+	identity := identityFromRequest(r)
+
+	chats, err := api.store.ListProjectRecentChats(
+		r.Context(), identity.WorkspaceID, projectID, identity.SourceID, recentChatRowLimit,
+	)
+	if err != nil {
+		api.handleError(w, err)
+		return
+	}
+
+	response := make([]recentChatResponse, 0, len(chats))
+	for _, chat := range chats {
+		response = append(response, recentChatResponse{
+			CardID:     chat.CardID.String(),
+			MessageID:  chat.MessageID.String(),
+			Sequence:   chat.MessageSequence,
+			Preview:    recentChatPreview(chat.Content),
+			OccurredAt: chat.CreatedAt.Time,
+		})
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+// recentChatRowLimit 限制一次返回的会话数：快速切换只需要最近聊过的那一段，
+// 不做分页就不会因为项目卡片多而拉回大量正文。
+const recentChatRowLimit int32 = 60
+
+// recentChatPreviewMaxRunes 是列表预览的最大字符数，超出部分截断：
+// 列表只负责“一眼认出聊过什么”，全文点进去看。
+const recentChatPreviewMaxRunes = 120
+
+// recentChatPreview 把用户消息压成单行预览。
+// 折叠换行与连续空白，避免一条多段消息把列表行撑成多行；空白正文（例如只有附件）回落到空串，
+// 由前端展示占位说明，不猜测内容。
+func recentChatPreview(content string) string {
+	single := strings.Join(strings.Fields(content), " ")
+	runes := []rune(single)
+	if len(runes) <= recentChatPreviewMaxRunes {
+		return single
+	}
+	return strings.TrimSpace(string(runes[:recentChatPreviewMaxRunes-1])) + "…"
 }
 
 func (api *API) markCardRead(w http.ResponseWriter, r *http.Request) {
@@ -2112,11 +2172,11 @@ func cardToResponse(card db.Card) cardResponse {
 	response := cardResponse{
 		ID: card.ID.String(), ProjectID: card.ProjectID.String(), Kind: card.Kind,
 		Title: card.Title, Description: card.Description,
-		NotificationsMuted:  card.NotificationsMuted,
-		BuiltinAgentEnabled: card.BuiltinAgentEnabled,
-		CheckinDisabled:     card.CheckinDisabled,
+		NotificationsMuted:       card.NotificationsMuted,
+		BuiltinAgentEnabled:      card.BuiltinAgentEnabled,
+		CheckinDisabled:          card.CheckinDisabled,
 		PreferredReasoningEffort: card.PreferredReasoningEffort,
-		CreatedAt:           card.CreatedAt.Time, UpdatedAt: card.UpdatedAt.Time,
+		CreatedAt:                card.CreatedAt.Time, UpdatedAt: card.UpdatedAt.Time,
 	}
 	if card.CheckinCriteria.Valid && card.CheckinCriteria.String != "" {
 		criteria := card.CheckinCriteria.String

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import { formatRelativeTime } from "../../shared/lib/relative-time";
 import {
   DndContext,
   DragOverlay,
@@ -97,22 +98,6 @@ const laneAccentMap: Record<TodoState, { badge: string; activeTab: string; dot: 
   },
 };
 
-function formatRelativeTime(dateStr?: string) {
-  if (!dateStr) return "";
-  const date = new Date(dateStr);
-  const now = new Date();
-  const diffMs = now.getTime() - date.getTime();
-  if (Number.isNaN(diffMs)) return "";
-  const diffMins = Math.floor(diffMs / (1000 * 60));
-  const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
-  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-  if (diffMins < 5) return "刚刚";
-  if (diffMins < 60) return `${diffMins}m`;
-  if (diffHours < 24) return `${diffHours}h`;
-  if (diffDays === 1) return "昨天";
-  if (diffDays < 7) return `${diffDays}d`;
-  return `${date.getMonth() + 1}/${date.getDate()}`;
-}
 interface LaneBatchAcceptance {
   active: boolean;
   selectedIDs: ReadonlySet<string>;

@@ -41,6 +41,7 @@ import type {
   RemoteChannelRuntimeStatus,
   RemoteChannelTransport,
 } from "../../shared/api/types";
+import { RemoteChannelUndeliveredNotices } from "./RemoteChannelUndeliveredNotices";
 import { keys, queryClient } from "../../app/query";
 import {
   Badge,
@@ -1231,6 +1232,8 @@ export function RemoteChannelsSettings() {
                         <span className="break-all">{ch.last_error}</span>
                       </div>
                     )}
+
+                    <RemoteChannelUndeliveredNotices notices={ch.undelivered_notices} />
                   </div>
                 );
               })}

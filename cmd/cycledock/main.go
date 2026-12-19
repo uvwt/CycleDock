@@ -62,6 +62,11 @@ func main() {
 		logger.Error("configure stalled todo fallback discussion", "error", err)
 		os.Exit(1)
 	}
+	overviewRefreshSeconds, err := envPositiveInt("CYCLEDOCK_OVERVIEW_REFRESH_SECONDS", 60)
+	if err != nil {
+		logger.Error("configure overview refresh cadence", "error", err)
+		os.Exit(1)
+	}
 	retentionCfg, err := loadRetentionConfigFromEnv()
 	if err != nil {
 		logger.Error("configure db retention cleaner", "error", err)
@@ -290,6 +295,7 @@ func main() {
 		DisableBuiltInAgent:       !builtInAgentEnabled,
 		MaxConcurrent:             maxConcurrent,
 		MaxConcurrentPerWorkspace: maxPerWorkspace,
+		OverviewRefreshEvery:      time.Duration(overviewRefreshSeconds) * time.Second,
 		PublicBaseURL:             publicURL,
 		SessionService:            sessionService,
 		ArtifactService:           artifactService,

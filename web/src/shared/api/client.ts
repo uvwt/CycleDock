@@ -28,6 +28,7 @@ import type {
   NexusFleetResponse,
   Project,
   ProjectActivity,
+  ProjectOverview,
   ActivityAgent,
   ProjectSchedule,
   Provider,
@@ -38,6 +39,7 @@ import type {
   Workspace,
   DoneCardsPaged,
   CardTimelinePaged,
+  RecentChat,
   TraceOverview,
   TraceEventsResponse,
   ToolApproval,
@@ -159,10 +161,14 @@ export const api = {
     request<Project>(`/projects/${id}`, "PATCH", value),
   cards: (project: string, all = false) =>
     request<Card[]>(`/projects/${project}/cards${all ? "?all=true" : ""}`),
+  recentChats: (project: string) =>
+    request<RecentChat[]>(`/projects/${project}/recent-chats`),
   projectDoneCards: (project: string, limit = 30, offset = 0) =>
     request<DoneCardsPaged>(
       `/projects/${project}/cards/done?limit=${encodeURIComponent(String(limit))}&offset=${encodeURIComponent(String(offset))}`,
     ),
+  projectOverview: (project: string) =>
+    request<ProjectOverview>(`/projects/${project}/overview`),
   projectSchedules: (project: string) =>
     request<ProjectSchedule[]>(`/projects/${project}/schedules`),
   activityAgents: (project: string) =>

@@ -40,6 +40,22 @@ type remoteChannelDTO struct {
 	LastOutboundAt     *time.Time                  `json:"last_outbound_at,omitempty"`
 	CreatedAt          time.Time                   `json:"created_at"`
 	UpdatedAt          time.Time                   `json:"updated_at"`
+	// UndeliveredNotices 如实列出该通道近期未送达的通知：等待重试与最终未送达分开，
+	// 避免失败被静默跳过，也避免把没发出去的通知误报成已送达。
+	UndeliveredNotices []remoteChannelUndeliveredNoticeDTO `json:"undelivered_notices"`
+}
+
+type remoteChannelUndeliveredNoticeDTO struct {
+	ID            uuid.UUID                  `json:"id"`
+	Status        domain.ChannelNoticeStatus `json:"status"`
+	Reason        domain.ChannelNoticeReason `json:"reason"`
+	Label         string                     `json:"label"`
+	ItemCount     int                        `json:"item_count"`
+	Important     bool                       `json:"important"`
+	Attempts      int                        `json:"attempts"`
+	NextRetryAt   *time.Time                 `json:"next_retry_at,omitempty"`
+	FirstFailedAt time.Time                  `json:"first_failed_at"`
+	LastFailedAt  time.Time                  `json:"last_failed_at"`
 }
 
 type projectPrimaryPushRouteDTO struct {
@@ -116,6 +132,22 @@ func toRemoteChannelDTO(ch store.RemoteChannel) remoteChannelDTO {
 		LastOutboundAt:     ch.LastOutboundAt,
 		CreatedAt:          ch.CreatedAt,
 		UpdatedAt:          ch.UpdatedAt,
+		UndeliveredNotices: []remoteChannelUndeliveredNoticeDTO{},
+	}
+}
+
+func toRemoteChannelUndeliveredNoticeDTO(notice store.RemoteChannelUndeliveredNotice) remoteChannelUndeliveredNoticeDTO {
+	return remoteChannelUndeliveredNoticeDTO{
+		ID:            notice.ID,
+		Status:        notice.Status,
+		Reason:        notice.Reason,
+		Label:         notice.Label,
+		ItemCount:     notice.ItemCount,
+		Important:     notice.Important,
+		Attempts:      notice.Attempts,
+		NextRetryAt:   notice.NextRetryAt,
+		FirstFailedAt: notice.FirstFailedAt,
+		LastFailedAt:  notice.LastFailedAt,
 	}
 }
 
@@ -189,9 +221,20 @@ func (a *API) listRemoteChannels(w http.ResponseWriter, r *http.Request) {
 		a.handleError(w, err)
 		return
 	}
+	notices, err := a.store.ListRemoteChannelUndeliveredNotices(r.Context(), session.WorkspaceID)
+	if err != nil {
+		a.handleError(w, err)
+		return
+	}
+	noticesByChannel := make(map[uuid.UUID][]remoteChannelUndeliveredNoticeDTO, len(list))
+	for _, notice := range notices {
+		noticesByChannel[notice.ChannelID] = append(noticesByChannel[notice.ChannelID], toRemoteChannelUndeliveredNoticeDTO(notice))
+	}
 	items := make([]remoteChannelDTO, 0, len(list))
 	for _, ch := range list {
-		items = append(items, toRemoteChannelDTO(ch))
+		item := toRemoteChannelDTO(ch)
+		item.UndeliveredNotices = noticesByChannel[ch.ID]
+		items = append(items, item)
 	}
 	routeItems := make([]projectPrimaryPushRouteDTO, 0, len(routes))
 	for _, route := range routes {

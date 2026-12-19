@@ -74,6 +74,11 @@ type Dispatcher struct {
 	eventFailures   map[string]int
 	unboundLogged   map[uuid.UUID]bool
 
+	// 微信通道专用状态：主动推送额度冷却到何时、积压连续失败次数、最近写入的未送达账本状态。
+	weixinQuotaWait       map[uuid.UUID]time.Time
+	weixinBacklogFailures map[uuid.UUID]int
+	weixinLedger          map[uuid.UUID]weixinLedgerState
+
 	// changeWatermark 记录每个工作区已确认消费到的变更时间。
 	// 事件唤醒时只拉取水位之后真正发生变化的卡片；投递失败不推进水位，
 	// 让下一轮（含慢速兜底）重新覆盖同一批变更。
@@ -85,18 +90,21 @@ func NewDispatcher(st *store.Store, mgr *Manager, logger *slog.Logger, publicURL
 		logger = slog.Default()
 	}
 	return &Dispatcher{
-		store:           st,
-		manager:         mgr,
-		logger:          logger,
-		publicURL:       strings.TrimRight(strings.TrimSpace(publicURL), "/"),
-		backoffBase:     defaultDispatcherBackoffBase,
-		backoffMax:      defaultDispatcherBackoffMax,
-		maxEventRetries: defaultDispatcherMaxEventRetries,
-		nowFn:           time.Now,
-		channelBackoff:  make(map[uuid.UUID]*channelBackoffState),
-		eventFailures:   make(map[string]int),
-		unboundLogged:   make(map[uuid.UUID]bool),
-		changeWatermark: make(map[uuid.UUID]time.Time),
+		store:                 st,
+		manager:               mgr,
+		logger:                logger,
+		publicURL:             strings.TrimRight(strings.TrimSpace(publicURL), "/"),
+		backoffBase:           defaultDispatcherBackoffBase,
+		backoffMax:            defaultDispatcherBackoffMax,
+		maxEventRetries:       defaultDispatcherMaxEventRetries,
+		nowFn:                 time.Now,
+		channelBackoff:        make(map[uuid.UUID]*channelBackoffState),
+		eventFailures:         make(map[string]int),
+		unboundLogged:         make(map[uuid.UUID]bool),
+		weixinQuotaWait:       make(map[uuid.UUID]time.Time),
+		weixinBacklogFailures: make(map[uuid.UUID]int),
+		weixinLedger:          make(map[uuid.UUID]weixinLedgerState),
+		changeWatermark:       make(map[uuid.UUID]time.Time),
 	}
 }
 
@@ -465,14 +473,21 @@ func (d *Dispatcher) deliverTick(ctx context.Context, workspaces map[uuid.UUID]s
 		}
 
 		var deliverErr error
+		var deferred bool
 		switch ch.Role {
 		case domain.ChannelRoleMainChat:
 			key := store.ProjectPrimaryPushKey{WorkspaceID: ch.WorkspaceID, ProjectID: ch.ProjectID}
 			primaryID, hasPrimary := primaryByProject[key]
-			deliverErr = d.deliverMainChatChannel(ctx, ch, cards, hasPrimary && primaryID == ch.ID)
+			deferred, deliverErr = d.deliverMainChatChannel(ctx, ch, cards, hasPrimary && primaryID == ch.ID)
 		case domain.ChannelRoleScheduledPush:
-			deliverErr = d.deliverScheduledPushChannel(ctx, ch, cards)
+			deferred, deliverErr = d.deliverScheduledPushChannel(ctx, ch, cards)
 		default:
+			continue
+		}
+		if deferred {
+			// 微信通道有意暂缓：对话回复仍在进行或主动推送额度冷却中，本轮不发积压摘要。
+			// 水位保持不推进，下一轮重新扫描同一批变更，保证积压不丢也不重复。
+			holdWatermark[ch.WorkspaceID] = struct{}{}
 			continue
 		}
 		if deliverErr == nil {
@@ -971,14 +986,67 @@ func prioritizeMainChatCards(ch store.RemoteChannel, cards []cardSummary) []card
 	return reordered
 }
 
-func (d *Dispatcher) deliverMainChatChannel(ctx context.Context, ch store.RemoteChannel, cards []cardSummary, isPrimaryPush bool) error {
+// cardOutbound 统一维护「一张卡片 + 一条通道」的出站发送与游标推进：
+// 普通通道逐条即时发送并立刻落盘游标；微信通道把主动通知缓冲进本轮批次，
+// 由批次合并成一条摘要发送后再统一落盘，避免积压旧通知被逐条回灌刷屏。
+type cardOutbound struct {
+	d      *Dispatcher
+	ctx    context.Context
+	ch     store.RemoteChannel
+	card   cardSummary
+	cursor *store.RemoteChannelOutboundCursor
+	batch  *weixinOutboundBatch
+}
+
+// persist 落盘当前游标：微信批次里若该卡片还有待发通知，则把游标扣在批次里，等摘要送达后再统一落盘。
+func (o *cardOutbound) persist() error {
+	if o.batch == nil {
+		return o.d.persistCursor(o.ctx, *o.cursor)
+	}
+	return o.batch.finishCard(o.ctx, o.card.ID, *o.cursor)
+}
+
+// deliver 发送一条出站消息；返回 nil 表示已发送、已跳过或已进入待合并批次，调用方据此推进游标。
+func (o *cardOutbound) deliver(eventKey string, kind weixinNoticeKind, msg OutboundMessage) error {
+	if o.batch != nil && msg.Proactive {
+		o.batch.add(weixinNotice{
+			cardID:    o.card.ID,
+			cardTitle: o.card.Title,
+			eventKey:  eventKey,
+			kind:      kind,
+			text:      msg.Text,
+			cardURL:   msg.CardURL,
+		})
+		return nil
+	}
+	_, err := o.d.sendOutboundEvent(o.ctx, o.ch, o.card.ID, eventKey, msg)
+	return err
+}
+
+// deliverMainChatChannel 投递 main_chat 通道本轮的全部卡片事件。
+//
+// 返回 deferred=true 表示「有意暂缓」：微信通道的积压主动通知需要先让位给用户来信的对话回复，
+// 或正处在主动推送额度冷却期。此时游标不推进、变更水位保持，下一轮重新扫描同一批变更。
+func (d *Dispatcher) deliverMainChatChannel(
+	ctx context.Context,
+	ch store.RemoteChannel,
+	cards []cardSummary,
+	isPrimaryPush bool,
+) (bool, error) {
 	cards = prioritizeMainChatCards(ch, cards)
+	batch := newWeixinOutboundBatch(d, ch)
 	var firstCardErr error
 	for _, card := range cards {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return false, ctx.Err()
 		}
-		if err := d.deliverMainChatCard(ctx, ch, card, isPrimaryPush); err != nil {
+		// 微信通道里除通道自己的用户来信讨论卡外，其余卡片产出的都是主动通知。
+		// 对话回复还没发完就先压住积压摘要，避免「摘要先到、真正回复后到」。
+		if batch != nil && firstCardErr == nil && !isChannelConversationCard(ch, card) && d.weixinBacklogBlocked(ctx, ch) {
+			return true, nil
+		}
+		sink := &cardOutbound{d: d, ctx: ctx, ch: ch, card: card, batch: batch}
+		if err := d.deliverMainChatCard(sink, isPrimaryPush); err != nil {
 			d.logger.Warn("deliver main_chat card failed",
 				"channel_id", ch.ID, "card_id", card.ID, "err", err)
 			if firstCardErr == nil {
@@ -987,16 +1055,27 @@ func (d *Dispatcher) deliverMainChatChannel(ctx context.Context, ch store.Remote
 			// 微信 ret=-2 限流惩罚一旦触发，立即中止本轮该通道其余卡片发送，
 			// 避免同一轮内连打多张卡片把网关惩罚窗口继续拉长。
 			if errors.Is(err, ErrWeixinSendThrottled) {
-				return err
+				return false, err
 			}
 			// 单张卡片失败不中断其它卡片已就绪事件的投递；已发送的游标也已经逐条落盘。
 			continue
 		}
 	}
-	return firstCardErr
+	if firstCardErr != nil {
+		// 有卡片失败时本轮不合并发送积压：已扣住的游标留给下一轮重扫，避免与重试中的消息重复。
+		return false, firstCardErr
+	}
+	return d.flushWeixinBacklog(ctx, batch)
 }
 
-func (d *Dispatcher) deliverMainChatCard(ctx context.Context, ch store.RemoteChannel, card cardSummary, isPrimaryPush bool) error {
+// isChannelConversationCard 判断卡片是否是这条通道专属的用户来信讨论卡。
+func isChannelConversationCard(ch store.RemoteChannel, card cardSummary) bool {
+	return ch.ConversationCardID.Valid && card.ID == ch.ConversationCardID.UUID
+}
+
+func (d *Dispatcher) deliverMainChatCard(sink *cardOutbound, isPrimaryPush bool) error {
+	ch, card, ctx := sink.ch, sink.card, sink.ctx
+
 	cursor, exists, err := d.store.GetChannelOutboundCursor(ctx, ch.WorkspaceID, ch.ID, card.ID)
 	if err != nil {
 		return err
@@ -1008,9 +1087,10 @@ func (d *Dispatcher) deliverMainChatCard(ctx context.Context, ch store.RemoteCha
 			return err
 		}
 	}
+	sink.cursor = &cursor
 
 	cardURL := ChannelCardURL(d.publicURL, card.ProjectID, card.ID)
-	isOwnConversation := ch.ConversationCardID.Valid && card.ID == ch.ConversationCardID.UUID
+	isOwnConversation := isChannelConversationCard(ch, card)
 
 	// 1. 本通道专属讨论卡或项目主聊天的回复气泡：
 	// - 专属讨论卡（isOwnConversation）：放开多气泡推送（含 end_turn=false 正常用户可见气泡），按序全量回推且不附带冗余卡片链接；
@@ -1033,7 +1113,7 @@ func (d *Dispatcher) deliverMainChatCard(ctx context.Context, ch store.RemoteCha
 				}
 				if err := json.Unmarshal(ev.Message, &payload); err != nil {
 					cursor.LastMessageSeq = ev.Seq
-					if saveErr := d.persistCursor(ctx, cursor); saveErr != nil {
+					if saveErr := sink.persist(); saveErr != nil {
 						return saveErr
 					}
 					continue
@@ -1050,7 +1130,7 @@ func (d *Dispatcher) deliverMainChatCard(ctx context.Context, ch store.RemoteCha
 						break
 					}
 					cursor.LastMessageSeq = ev.Seq
-					if saveErr := d.persistCursor(ctx, cursor); saveErr != nil {
+					if saveErr := sink.persist(); saveErr != nil {
 						return saveErr
 					}
 					continue
@@ -1059,14 +1139,14 @@ func (d *Dispatcher) deliverMainChatCard(ctx context.Context, ch store.RemoteCha
 				// 防止后续切为主推通道时将此前积压的主聊天消息一次性灌爆。
 				if !isOwnConversation && !isPrimaryPush {
 					cursor.LastMessageSeq = ev.Seq
-					if saveErr := d.persistCursor(ctx, cursor); saveErr != nil {
+					if saveErr := sink.persist(); saveErr != nil {
 						return saveErr
 					}
 					continue
 				}
 				if !shouldDeliverChannelMessageBubble(isOwnConversation, payload.EndTurn, payload.Type) {
 					cursor.LastMessageSeq = ev.Seq
-					if saveErr := d.persistCursor(ctx, cursor); saveErr != nil {
+					if saveErr := sink.persist(); saveErr != nil {
 						return saveErr
 					}
 					continue
@@ -1079,7 +1159,7 @@ func (d *Dispatcher) deliverMainChatCard(ctx context.Context, ch store.RemoteCha
 					}
 					if !shouldDeliverMainChatMessage(ch.ID, ch.MirrorWebMessages, ev.AttemptID.Valid, turnOrigin, foundOrigin) {
 						cursor.LastMessageSeq = ev.Seq
-						if saveErr := d.persistCursor(ctx, cursor); saveErr != nil {
+						if saveErr := sink.persist(); saveErr != nil {
 							return saveErr
 						}
 						continue
@@ -1096,7 +1176,7 @@ func (d *Dispatcher) deliverMainChatCard(ctx context.Context, ch store.RemoteCha
 				body = appendOutboundImageLinks(body, payload.Alt, payload.Images)
 				if body == "" {
 					cursor.LastMessageSeq = ev.Seq
-					if saveErr := d.persistCursor(ctx, cursor); saveErr != nil {
+					if saveErr := sink.persist(); saveErr != nil {
 						return saveErr
 					}
 					continue
@@ -1108,14 +1188,14 @@ func (d *Dispatcher) deliverMainChatCard(ctx context.Context, ch store.RemoteCha
 				}
 				// 日常对话回复与主聊天单向镜像均保持干净纯文本，不再末尾拼接冗余「查看卡片：https://...」。
 				eventKey := fmt.Sprintf("msg:%s:%s:%d", ch.ID, card.ID, ev.Seq)
-				if _, err := d.sendOutboundEvent(ctx, ch, card.ID, eventKey, OutboundMessage{
+				if err := sink.deliver(eventKey, weixinNoticeMainChat, OutboundMessage{
 					Text:      outText,
 					Proactive: isProactive,
 				}); err != nil {
 					return err
 				}
 				cursor.LastMessageSeq = ev.Seq
-				if saveErr := d.persistCursor(ctx, cursor); saveErr != nil {
+				if saveErr := sink.persist(); saveErr != nil {
 					return saveErr
 				}
 			}
@@ -1124,7 +1204,7 @@ func (d *Dispatcher) deliverMainChatCard(ctx context.Context, ch store.RemoteCha
 		// 推进 comment 游标但不回传人类评论原文（即便开启 mirror_web_messages 也只推 AI 最终回复）。
 		if comments, err := d.listCardEventsAfter(ctx, ch.WorkspaceID, card.ID, string(domain.EventTypeComment), cursor.LastCommentSeq); err == nil && len(comments) > 0 {
 			cursor.LastCommentSeq = comments[len(comments)-1].Seq
-			if saveErr := d.persistCursor(ctx, cursor); saveErr != nil {
+			if saveErr := sink.persist(); saveErr != nil {
 				return saveErr
 			}
 		}
@@ -1143,7 +1223,7 @@ func (d *Dispatcher) deliverMainChatCard(ctx context.Context, ch store.RemoteCha
 					if !(card.Kind == domain.CardKindTodo && handledByChannel) {
 						text := fmt.Sprintf("【待验收】%s 已进入 Review，请及时核查确认。", card.Title)
 						eventKey := fmt.Sprintf("status:%s:%s:%d", ch.ID, card.ID, ev.Seq)
-						if _, err := d.sendOutboundEvent(ctx, ch, card.ID, eventKey, OutboundMessage{
+						if err := sink.deliver(eventKey, weixinNoticeReview, OutboundMessage{
 							Text:      text,
 							CardURL:   cardURL,
 							Proactive: true,
@@ -1154,7 +1234,7 @@ func (d *Dispatcher) deliverMainChatCard(ctx context.Context, ch store.RemoteCha
 				}
 			}
 			cursor.LastStatusSeq = ev.Seq
-			if saveErr := d.persistCursor(ctx, cursor); saveErr != nil {
+			if saveErr := sink.persist(); saveErr != nil {
 				return saveErr
 			}
 		}
@@ -1174,7 +1254,7 @@ func (d *Dispatcher) deliverMainChatCard(ctx context.Context, ch store.RemoteCha
 					}
 					text := fmt.Sprintf("【执行异常】%s 执行失败/超时：%s", card.Title, reason)
 					eventKey := fmt.Sprintf("attempt:%s:%s:%s:%s", ch.ID, card.ID, attemptID, status)
-					if _, err := d.sendOutboundEvent(ctx, ch, card.ID, eventKey, OutboundMessage{
+					if err := sink.deliver(eventKey, weixinNoticeFailure, OutboundMessage{
 						Text:      text,
 						CardURL:   cardURL,
 						Proactive: true,
@@ -1185,7 +1265,7 @@ func (d *Dispatcher) deliverMainChatCard(ctx context.Context, ch store.RemoteCha
 			}
 			cursor.LastAttemptID = uuid.NullUUID{UUID: attemptID, Valid: true}
 			cursor.LastAttemptStatus = status
-			if saveErr := d.persistCursor(ctx, cursor); saveErr != nil {
+			if saveErr := sink.persist(); saveErr != nil {
 				return saveErr
 			}
 		}
@@ -1198,7 +1278,7 @@ func (d *Dispatcher) deliverMainChatCard(ctx context.Context, ch store.RemoteCha
 			if isPrimaryPush {
 				text := fmt.Sprintf("【安全审批挂起】%s 请求执行受保护工具 `%s`：%s", card.Title, toolName, strings.TrimSpace(reason))
 				eventKey := fmt.Sprintf("approval:%s:%s:%s", ch.ID, card.ID, approvalID)
-				if _, err := d.sendOutboundEvent(ctx, ch, card.ID, eventKey, OutboundMessage{
+				if err := sink.deliver(eventKey, weixinNoticeApproval, OutboundMessage{
 					Text:      text,
 					CardURL:   cardURL,
 					Proactive: !isOwnConversation,
@@ -1207,7 +1287,7 @@ func (d *Dispatcher) deliverMainChatCard(ctx context.Context, ch store.RemoteCha
 				}
 			}
 			cursor.LastApprovalID = uuid.NullUUID{UUID: approvalID, Valid: true}
-			if saveErr := d.persistCursor(ctx, cursor); saveErr != nil {
+			if saveErr := sink.persist(); saveErr != nil {
 				return saveErr
 			}
 		}
@@ -1216,11 +1296,12 @@ func (d *Dispatcher) deliverMainChatCard(ctx context.Context, ch store.RemoteCha
 	return nil
 }
 
-func (d *Dispatcher) deliverScheduledPushChannel(ctx context.Context, ch store.RemoteChannel, cards []cardSummary) error {
+func (d *Dispatcher) deliverScheduledPushChannel(ctx context.Context, ch store.RemoteChannel, cards []cardSummary) (bool, error) {
+	batch := newWeixinOutboundBatch(d, ch)
 	var firstCardErr error
 	for _, card := range cards {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return false, ctx.Err()
 		}
 		if card.Kind != domain.CardKindOngoing {
 			continue
@@ -1228,22 +1309,32 @@ func (d *Dispatcher) deliverScheduledPushChannel(ctx context.Context, ch store.R
 		if ch.TargetCardID.Valid && card.ID != ch.TargetCardID.UUID {
 			continue
 		}
-		if err := d.deliverScheduledPushCard(ctx, ch, card); err != nil {
+		// 微信通道：额度冷却期不投递积压，把主动推送额度让给额度恢复后的合并补发。
+		if batch != nil && firstCardErr == nil && d.weixinBacklogBlocked(ctx, ch) {
+			return true, nil
+		}
+		sink := &cardOutbound{d: d, ctx: ctx, ch: ch, card: card, batch: batch}
+		if err := d.deliverScheduledPushCard(sink); err != nil {
 			d.logger.Warn("deliver scheduled_push card failed",
 				"channel_id", ch.ID, "card_id", card.ID, "err", err)
 			if firstCardErr == nil {
 				firstCardErr = err
 			}
 			if errors.Is(err, ErrWeixinSendThrottled) {
-				return err
+				return false, err
 			}
 			continue
 		}
 	}
-	return firstCardErr
+	if firstCardErr != nil {
+		return false, firstCardErr
+	}
+	return d.flushWeixinBacklog(ctx, batch)
 }
 
-func (d *Dispatcher) deliverScheduledPushCard(ctx context.Context, ch store.RemoteChannel, card cardSummary) error {
+func (d *Dispatcher) deliverScheduledPushCard(sink *cardOutbound) error {
+	ch, card, ctx := sink.ch, sink.card, sink.ctx
+
 	cursor, exists, err := d.store.GetChannelOutboundCursor(ctx, ch.WorkspaceID, ch.ID, card.ID)
 	if err != nil {
 		return err
@@ -1254,6 +1345,7 @@ func (d *Dispatcher) deliverScheduledPushCard(ctx context.Context, ch store.Remo
 			return err
 		}
 	}
+	sink.cursor = &cursor
 
 	cardURL := ChannelCardURL(d.publicURL, card.ProjectID, card.ID)
 
@@ -1270,7 +1362,7 @@ func (d *Dispatcher) deliverScheduledPushCard(ctx context.Context, ch store.Remo
 					outURL = cardURL
 				}
 				eventKey := fmt.Sprintf("checkin:%s:%s:%d", ch.ID, card.ID, ev.Seq)
-				if _, err := d.sendOutboundEvent(ctx, ch, card.ID, eventKey, OutboundMessage{
+				if err := sink.deliver(eventKey, weixinNoticeCheckin, OutboundMessage{
 					Text:      text,
 					CardURL:   outURL,
 					Proactive: true,
@@ -1279,7 +1371,7 @@ func (d *Dispatcher) deliverScheduledPushCard(ctx context.Context, ch store.Remo
 				}
 			}
 			cursor.LastCheckinSeq = ev.Seq
-			if saveErr := d.persistCursor(ctx, cursor); saveErr != nil {
+			if saveErr := sink.persist(); saveErr != nil {
 				return saveErr
 			}
 		}
@@ -1305,7 +1397,7 @@ func (d *Dispatcher) deliverScheduledPushCard(ctx context.Context, ch store.Remo
 						break
 					}
 					cursor.LastMessageSeq = ev.Seq
-					if saveErr := d.persistCursor(ctx, cursor); saveErr != nil {
+					if saveErr := sink.persist(); saveErr != nil {
 						return saveErr
 					}
 					continue
@@ -1320,7 +1412,7 @@ func (d *Dispatcher) deliverScheduledPushCard(ctx context.Context, ch store.Remo
 					if body != "" {
 						text := fmt.Sprintf("【定时任务汇报】%s\n%s", card.Title, body)
 						eventKey := fmt.Sprintf("sched_msg:%s:%s:%d", ch.ID, card.ID, ev.Seq)
-						if _, err := d.sendOutboundEvent(ctx, ch, card.ID, eventKey, OutboundMessage{
+						if err := sink.deliver(eventKey, weixinNoticeSchedule, OutboundMessage{
 							Text:      text,
 							Proactive: true,
 						}); err != nil {
@@ -1330,7 +1422,7 @@ func (d *Dispatcher) deliverScheduledPushCard(ctx context.Context, ch store.Remo
 				}
 			}
 			cursor.LastMessageSeq = ev.Seq
-			if saveErr := d.persistCursor(ctx, cursor); saveErr != nil {
+			if saveErr := sink.persist(); saveErr != nil {
 				return saveErr
 			}
 		}
@@ -1346,7 +1438,7 @@ func (d *Dispatcher) deliverScheduledPushCard(ctx context.Context, ch store.Remo
 				}
 				text := fmt.Sprintf("【定时任务异常】%s 执行失败/超时：%s", card.Title, reason)
 				eventKey := fmt.Sprintf("sched_attempt:%s:%s:%s:%s", ch.ID, card.ID, attemptID, status)
-				if _, err := d.sendOutboundEvent(ctx, ch, card.ID, eventKey, OutboundMessage{
+				if err := sink.deliver(eventKey, weixinNoticeFailure, OutboundMessage{
 					Text:      text,
 					CardURL:   cardURL,
 					Proactive: true,
@@ -1356,7 +1448,7 @@ func (d *Dispatcher) deliverScheduledPushCard(ctx context.Context, ch store.Remo
 			}
 			cursor.LastAttemptID = uuid.NullUUID{UUID: attemptID, Valid: true}
 			cursor.LastAttemptStatus = status
-			if saveErr := d.persistCursor(ctx, cursor); saveErr != nil {
+			if saveErr := sink.persist(); saveErr != nil {
 				return saveErr
 			}
 		}
@@ -1365,8 +1457,6 @@ func (d *Dispatcher) deliverScheduledPushCard(ctx context.Context, ch store.Remo
 	return nil
 }
 
-// appendOutboundImageLinks 将 reply_message.images 拼入远程通道的纯文本出站消息，
-// 避免纯图片气泡（content 为空、images 非空）在 Telegram / Discord 等通道中被静默跳过。
 func appendOutboundImageLinks(body, alt string, images []string) string {
 	var clean []string
 	for _, raw := range images {
