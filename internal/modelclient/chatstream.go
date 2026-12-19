@@ -12,7 +12,9 @@ import (
 type chatStreamDelta struct {
 	Model   string `json:"model"`
 	Choices []struct {
-		Delta struct {
+		// FinishReason 出现在收尾分片；聚合后用于区分正常结束与被输出上限截断。
+		FinishReason string `json:"finish_reason"`
+		Delta        struct {
 			Content          string `json:"content"`
 			ReasoningContent string `json:"reasoning_content"`
 			Reasoning        string `json:"reasoning"`
@@ -44,6 +46,7 @@ func readChatStream(reader io.Reader, onDelta func(string), onToolCall func(Tool
 	calls := make(map[int]*ToolCall)
 	var usage *TokenUsage
 	var responseModel string
+	var finishReason string
 	for scanner.Scan() {
 		line := scanner.Text()
 		bytesRead += int64(len(line) + 1)
@@ -72,6 +75,9 @@ func readChatStream(reader io.Reader, onDelta func(string), onToolCall func(Tool
 			usage = parsed
 		}
 		for _, choice := range packet.Choices {
+			if trimmed := strings.TrimSpace(choice.FinishReason); trimmed != "" {
+				finishReason = trimmed
+			}
 			// 思考增量仅在当前 Turn 内存态收集用于后续工具轮次透传，绝不转发到前端正文流。
 			if choice.Delta.ReasoningContent != "" {
 				reasoningContent.WriteString(choice.Delta.ReasoningContent)
@@ -126,6 +132,7 @@ func readChatStream(reader io.Reader, onDelta func(string), onToolCall func(Tool
 		Reasoning:     buildChatReasoning(reasoningContent.String(), reasoningText.String()),
 		Usage:         usage,
 		ResponseModel: responseModel,
+		FinishReason:  finishReason,
 	}
 	for _, i := range indices {
 		call := calls[i]
