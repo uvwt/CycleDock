@@ -66,12 +66,17 @@ export function applyCardStreamEvent(
     // 下一次执行可以接替运行状态，但不能撤回用户已经看见的正文。
     const previous = [...(live?.previous || [])];
     if (live && live.attemptID !== event.attempt_id) {
-      const replies = live.replies.filter((reply) => !reply.eventID);
+      // 已提交（带 eventID）的正文也随上一轮保留：正式消息可能因为时间线刷新延迟
+      // 还没出现在事件列表里，此时不能因下一轮开始就把已显示的气泡撤掉。
+      // 未提交的正文仍标为失败；已提交的保持原样，等正式事件上屏后再由待显示筛选撤下。
+      const replies = live.replies.map((reply) =>
+        reply.eventID ? reply : { ...reply, failed: true },
+      );
       if (replies.length)
         previous.push({
           attemptID: live.attemptID,
           startedAt: live.startedAt,
-          replies: replies.map((reply) => ({ ...reply, failed: true })),
+          replies,
         });
     }
     return {

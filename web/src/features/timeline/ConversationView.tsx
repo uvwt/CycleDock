@@ -70,9 +70,19 @@ import {
 import { BubbleRetryMenu } from "./BubbleRetryMenu";
 import { RichText } from "./RichText";
 import {
+  computeLatestVisibleMessageSequence,
   resolveUnreadDividerPlacement,
   shouldShowUnreadPill,
 } from "./unreadDivider";
+import {
+  countUnseenBelow,
+  latestJumpCopy,
+  resolveScrollAffordances,
+} from "./latestJump";
+import {
+  computeRevealThrough,
+  selectPendingReplies,
+} from "./streamHandoff";
 import { ToolApprovalCard } from "./ToolApprovalCard";
 import {
   MessageAttachmentGrid,
@@ -1611,6 +1621,12 @@ export function ConversationView({
   const unreadDividerElRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [showLatest, setShowLatest] = useState(false);
+  // 用户离开底部那一刻已看到的最新消息序号；下方新到条数由它推导，回到底部即清空。
+  // 口径与未读分隔符一致（只算 comment / message），不会把上方历史未读算成下方新消息。
+  const [belowBaseline, setBelowBaseline] = useState<number | null>(null);
+  // 平滑回到最新途中：不要把还没有到底的中间状态又当成「用户在看历史」。
+  const jumpingToLatestRef = useRef(false);
+  const jumpFallbackTimerRef = useRef<number | null>(null);
   // 记录本次会话里已经被用户「看过」的未读水位线：点浮标跳转或自己滚到未读起点时写入。
   // 与水位线值比较而不是布尔标记，新一段未读到来自动重新出现浮标，也免去切卡时的显式重置。
   const [seenUnreadAnchor, setSeenUnreadAnchor] = useState<number | null>(null);
@@ -1651,47 +1667,37 @@ export function ConversationView({
       (event) => !pendingEventIDs.has(event.id),
     );
   }, [events, pendingTurns, executions]);
-  const outputs = [
-    ...(live?.previous || []).filter((item) =>
-      executions.some((attempt) => attempt.id === item.attemptID),
-    ),
-    ...(live ? [live] : []),
-  ];
+  // 上一轮的输出即便还没进入 REST 执行历史也先保留：正文只要还没出现在已放出的时间线上，
+  // 就要继续显示原气泡；正式事件上屏后再由 selectPendingReplies 过滤掉，避免跨轮空窗。
+  const liveOutputs = [...(live?.previous || []), ...(live ? [live] : [])];
   // 预览转正式消息后仍保留原 key；SSE 重连或下一轮开始也不能重建已显示的气泡。
   const [previewKeys, setPreviewKeys] = useState(
     () => new Map<string, string>(),
   );
-  const newBindings = (live?.replies || []).filter(
-    (reply) => reply.eventID && !previewKeys.has(reply.eventID),
-  );
+  // 已落库的回复 id 绑定来自当前与上一轮输出：新一轮接替时旧气泡的原位身份不能丢。
+  const newBindings = liveOutputs
+    .flatMap((output) => output.replies)
+    .filter((reply) => reply.eventID && !previewKeys.has(reply.eventID));
   if (newBindings.length > 0) {
     const nextKeys = new Map(previewKeys);
     for (const reply of newBindings) nextKeys.set(reply.eventID!, reply.id);
     setPreviewKeys(nextKeys);
   }
-  const revealThrough = orderedEvents.reduce(
-    (sequence, event) =>
-      previewKeys.has(event.id) ||
-      outputs.some(
-        (output) =>
-          output.attemptID === event.attempt_id &&
-          output.replies.some(
-            (reply) => reply.id === event.message?.preview_id,
-          ),
-      )
-        ? Math.max(sequence, event.sequence)
-        : sequence,
-    0,
+  const revealThrough = computeRevealThrough(
+    orderedEvents,
+    previewKeys,
+    liveOutputs,
   );
   const { visibleEvents: sortedEvents, historyThrough, historyIDs } =
     usePacedTimeline(orderedEvents, revealThrough);
-  const pendingReplies = (live?.replies || []).filter(
-    (reply) =>
-      !orderedEvents.some(
-        (event) =>
-          event.id === reply.eventID || event.message?.preview_id === reply.id,
-      ),
+  const outputs = liveOutputs.filter(
+    (output) =>
+      executions.some((attempt) => attempt.id === output.attemptID) ||
+      selectPendingReplies(output.replies, sortedEvents).length > 0,
   );
+  // 临时流式气泡只在「正式消息已经出现在屏幕上」之后才撤掉：
+  // 若按全量事件撤除，正式消息还要按节奏逐条放出，两者之间就会出现空窗。
+  const pendingReplies = selectPendingReplies(live?.replies || [], sortedEvents);
   const rows = sortedEvents.map((event) => {
     const preview = event.message?.preview
       ? outputs
@@ -1723,14 +1729,7 @@ export function ConversationView({
     const execution = executions.find(
       (attempt) => attempt.id === output.attemptID,
     );
-    const replies = output.replies.filter(
-      (reply) =>
-        !orderedEvents.some(
-          (event) =>
-            event.id === reply.eventID ||
-            event.message?.preview_id === reply.id,
-        ),
-    );
+    const replies = selectPendingReplies(output.replies, sortedEvents);
     const historical =
       output.attemptID !== live?.attemptID ||
       ["cancelled", "superseded"].includes(execution?.status || "");
@@ -1784,6 +1783,20 @@ export function ConversationView({
   const unreadPillLabel = t("查看未读 {{count}} 条消息", {
     count: unreadPillCount,
   });
+  const latestMessageSequence = computeLatestVisibleMessageSequence(displayEvents);
+  const unseenBelowCount =
+    showLatest && belowBaseline !== null
+      ? countUnseenBelow(displayEvents, belowBaseline)
+      : 0;
+  const { showLatestJump, showUnreadPill: showUnreadPillEntry } =
+    resolveScrollAffordances({
+      nearBottom: !showLatest,
+      unreadPillVisible: showUnreadPill,
+    });
+  const latestJumpLabelText = (() => {
+    const copy = latestJumpCopy(unseenBelowCount);
+    return t(copy.key, { count: copy.count });
+  })();
 
   const groupStarts = new Set<string>();
   const statusByHeader = new Map<string, Attempt[]>();
@@ -2249,23 +2262,86 @@ export function ConversationView({
     void handleJumpToEvent(placement.targetEventID);
   };
 
+  const clearJumpFallback = () => {
+    if (jumpFallbackTimerRef.current !== null) {
+      window.clearTimeout(jumpFallbackTimerRef.current);
+      jumpFallbackTimerRef.current = null;
+    }
+  };
+
+  // 真正落到时间线最底部的一条：贴底后恢复吸底跟随，并取消「回到最新消息」。
+  const finishJumpToLatest = () => {
+    clearJumpFallback();
+    const element = list.current;
+    if (element) {
+      element.scrollTop = element.scrollHeight;
+    }
+    jumpingToLatestRef.current = false;
+    stick.current = true;
+    setBelowBaseline(null);
+    setShowLatest(false);
+    onNearBottomChangeRef.current?.(true);
+  };
+
+  // 右下角「回到最新消息」：一次点击落到最新一条并恢复底部跟随，而不是跳到第一条未读。
+  const handleJumpToLatest = () => {
+    const element = list.current;
+    if (!element) return;
+    jumpingToLatestRef.current = true;
+    stick.current = true;
+    setBelowBaseline(null);
+    setShowLatest(false);
+    onNearBottomChangeRef.current?.(true);
+    element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
+    if ("onscrollend" in element) {
+      element.addEventListener("scrollend", finishJumpToLatest, { once: true });
+    }
+    // 兜底：个别浏览器不发 scrollend 时也要真正贴底并恢复跟随。
+    clearJumpFallback();
+    jumpFallbackTimerRef.current = window.setTimeout(() => {
+      jumpFallbackTimerRef.current = null;
+      if (jumpingToLatestRef.current) {
+        finishJumpToLatest();
+      }
+    }, 800);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (jumpFallbackTimerRef.current !== null) {
+        window.clearTimeout(jumpFallbackTimerRef.current);
+      }
+    };
+  }, []);
+
   function onScroll() {
     const element = list.current;
     if (!element) return;
     if (desktopSelectionPopover) {
       setDesktopSelectionPopover(null);
     }
-    if (element.scrollTop < 60 && hasMoreBefore && !loadingMoreBefore && onLoadMoreBefore) {
-      handleLoadMoreBefore();
-    }
     const distanceToBottom =
       element.scrollHeight - element.scrollTop - element.clientHeight;
     const nearBottom = distanceToBottom < 100;
+    // 平滑滚回最新途中还没到底：不把中间态当成「用户在看历史」，否则按钮会闪一下又冒出来。
+    if (jumpingToLatestRef.current && !nearBottom) {
+      return;
+    }
+    if (element.scrollTop < 60 && hasMoreBefore && !loadingMoreBefore && onLoadMoreBefore) {
+      handleLoadMoreBefore();
+    }
     stick.current = nearBottom;
     onNearBottomChangeRef.current?.(nearBottom);
     // 用户自己滚到未读起点时同样算看过，浮标立即消失。
     if (showUnreadPill && isUnreadStartVisible()) {
       setSeenUnreadAnchor(unreadDividerAfterSequence ?? null);
+    }
+    if (nearBottom) {
+      // 回到底部：取消向下提示，并把「下方新消息」基准清掉。
+      setBelowBaseline(null);
+    } else if (belowBaseline === null) {
+      // 刚离开底部：此刻的最新消息序号就是用户已经看到的位置。
+      setBelowBaseline(latestMessageSequence);
     }
     setShowLatest((prev) => {
       const next = !nearBottom;
@@ -2273,27 +2349,17 @@ export function ConversationView({
     });
   }
 
-  // 浮层统一避让输入区：CardPage 传入输入区高度时贴在它上方，主聊天浮窗与桌面端用固定底部间距。
-  const floatingBottomStyle =
-    bottomInsetPx !== undefined
-      ? {
-          bottom: `${bottomInsetPx <= 24 ? 16 : Math.max(88, bottomInsetPx + 8)}px`,
-        }
-      : undefined;
-  const floatingBottomClass =
-    bottomInsetPx !== undefined ? "" : compact ? "bottom-4" : "bottom-24";
-  // 未读浮标额外抬高一个聊天入口浮球的高度：右下角固定的聊天入口是拖拽浮球，
-  // 与输入区上沿同一水平带，不避开就会把「查看未读 N 条消息」压掉半截。
-  const unreadPillBottomStyle =
+  // 右下角入口统一避让输入区，并抬高一个聊天入口浮球的高度：右下角固定的聊天入口是拖拽浮球，
+  // 与输入区上沿同一水平带，不避开就会把按钮压掉半截。
+  // 「查看未读 N 条消息」与「回到最新消息」共用同一条右边缘竖向排布，各自占一行，不会互相重叠。
+  const floatingStackStyle =
     bottomInsetPx !== undefined
       ? {
           bottom: `${(bottomInsetPx <= 24 ? 16 : Math.max(88, bottomInsetPx + 8)) + 56}px`,
         }
       : undefined;
-  const unreadPillBottomClass =
+  const floatingStackClass =
     bottomInsetPx !== undefined ? "" : compact ? "bottom-20" : "bottom-24";
-  // 有未读浮标时右侧已经提供了明确的跳转入口，不再同时叠一个居中的「跳到最新」箭头。
-  const showLatestFab = showLatest && !showUnreadPill;
 
   return (
     <div className="relative z-0 flex min-h-0 w-full flex-1 flex-col">
@@ -2637,49 +2703,41 @@ export function ConversationView({
         />
       </ChatMessageList>
 
-      {showUnreadPill && (
+      {(showUnreadPillEntry || showLatestJump) && (
         <div
-          style={unreadPillBottomStyle}
-          className={`pointer-events-none absolute inset-x-0 z-10 flex justify-end px-3 ${unreadPillBottomClass}`}
+          style={floatingStackStyle}
+          data-testid="scroll-jump-stack"
+          className={`pointer-events-none absolute right-0 z-10 flex flex-col items-end gap-2 px-3 ${floatingStackClass}`}
         >
-          <button
-            type="button"
-            data-testid="unread-jump-fab"
-            title={unreadPillLabel}
-            aria-label={unreadPillLabel}
-            onClick={handleJumpToFirstUnread}
-            className="pointer-events-auto inline-flex max-w-full items-center gap-1.5 rounded-full border border-primary/30 bg-surface px-3 py-1.5 text-xs font-medium text-primary shadow-md backdrop-blur-sm transition hover:bg-primary/10 active:scale-95 dark:border-sky-400/40 dark:text-sky-300"
-          >
-            <ArrowUp className="size-3.5 shrink-0" />
-            <span className="truncate">{unreadPillLabel}</span>
-          </button>
+          {showUnreadPillEntry && (
+            <button
+              type="button"
+              data-testid="unread-jump-fab"
+              title={unreadPillLabel}
+              aria-label={unreadPillLabel}
+              onClick={handleJumpToFirstUnread}
+              className="pointer-events-auto inline-flex max-w-full items-center gap-1.5 rounded-full border border-primary/30 bg-surface px-3 py-1.5 text-xs font-medium text-primary shadow-md backdrop-blur-sm transition hover:bg-primary/10 active:scale-95 dark:border-sky-400/40 dark:text-sky-300"
+            >
+              <ArrowUp className="size-3.5 shrink-0" />
+              <span className="truncate">{unreadPillLabel}</span>
+            </button>
+          )}
+          {showLatestJump && (
+            <button
+              type="button"
+              data-testid="latest-jump-fab"
+              data-jump-direction="down"
+              title={latestJumpLabelText}
+              aria-label={latestJumpLabelText}
+              onClick={handleJumpToLatest}
+              className="pointer-events-auto inline-flex max-w-full items-center gap-1.5 rounded-full border border-primary/30 bg-surface px-3 py-1.5 text-xs font-medium text-primary shadow-md backdrop-blur-sm transition hover:bg-primary/10 active:scale-95 dark:border-sky-400/40 dark:text-sky-300"
+            >
+              <ArrowDown className="size-3.5 shrink-0" />
+              <span className="truncate">{latestJumpLabelText}</span>
+            </button>
+          )}
         </div>
       )}
-
-      <div
-        style={floatingBottomStyle}
-        className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center transition-all duration-200 ${floatingBottomClass} ${
-          showLatestFab
-            ? "opacity-100 translate-y-0"
-            : "opacity-0 translate-y-2 pointer-events-none"
-        }`}
-      >
-        <button
-          type="button"
-          tabIndex={showLatestFab ? 0 : -1}
-          title={t("跳到最新")}
-          aria-label={t("跳到最新")}
-          onClick={() => {
-            scrollToBottom(true);
-            stick.current = true;
-            onNearBottomChangeRef.current?.(true);
-            setShowLatest(false);
-          }}
-          className="pointer-events-auto grid size-9 place-items-center rounded-full border border-line bg-surface text-secondary-foreground shadow-md transition hover:bg-canvas active:scale-95"
-        >
-          <ArrowDown className="size-4" />
-        </button>
-      </div>
 
       {desktopSelectionPopover &&
         typeof document !== "undefined" &&
