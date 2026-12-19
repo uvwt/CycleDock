@@ -31,3 +31,25 @@ func TestCallbackFacts(t *testing.T) {
 		}
 	}
 }
+
+// 跟催尾部追加给 Agent 的内部操作规则不属于触发事实，不能出现在可展开原文里。
+func TestFollowupFactTrimsInternalInstruction(t *testing.T) {
+	ws, card, actor, target, followup := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	facts := "[后续跟进核查] 你之前收到子任务回执（card_id=" + target.String() + "），系统登记了一项需要跟进的后续，至今仍没有可核实的交代。\n" +
+		"followup_id=" + followup.String() + "\nround=1\n已自动跟催 1/3 次；已交代内容：waiting_for=；next_step=复查移动端搜索框；note="
+	key := "card-followup:" + followup.String() + ":check:1"
+	for _, suffix := range []string{"", "\n" + checkInstruction, "\n请先核实实际进展，再用自然的中文在主聊天向用户说明现状。"} {
+		content := facts + suffix
+		hash := stableRequestHash("card_followup", ws.String(), card.String(), actor.String(), key, content)
+		got := callbackFacts(ws, card, actor, key, hash, content)
+		if got.target != target || got.kind != "followup" || got.text != facts {
+			t.Fatalf("followup snapshot mismatch: %+v", got)
+		}
+		if strings.Contains(got.text, "cycledock_watch_event") || strings.Contains(got.text, "reply_message") {
+			t.Fatal("internal instruction leaked into trigger text")
+		}
+		if callbackFacts(ws, card, actor, key, "", content).kind != "" {
+			t.Fatal("forged followup classified")
+		}
+	}
+}
