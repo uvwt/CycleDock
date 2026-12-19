@@ -54,6 +54,8 @@ type DispatcherConfig struct {
 	NexusDock                 *nexusdock.Service
 	Live                      *realtime.Hub
 	WebSearch                 *websearch.Service
+	// StalledTodo 控制「进行中但已停住」Todo 向主聊天补发回调的静置时长与兜底目标。
+	StalledTodo store.StalledTodoNotifyConfig
 }
 
 type Dispatcher struct {
@@ -71,6 +73,8 @@ type Dispatcher struct {
 	// 消费方查完库后若发现期间又有提交，会再查一次。
 	wake    chan struct{}
 	pending atomic.Bool
+	// stalledTodo 原样下发给每轮维护扫描。
+	stalledTodo store.StalledTodoNotifyConfig
 }
 
 func NewDispatcher(
@@ -116,6 +120,7 @@ func NewDispatcher(
 		maxConcurrent: config.MaxConcurrent, leaseDuration: config.LeaseDuration,
 		maxConcurrentPerWorkspace: config.MaxConcurrentPerWorkspace,
 		wake:                      make(chan struct{}, 1),
+		stalledTodo:               config.StalledTodo,
 	}
 }
 
@@ -235,6 +240,10 @@ func (d *Dispatcher) maintain(ctx context.Context) error {
 		if !d.disableBuiltInAgent {
 			if _, err := d.store.ProcessBuiltInProactiveTurns(ctx, workspaceID, now); err != nil {
 				return fmt.Errorf("process built-in proactive turns for workspace %s: %w", workspaceID, err)
+			}
+			// 「进行中但已停住」的 Todo 只提醒主聊天，不重开卡片；静置时长与兜底目标由启动配置决定。
+			if _, err := d.store.ProcessStalledWorkingTodos(ctx, workspaceID, now, d.stalledTodo); err != nil {
+				return fmt.Errorf("notify stalled working todos for workspace %s: %w", workspaceID, err)
 			}
 		}
 		if _, err := d.store.ExpireAndRecoverAttempts(ctx, workspaceID, now, 100, !d.disableBuiltInAgent); err != nil {

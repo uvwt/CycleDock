@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/uvwt/CycleDock/internal/agent"
 	"github.com/uvwt/CycleDock/internal/agentartifact"
 	"github.com/uvwt/CycleDock/internal/agentsession"
@@ -48,6 +50,16 @@ func main() {
 	maxPerWorkspace, err := envPositiveInt("CYCLEDOCK_AGENT_MAX_CONCURRENT_PER_WORKSPACE", agent.DefaultMaxConcurrentPerWorkspace)
 	if err != nil {
 		logger.Error("configure workspace agent concurrency", "error", err)
+		os.Exit(1)
+	}
+	stalledTodoQuietPeriod, err := envPositiveDuration("CYCLEDOCK_STALLED_TODO_QUIET_PERIOD", store.DefaultStalledTodoQuietPeriod)
+	if err != nil {
+		logger.Error("configure stalled todo quiet period", "error", err)
+		os.Exit(1)
+	}
+	stalledTodoFallbackDiscussionID, err := envOptionalUUID("CYCLEDOCK_STALLED_TODO_FALLBACK_DISCUSSION_ID")
+	if err != nil {
+		logger.Error("configure stalled todo fallback discussion", "error", err)
 		os.Exit(1)
 	}
 	retentionCfg, err := loadRetentionConfigFromEnv()
@@ -286,6 +298,10 @@ func main() {
 		NexusDock:                 nexusDockService,
 		Live:                      live,
 		WebSearch:                 webSearchService,
+		StalledTodo: store.StalledTodoNotifyConfig{
+			QuietPeriod:          stalledTodoQuietPeriod,
+			FallbackDiscussionID: stalledTodoFallbackDiscussionID,
+		},
 	})
 	dataStore.SetWorkReadyNotifier(dispatcher.Wake)
 	dataStore.SetWorkspaceChangedNotifier(live.NotifyWorkspace)
@@ -369,6 +385,18 @@ func envOptionalPositiveInt(key string) (int, error) {
 	parsed, err := strconv.Atoi(value)
 	if err != nil || parsed <= 0 {
 		return 0, fmt.Errorf("%s must be a positive integer", key)
+	}
+	return parsed, nil
+}
+
+func envOptionalUUID(key string) (uuid.UUID, error) {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return uuid.Nil, nil
+	}
+	parsed, err := uuid.Parse(value)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("%s must be a UUID", key)
 	}
 	return parsed, nil
 }
