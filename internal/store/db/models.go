@@ -106,6 +106,7 @@ type Card struct {
 	CheckinCriteria          sqldb.Text        `json:"checkin_criteria"`
 	CheckinDisabled          bool              `json:"checkin_disabled"`
 	PreferredReasoningEffort string            `json:"preferred_reasoning_effort"`
+	TodoNotificationMode     string            `json:"todo_notification_mode"`
 }
 
 type CardAttachment struct {
@@ -151,6 +152,22 @@ type CardFollowup struct {
 	ResolvedAt        sqldb.Timestamptz `json:"resolved_at"`
 	CreatedAt         sqldb.Timestamptz `json:"created_at"`
 	UpdatedAt         sqldb.Timestamptz `json:"updated_at"`
+}
+
+type CardNotificationDelivery struct {
+	WorkspaceID         uuid.UUID         `json:"workspace_id"`
+	CardID              uuid.UUID         `json:"card_id"`
+	TriggerKey          string            `json:"trigger_key"`
+	ExternalStatus      string            `json:"external_status"`
+	ExternalChannelID   uuid.NullUUID     `json:"external_channel_id"`
+	ExternalClaimedAt   sqldb.Timestamptz `json:"external_claimed_at"`
+	ExternalDeliveredAt sqldb.Timestamptz `json:"external_delivered_at"`
+	ExternalAttempts    int32             `json:"external_attempts"`
+	WebpushStatus       string            `json:"webpush_status"`
+	WebpushClaimedAt    sqldb.Timestamptz `json:"webpush_claimed_at"`
+	WebpushDeliveredAt  sqldb.Timestamptz `json:"webpush_delivered_at"`
+	CreatedAt           sqldb.Timestamptz `json:"created_at"`
+	UpdatedAt           sqldb.Timestamptz `json:"updated_at"`
 }
 
 type CardReadCursor struct {
@@ -709,6 +726,12 @@ type WorkspaceNexusdockConnection struct {
 	ConnectedAt            sqldb.Timestamptz `json:"connected_at"`
 	UpdatedAt              sqldb.Timestamptz `json:"updated_at"`
 	AuthorizedSubject      string            `json:"authorized_subject"`
+}
+
+type WorkspaceNotificationSetting struct {
+	WorkspaceID                        uuid.UUID         `json:"workspace_id"`
+	TodoCompletionNotificationsEnabled bool              `json:"todo_completion_notifications_enabled"`
+	UpdatedAt                          sqldb.Timestamptz `json:"updated_at"`
 }
 
 type WorkspaceTrigger struct {

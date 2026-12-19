@@ -70,6 +70,7 @@ type attemptToolRuntime struct {
 	historyService     *agentsession.PostgresService
 	attachments        *attachments.Service
 	replies            *replyState
+	progress           *progressGate
 	triggerCreateCache *triggerCreateCache
 	live               *realtime.Hub
 	activeModel        func() string
@@ -262,6 +263,12 @@ func (r attemptToolRuntime) internalHandler(
 					}, nil
 				}
 			}
+			if !input.EndTurn && input.Type != "choice" && r.progress.Enabled() {
+				if refusal, stop := r.progress.rejectPlaceholder(input.Content); refusal != nil {
+					ctx.Actions().SkipSummarization = stop
+					return refusal, nil
+				}
+			}
 			eventID, reused, err := r.store.PublishReply(ctx, store.PublishReplyParams{
 				WorkspaceID: r.context.WorkspaceID, CardID: r.context.CardID,
 				AttemptID: r.context.AttemptID, RunnerSourceID: r.context.RunnerSourceID,
@@ -271,6 +278,16 @@ func (r attemptToolRuntime) internalHandler(
 			})
 			if err != nil {
 				return nil, err
+			}
+			// 方向、实质进度与最终回复都走这条通道：成功落库即满足进度要求并重置 60 秒静默计时。
+			if !input.EndTurn && input.Type != "choice" && r.progress.Enabled() {
+				if reused {
+					if _, stop := r.progress.failedReply(); stop {
+						ctx.Actions().SkipSummarization = true
+					}
+				} else {
+					r.progress.noteVisibleReply(false)
+				}
 			}
 			if input.EndTurn {
 				r.replies.ended = true

@@ -128,6 +128,8 @@ func TestBuiltInTriggerTools_CRUDDefaultsDedupAndSecretRedaction(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch step.Add(1) {
 		case 1:
+			writeModelResponse(t, w, "", []modelclient.ToolCall{replyCall("direction-1", "direction-1", "我先创建并核实触发器。", false)})
+		case 2:
 			// 1. 最小参数创建 GitHub 触发器（验证默认值与完整 URL）
 			writeModelResponse(t, w, "", []modelclient.ToolCall{{
 				ID:   "create-1",
@@ -137,7 +139,7 @@ func TestBuiltInTriggerTools_CRUDDefaultsDedupAndSecretRedaction(t *testing.T) {
 					Arguments: `{"provider":"github","idempotency_key":"gh-ci-1"}`,
 				},
 			}})
-		case 2:
+		case 3:
 			// 校验模型在同一轮立即拿到了完整 webhook_url 和一次性明文 webhook_secret
 			for _, msg := range body.Messages {
 				if msg.Role != "tool" {
@@ -184,7 +186,7 @@ func TestBuiltInTriggerTools_CRUDDefaultsDedupAndSecretRedaction(t *testing.T) {
 					},
 				},
 			})
-		case 3:
+		case 4:
 			for _, msg := range body.Messages {
 				if msg.Role == "tool" && msg.ToolCallID == "list-1" {
 					if createdSecret != "" && strings.Contains(msg.Content, createdSecret) {
@@ -206,7 +208,7 @@ func TestBuiltInTriggerTools_CRUDDefaultsDedupAndSecretRedaction(t *testing.T) {
 					Arguments: string(updArgs),
 				},
 			}})
-		case 4:
+		case 5:
 			// 4. 删除该触发器并结束本轮
 			delArgs, _ := json.Marshal(map[string]any{
 				"trigger_id": createdID,
@@ -219,7 +221,7 @@ func TestBuiltInTriggerTools_CRUDDefaultsDedupAndSecretRedaction(t *testing.T) {
 					Arguments: string(delArgs),
 				},
 			}})
-		case 5:
+		case 6:
 			writeModelResponse(t, w, "", []modelclient.ToolCall{{
 				ID:   "reply-end",
 				Type: "function",

@@ -46,6 +46,19 @@ type cardUpdate struct {
 	PendingApprovalCount int    `json:"pending_approval_count"`
 	NotificationKind     string `json:"notification_kind"`
 	AttemptStatus        string `json:"attempt_status"`
+	// Todo 完成/待验收通知偏好与判定结果：前端在页内通知链路复用同一判定，避免与后端 WebPush 分叉。
+	TodoNotificationMode               string `json:"todo_notification_mode"`
+	TodoCompletionNotificationsEnabled bool   `json:"todo_completion_notifications_enabled"`
+	TodoCompletionNotification         bool   `json:"todo_completion_notification"`
+	NotificationTriggerKey             string `json:"-"`
+	NotificationUrgent                 bool   `json:"-"`
+	ConfirmationRound                  int64  `json:"-"`
+	LatestAttemptID                    string `json:"-"`
+	NotificationAttemptID              string `json:"-"`
+	NotificationAttemptStatus          string `json:"-"`
+	LatestApprovalID                   string `json:"-"`
+	IsMainChat                         bool   `json:"-"`
+	HasChannelConversation             bool   `json:"-"`
 }
 
 type cardUpdatesCacheEntry struct {
@@ -259,6 +272,10 @@ func (api *API) loadWorkspaceCardUpdates(ctx context.Context, workspaceID uuid.U
 			notifTurnIdempotencyKey string
 			notifTurnContent        string
 			fromRemoteChannel       bool
+			todoNotificationMode    string
+			todoCompletionEnabled   bool
+			isMainChat              bool
+			hasChannelConversation  bool
 		)
 		if err := rows.Scan(
 			&update.ID,
@@ -267,6 +284,10 @@ func (api *API) loadWorkspaceCardUpdates(ctx context.Context, workspaceID uuid.U
 			&update.Title,
 			&update.NotificationsMuted,
 			&update.BuiltInAgentEnabled,
+			&todoNotificationMode,
+			&todoCompletionEnabled,
+			&isMainChat,
+			&hasChannelConversation,
 			&cardUpdatedAt,
 			&todoState,
 			&discussionState,
@@ -300,6 +321,24 @@ func (api *API) loadWorkspaceCardUpdates(ctx context.Context, workspaceID uuid.U
 		if latestAttemptStatus.Valid {
 			update.AttemptStatus = latestAttemptStatus.String
 		}
+		if todoNotificationMode == "" {
+			todoNotificationMode = "default"
+		}
+		update.TodoNotificationMode = todoNotificationMode
+		update.TodoCompletionNotificationsEnabled = todoCompletionEnabled
+		update.ConfirmationRound = confirmationRound
+		update.IsMainChat = isMainChat
+		update.HasChannelConversation = hasChannelConversation
+		if latestAttemptID.Valid {
+			update.LatestAttemptID = latestAttemptID.String
+		}
+		if latestApprovalID.Valid {
+			update.LatestApprovalID = latestApprovalID.String
+		}
+		if notifAttemptID.Valid {
+			update.NotificationAttemptID = notifAttemptID.UUID.String()
+		}
+		update.NotificationAttemptStatus = notifAttemptStatus
 
 		// 在 Go 侧计算确定性的 MD5 Revision，保持 PostgreSQL 与 SQLite 口径完全一致。
 		revParts := make([]string, 0, 12)
@@ -308,6 +347,8 @@ func (api *API) loadWorkspaceCardUpdates(ctx context.Context, workspaceID uuid.U
 		}
 		revParts = append(revParts, strconv.FormatBool(update.NotificationsMuted))
 		revParts = append(revParts, strconv.FormatBool(update.BuiltInAgentEnabled))
+		revParts = append(revParts, update.TodoNotificationMode)
+		revParts = append(revParts, strconv.FormatBool(update.TodoCompletionNotificationsEnabled))
 		if latestEventSeq.Valid {
 			revParts = append(revParts, strconv.FormatInt(latestEventSeq.Int64, 10))
 		}
@@ -471,6 +512,19 @@ base AS MATERIALIZED (
     c.confirmation_round,
     c.source_discussion_id,
     p.main_discussion_id,
+    c.todo_notification_mode,
+    CASE
+      WHEN c.todo_notification_mode = 'on' THEN true
+      WHEN c.todo_notification_mode = 'off' THEN false
+      ELSE COALESCE(wns.todo_completion_notifications_enabled, false)
+    END AS todo_completion_notifications_enabled,
+    (p.main_discussion_id IS NOT NULL AND p.main_discussion_id = c.id) AS is_main_chat,
+    EXISTS (
+      SELECT 1 FROM remote_channels rc_conv
+      WHERE rc_conv.workspace_id = c.workspace_id
+        AND rc_conv.conversation_card_id = c.id
+        AND rc_conv.enabled = true
+    ) AS has_channel_conversation,
     (SELECT e.sequence FROM events e WHERE e.workspace_id = c.workspace_id AND e.card_id = c.id ORDER BY e.sequence DESC LIMIT 1) AS latest_event_seq,
     la.latest_attempt_id,
     la.latest_attempt_status,
@@ -489,6 +543,8 @@ base AS MATERIALIZED (
   FROM cards c
   LEFT JOIN projects p
     ON p.workspace_id = c.workspace_id AND p.id = c.project_id
+  LEFT JOIN workspace_notification_settings wns
+    ON wns.workspace_id = c.workspace_id
   LEFT JOIN LATERAL (
     SELECT a.id::text AS latest_attempt_id, a.status AS latest_attempt_status, a.turn_id AS latest_attempt_turn_id
     FROM turn_attempts a
@@ -533,7 +589,18 @@ base AS MATERIALIZED (
           AND (
             COALESCE(e.message->>'end_turn', '') = 'true'
             OR COALESCE(e.message->>'type', '') = 'choice'
-            OR COALESCE(la.latest_attempt_status, '') IN ('completed', 'failed')
+            -- 消息是否“已定稿”只看它自己所属的 Attempt：运行中的 Attempt 只放行显式收尾的气泡，
+            -- Attempt 结束后最后一条气泡才成为卡片摘要。不能借用卡片最新 Attempt 的状态做代理：
+            -- 同一张卡的两个 Attempt 可能落在同一个毫秒（SQLite 精度只到毫秒），此时“最新 Attempt”
+            -- 会退化成 UUID 随机序，把运行中的中间气泡误判成已定稿。
+            OR EXISTS (
+              SELECT 1
+              FROM turn_attempts na
+              WHERE na.workspace_id = e.workspace_id
+                AND na.card_id = e.card_id
+                AND na.id = e.attempt_id
+                AND na.status IN ('completed', 'failed')
+            )
           )
         )
         OR (
@@ -585,6 +652,10 @@ SELECT
   r.title,
   r.notifications_muted,
   r.builtin_agent_enabled,
+  r.todo_notification_mode,
+  r.todo_completion_notifications_enabled,
+  r.is_main_chat,
+  r.has_channel_conversation,
   r.updated_at,
   r.todo_state,
   r.discussion_state,
@@ -642,6 +713,19 @@ WITH card_base AS (
     c.confirmation_round,
     c.source_discussion_id,
     p.main_discussion_id,
+    c.todo_notification_mode,
+    CASE
+      WHEN c.todo_notification_mode = 'on' THEN 1
+      WHEN c.todo_notification_mode = 'off' THEN 0
+      ELSE COALESCE(wns.todo_completion_notifications_enabled, 0)
+    END AS todo_completion_notifications_enabled,
+    (p.main_discussion_id IS NOT NULL AND p.main_discussion_id = c.id) AS is_main_chat,
+    EXISTS (
+      SELECT 1 FROM remote_channels rc_conv
+      WHERE rc_conv.workspace_id = c.workspace_id
+        AND rc_conv.conversation_card_id = c.id
+        AND rc_conv.enabled = true
+    ) AS has_channel_conversation,
     (SELECT e.sequence FROM events e WHERE e.workspace_id = c.workspace_id AND e.card_id = c.id ORDER BY e.sequence DESC LIMIT 1) AS latest_event_seq,
     la.latest_attempt_id,
     la.latest_attempt_status,
@@ -664,7 +748,16 @@ WITH card_base AS (
             AND (
               COALESCE(json_extract(e.message, '$.end_turn'), 0) IN (1, 'true')
               OR COALESCE(json_extract(e.message, '$.type'), '') = 'choice'
-              OR COALESCE(la.latest_attempt_status, '') IN ('completed', 'failed')
+              -- 与 PostgreSQL 路径一致：气泡是否“已定稿”只看它自己所属的 Attempt，
+              -- 不借用卡片最新 Attempt 的状态，避免同毫秒创建的两个 Attempt 随机决定预览。
+              OR EXISTS (
+                SELECT 1
+                FROM turn_attempts na
+                WHERE na.workspace_id = e.workspace_id
+                  AND na.card_id = e.card_id
+                  AND na.id = e.attempt_id
+                  AND na.status IN ('completed', 'failed')
+              )
             )
           )
           OR (
@@ -685,6 +778,8 @@ WITH card_base AS (
   FROM cards c
   LEFT JOIN projects p
     ON p.workspace_id = c.workspace_id AND p.id = c.project_id
+  LEFT JOIN workspace_notification_settings wns
+    ON wns.workspace_id = c.workspace_id
   LEFT JOIN (
     SELECT card_id, id AS latest_attempt_id, status AS latest_attempt_status
     FROM (
@@ -731,6 +826,10 @@ SELECT
   cb.title,
   cb.notifications_muted,
   cb.builtin_agent_enabled,
+  cb.todo_notification_mode,
+  cb.todo_completion_notifications_enabled,
+  cb.is_main_chat,
+  cb.has_channel_conversation,
   cb.updated_at,
   cb.todo_state,
   cb.discussion_state,

@@ -64,6 +64,20 @@ func TestRetryableModelRouteErrorClassification(t *testing.T) {
 			StatusCode: 400,
 			Body:       `{"error":{"message":"Missing required parameter: 'messages'","type":"invalid_request_error","param":"messages","code":null}}`,
 		}, want: false},
+		// 生产 card 83261117：中转把上游偶发失败包装成 HTTP 400，code 明确写着
+		// upstream_error；这类 provider 侧故障必须继续切换备用路由。
+		{name: "400 upstream error", err: &modelclient.APIError{
+			StatusCode: 400,
+			Body:       `{"error":{"message":"upstream request failed: no available channel","type":"new_api_error","param":null,"code":"upstream_error"}}`,
+		}, want: true},
+		{name: "400 upstream timeout", err: &modelclient.APIError{
+			StatusCode: 400,
+			Body:       `{"error":{"message":"upstream timed out while contacting provider","type":"new_api_error","code":"upstream_timeout"}}`,
+		}, want: true},
+		{name: "400 invalid request stays fatal", err: &modelclient.APIError{
+			StatusCode: 400,
+			Body:       `{"error":{"message":"Invalid request: messages must not be empty","type":"invalid_request_error","param":"messages","code":"invalid_request"}}`,
+		}, want: false},
 		{name: "task error", err: domain.ErrInvalidTransition, want: false},
 		{name: "model auth unavailable", err: modelauth.ErrUnavailable, want: true},
 		{name: "reauth", err: modelauth.ErrReauthRequired, want: true},
@@ -96,6 +110,32 @@ func TestRetryableModelRequestErrorKeepsQuota400OutOfSameRouteRetry(t *testing.T
 		if !isRetryableModelRequestError(ctx, &modelclient.APIError{StatusCode: status}) {
 			t.Fatalf("status %d should still retry on the same route", status)
 		}
+	}
+}
+
+// 上游偶发失败虽然也是 400，但与 5xx 同性质：先在原路由短退避重试一次，
+// 无备用路由时也能自愈；参数类 400 仍然不可重试，避免整轮被无效重试拖住。
+func TestRetryableModelRequestErrorAllowsUpstream400SameRouteRetry(t *testing.T) {
+	ctx := context.Background()
+	upstream := &modelclient.APIError{
+		StatusCode: 400,
+		Body:       `{"error":{"message":"upstream request failed: no available channel","type":"new_api_error","code":"upstream_error"}}`,
+	}
+	if !isRetryableModelRouteError(ctx, upstream) {
+		t.Fatal("upstream 400 must be retryable on another route")
+	}
+	if !isRetryableModelRequestError(ctx, upstream) {
+		t.Fatal("upstream 400 must be retried once on the same route")
+	}
+	invalid := &modelclient.APIError{
+		StatusCode: 400,
+		Body:       `{"error":{"message":"Invalid request: messages must not be empty","type":"invalid_request_error","code":"invalid_request"}}`,
+	}
+	if isRetryableModelRouteError(ctx, invalid) {
+		t.Fatal("invalid request 400 must stay fatal instead of failing over")
+	}
+	if isRetryableModelRequestError(ctx, invalid) {
+		t.Fatal("invalid request 400 must not be retried")
 	}
 }
 

@@ -84,6 +84,22 @@ export function useTheme(): [Theme, (next: Theme) => void] {
 }
 
 const en = {
+  "本轮触发": "Turn origin",
+  "系统触发": "System trigger",
+  "用户发言": "User message",
+  "定时执行": "Scheduled run",
+  "事件触发": "Event trigger",
+  "子任务回调": "Subtask callback",
+  "系统回调": "System callback",
+  "后续跟进核查": "Follow-up check",
+  "后续跟进待人工确认": "Follow-up needs confirmation",
+  "等待事件超时": "Event timeout",
+  "延时自唤醒": "Scheduled wake-up",
+  "执行超时": "Timed out",
+  "查看任务": "View task",
+  "触发原文": "Original trigger",
+  "触发原文（已过滤）": "Original trigger (filtered)",
+  "会话执行事件流（工具调用 / 压缩）": "Session events (tools / compaction)",
   "设备执行记录": "Device activity",
   "按设备筛选": "Filter by device",
   "全部设备": "All devices",
@@ -170,6 +186,23 @@ const en = {
     "Notifications are unavailable. Use HTTPS or localhost in a supported browser.",
   "通知权限已被阻止，请在浏览器的网站设置中允许通知。":
     "Notifications are blocked. Allow them in your browser's site settings.",
+  "待办完成/待验收通知": "Todo completion / review notifications",
+  默认开启: "On by default",
+  默认关闭: "Off by default",
+  "待办完成或进入待验收默认不发通知，减少重复提醒；失败、超时、连续失败熔断和待人工确认的工具审批始终保留。定时任务巡检、聊天回复与站内状态不受影响。单张待办卡可在卡片详情或菜单里单独覆盖此默认。":
+    "Completion and review notifications are off by default to reduce duplicate alerts. Failures, timeouts, circuit-breaking consecutive failures, and tool approvals awaiting human confirmation are always delivered. Scheduled check-ins, chat replies, and in-app state are unaffected. Each Todo card can override this default from its details or menu.",
+  "已开启待验收/完成通知": "Todo review/completion notifications enabled",
+  "已关闭待验收/完成通知": "Todo review/completion notifications disabled",
+  通知设置保存失败: "Failed to save notification settings",
+  "待验收/完成通知": "Review/completion notifications",
+  "已开启：待办完成或进入待验收时通知":
+    "On: notify when this Todo completes or enters review",
+  "默认关闭；失败、超时、熔断和工具审批仍会通知":
+    "Off by default; failures, timeouts, circuit breaking, and tool approvals still notify",
+  "为什么没收到完成通知？为减少重复打扰，完成/待验收默认静默；可在此卡或「设置 → 通知」开启，聊天回复与定时巡检不受影响。":
+    "Why no completion notification? Review and completion are silent by default to reduce duplicate interruptions. Enable it on this card or in Settings → Notifications. Chat replies and scheduled check-ins are unaffected.",
+  "关闭待验收/完成通知": "Turn off review/completion notifications",
+  "开启待验收/完成通知": "Turn on review/completion notifications",
   聊天: "Chat",
   看板: "Board",
   工作: "Work",
@@ -713,7 +746,7 @@ const en = {
   创建第一个触发器: "Create your first trigger",
   已启用: "Enabled",
   已停用: "Disabled",
-  最近: "Latest",
+  最近: "Recent",
   已命中: "Triggered",
   已过滤: "Filtered",
   未命中: "Ignored",
@@ -964,8 +997,6 @@ const en = {
   "1 条未读消息": "1 unread message",
   "{{count}} 条未读消息": "{{count}} unread messages",
   "查看未读 {{count}} 条消息": "View {{count}} unread messages",
-  "回到最新消息": "Jump to latest message",
-  "回到最新消息（{{count}} 条新消息）": "Jump to latest ({{count}} new messages)",
   未读状态更新失败: "Failed to update unread state",
   置顶: "Pin",
   取消置顶: "Unpin",
@@ -1055,6 +1086,8 @@ const en = {
     "Control whether the built-in Cycle Agent automatically claims and executes turns in this workspace. When off, you can still send messages, run schedules, and trigger watchers for external MCP clients to claim.",
   "已开启内置 Cycle Agent": "Built-in Cycle Agent enabled",
   "已关闭内置 Cycle Agent": "Built-in Cycle Agent disabled",
+  "内置 Cycle Agent 已关闭": "Built-in Agent off",
+  卡片设置: "Card settings",
   部署已禁用: "Disabled by server",
   "当前服务端已通过环境变量关闭内置 Cycle Agent，所有待处理 Turn 仅由外部 MCP 客户端认领。":
     "The built-in Cycle Agent is disabled at the server level. Pending turns will only be claimed by external MCP clients.",
@@ -1067,6 +1100,9 @@ const en = {
   "内置 Agent 开关更新失败": "Failed to update built-in Agent switch",
   "工作区或服务端已关闭内置 Cycle Agent":
     "Built-in Cycle Agent is disabled at the workspace or server level",
+  "内置 Cycle Agent": "Built-in Cycle Agent",
+  "工作区已关闭内置 Agent": "Agent off (workspace)",
+  "服务端已关闭内置 Agent": "Agent off (server)",
   自动认领本卡待处理任务: "Automatically claim pending turns on this card",
   "已关闭，待处理队列留给外部 MCP 客户端":
     "Off — pending turns stay queued for external MCP clients",

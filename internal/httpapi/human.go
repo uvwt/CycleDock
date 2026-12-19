@@ -44,6 +44,8 @@ func (api *API) mountHumanRoutes(r chi.Router) {
 
 	r.Get("/cards/updates/stream", api.streamCardUpdates)
 	r.Get("/notifications/push", api.getPushConfig)
+	r.Get("/notifications/preferences", api.getNotificationPreferences)
+	r.Put("/notifications/preferences", api.setNotificationPreferences)
 	r.Put("/notifications/push/subscription", api.savePushSubscription)
 	r.Delete("/notifications/push/subscription", api.deletePushSubscription)
 	r.Post("/notifications/push/presence", api.touchPushPresence)
@@ -192,10 +194,11 @@ type cardResponse struct {
 	// PreferredReasoningEffort 是该卡会话级思考强度覆盖，空串表示跟随路由默认。
 	PreferredReasoningEffort string `json:"preferred_reasoning_effort"`
 	// ReasoningLevels 是当前生效模型可选的档位，输入框选择器只列这些值；为空表示该模型没有档位证据。
-	ReasoningLevels     []string   `json:"reasoning_levels,omitempty"`
-	PinnedAt            *time.Time `json:"pinned_at,omitempty"`
-	NotificationsMuted  bool       `json:"notifications_muted"`
-	BuiltinAgentEnabled bool       `json:"builtin_agent_enabled"`
+	ReasoningLevels      []string   `json:"reasoning_levels,omitempty"`
+	PinnedAt             *time.Time `json:"pinned_at,omitempty"`
+	NotificationsMuted   bool       `json:"notifications_muted"`
+	TodoNotificationMode string     `json:"todo_notification_mode"`
+	BuiltinAgentEnabled  bool       `json:"builtin_agent_enabled"`
 	// CheckinCriteria 是 Ongoing 卡的巡检判定条件（自然语言），未配置时返回 null。
 	CheckinCriteria *string   `json:"checkin_criteria"`
 	CheckinDisabled bool      `json:"checkin_disabled"`
@@ -241,23 +244,24 @@ type cardReadResponse struct {
 }
 
 type attemptResponse struct {
-	DeviceNodeID     string     `json:"device_node_id,omitempty"`
-	DeviceName       string     `json:"device_name,omitempty"`
-	Model            string     `json:"model,omitempty"`
-	ID               string     `json:"id"`
-	TurnID           string     `json:"turn_id"`
-	SourceEventID    string     `json:"source_event_id,omitempty"`
-	AttemptNumber    int        `json:"attempt_number"`
-	Reason           string     `json:"reason"`
-	RetryOfAttemptID string     `json:"retry_of_attempt_id,omitempty"`
-	Status           string     `json:"status"`
-	CurrentStage     string     `json:"current_stage,omitempty"`
-	ProgressSummary  string     `json:"progress_summary,omitempty"`
-	ErrorSummary     string     `json:"error_summary,omitempty"`
-	CanRetry         bool       `json:"can_retry,omitempty"`
-	CreatedAt        time.Time  `json:"created_at"`
-	StartedAt        *time.Time `json:"started_at,omitempty"`
-	FinishedAt       *time.Time `json:"finished_at,omitempty"`
+	Origin           *store.TurnOrigin `json:"origin,omitempty"`
+	DeviceNodeID     string            `json:"device_node_id,omitempty"`
+	DeviceName       string            `json:"device_name,omitempty"`
+	Model            string            `json:"model,omitempty"`
+	ID               string            `json:"id"`
+	TurnID           string            `json:"turn_id"`
+	SourceEventID    string            `json:"source_event_id,omitempty"`
+	AttemptNumber    int               `json:"attempt_number"`
+	Reason           string            `json:"reason"`
+	RetryOfAttemptID string            `json:"retry_of_attempt_id,omitempty"`
+	Status           string            `json:"status"`
+	CurrentStage     string            `json:"current_stage,omitempty"`
+	ProgressSummary  string            `json:"progress_summary,omitempty"`
+	ErrorSummary     string            `json:"error_summary,omitempty"`
+	CanRetry         bool              `json:"can_retry,omitempty"`
+	CreatedAt        time.Time         `json:"created_at"`
+	StartedAt        *time.Time        `json:"started_at,omitempty"`
+	FinishedAt       *time.Time        `json:"finished_at,omitempty"`
 }
 
 type eventResponse struct {
@@ -1170,6 +1174,10 @@ func (api *API) getCard(w http.ResponseWriter, r *http.Request) {
 		response.Card.CurrentAttemptRunnerName = currentAttempt.RunnerName
 		response.Card.CurrentAttemptRunnerKind = string(currentAttempt.RunnerKind)
 	}
+	if err := api.attachTurnOrigins(r, cardID, response.AttemptHistory, response.CurrentAttempt); err != nil {
+		api.handleError(w, err)
+		return
+	}
 	if len(attemptHistory) > 0 {
 		response.Card.LatestAttemptStatus = string(attemptHistory[0].Status)
 	}
@@ -1237,8 +1245,13 @@ func (api *API) getCardTimeline(w http.ResponseWriter, r *http.Request) {
 		api.handleError(w, err)
 		return
 	}
+	history := attemptsToResponse(attempts)
+	if err := api.attachTurnOrigins(r, cardID, history, nil); err != nil {
+		api.handleError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, cardTimelineResponse{
-		AttemptHistory: attemptsToResponse(attempts),
+		AttemptHistory: history,
 		Timeline:       timelineResp,
 		HasMoreBefore:  hasMoreBefore,
 		OldestSequence: oldestSeq,
@@ -1361,13 +1374,26 @@ func (api *API) toggleCardNotifications(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var request struct {
-		Muted bool `json:"muted"`
+		Muted                *bool   `json:"muted"`
+		TodoNotificationMode *string `json:"todo_notification_mode"`
 	}
 	if !decodeJSON(w, r, &request) {
 		return
 	}
+	if request.Muted == nil && request.TodoNotificationMode == nil {
+		writeError(w, http.StatusBadRequest, "invalid_notification_preferences", "muted or todo_notification_mode is required")
+		return
+	}
+	if request.TodoNotificationMode != nil {
+		mode, err := store.NormalizeTodoNotificationMode(*request.TodoNotificationMode)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_notification_preferences", "unsupported todo_notification_mode")
+			return
+		}
+		request.TodoNotificationMode = &mode
+	}
 	identity := identityFromRequest(r)
-	card, err := api.store.SetCardNotificationsMuted(r.Context(), identity.WorkspaceID, cardID, request.Muted)
+	card, err := api.store.SetCardNotificationPreferences(r.Context(), identity.WorkspaceID, cardID, request.Muted, request.TodoNotificationMode)
 	if err != nil {
 		api.handleError(w, err)
 		return
@@ -2171,11 +2197,19 @@ func applyCardReadState(response *cardResponse, state store.CardReadState) {
 	response.Unread = &unread
 }
 
+func todoNotificationModeOrDefault(mode string) string {
+	if mode == "" {
+		return store.TodoNotificationModeDefault
+	}
+	return mode
+}
+
 func cardToResponse(card db.Card) cardResponse {
 	response := cardResponse{
 		ID: card.ID.String(), ProjectID: card.ProjectID.String(), Kind: card.Kind,
 		Title: card.Title, Description: card.Description,
 		NotificationsMuted:       card.NotificationsMuted,
+		TodoNotificationMode:     todoNotificationModeOrDefault(card.TodoNotificationMode),
 		BuiltinAgentEnabled:      card.BuiltinAgentEnabled,
 		CheckinDisabled:          card.CheckinDisabled,
 		PreferredReasoningEffort: card.PreferredReasoningEffort,
@@ -2240,10 +2274,11 @@ func cardSummaryToResponse(card db.ListProjectCardSummariesRow) cardResponse {
 	response := cardResponse{
 		ID: card.ID.String(), ProjectID: card.ProjectID.String(), Kind: card.Kind,
 		Title: card.Title, Description: card.Description,
-		NotificationsMuted:  card.NotificationsMuted,
-		BuiltinAgentEnabled: card.BuiltinAgentEnabled,
-		CheckinDisabled:     card.CheckinDisabled,
-		Health:              card.Health, CreatedAt: card.CreatedAt.Time, UpdatedAt: card.UpdatedAt.Time,
+		NotificationsMuted:   card.NotificationsMuted,
+		TodoNotificationMode: todoNotificationModeOrDefault(card.TodoNotificationMode),
+		BuiltinAgentEnabled:  card.BuiltinAgentEnabled,
+		CheckinDisabled:      card.CheckinDisabled,
+		Health:               card.Health, CreatedAt: card.CreatedAt.Time, UpdatedAt: card.UpdatedAt.Time,
 		LatestMessageSequence:    &latestMessageSequence,
 		LastReadMessageSequence:  &lastReadMessageSequence,
 		MarkedUnread:             &markedUnread,
@@ -2390,6 +2425,32 @@ func doneCardSummaryToResponse(card db.ListProjectDoneCardsPagedRow) cardRespons
 		response.PreferredModelRouteID = &routeID
 	}
 	return response
+}
+
+// 触发原文与追踪使用相同的 owner 权限，不能从历史分页或实时执行旁路读取。
+func (api *API) attachTurnOrigins(r *http.Request, cardID uuid.UUID, history []attemptResponse, current *attemptResponse) error {
+	identity := identityFromRequest(r)
+	if identity.Role != "owner" {
+		return nil
+	}
+	ids := make([]uuid.UUID, 0, len(history)+1)
+	for _, a := range history {
+		ids = append(ids, uuid.MustParse(a.TurnID))
+	}
+	if current != nil {
+		ids = append(ids, uuid.MustParse(current.TurnID))
+	}
+	origins, err := api.store.TurnOrigins(r.Context(), identity.WorkspaceID, cardID, ids)
+	if err != nil {
+		return err
+	}
+	for i := range history {
+		history[i].Origin = origins[ids[i]]
+	}
+	if current != nil {
+		current.Origin = origins[ids[len(history)]]
+	}
+	return nil
 }
 
 func attemptToResponse(item store.SessionAttemptView) attemptResponse {

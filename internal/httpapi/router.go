@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -66,6 +67,11 @@ type API struct {
 	secureCookie        bool
 	disableBuiltInAgent bool
 	logger              *slog.Logger
+	// 通知去重账本与外部通道/Web Push 互斥租约；零值使用生产默认值（测试可覆盖以缩短等待）。
+	pushExternalGrace       time.Duration
+	pushClaimLease          time.Duration
+	notificationLedgerTTL   time.Duration
+	lastNotificationPruneAt atomic.Int64
 }
 
 // New 构建 HTTP API 实例，使 SSE 卡片快照与后台 Web Push 投递共享同一工作区快照缓存与并发合并器。

@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/agent/llmagent"
+	"google.golang.org/adk/v2/model"
 	"google.golang.org/adk/v2/platform"
 	adkrunner "google.golang.org/adk/v2/runner"
 	"google.golang.org/adk/v2/session"
@@ -161,6 +162,8 @@ func (r *Runner) RunAttempt(ctx context.Context, claim store.AttemptClaim) (runE
 
 	historyService, _ := r.sessionService.(*agentsession.PostgresService)
 	replies := &replyState{}
+	// 进度汇报守卫：只在用户主动发消息触发的轮次启用，状态只存在于本次 Attempt 内存里。
+	gate := newProgressGate(cardContext, r.clock)
 	toolRuntime := attemptToolRuntime{
 		store:              r.store,
 		context:            cardContext,
@@ -171,6 +174,7 @@ func (r *Runner) RunAttempt(ctx context.Context, claim store.AttemptClaim) (runE
 		historyService:     historyService,
 		attachments:        r.attachments,
 		replies:            replies,
+		progress:           gate,
 		triggerCreateCache: newTriggerCreateCache(),
 		live:               liveForAttempt,
 		activeModel:        llm.ActiveModel,
@@ -213,7 +217,34 @@ func (r *Runner) RunAttempt(ctx context.Context, claim store.AttemptClaim) (runE
 	}
 	deviceCallbacks := operatingDeviceCallbacks(liveForAttempt, cardContext.CardID, cardContext.AttemptID, deviceNames, replies)
 	toolGuardCb := ToolGuardCallback(r, liveForAttempt, cardContext, settings, deviceNames, replies)
-	beforeCallbacks := append(deviceCallbacks.before, toolGuardCb)
+	// 进度守卫放在工具链最前面：内置工具、外部 MCP 工具和并行批次都经过同一个 BeforeTool 边界。
+	progressGateCb := func(ctx agent.Context, t tool.Tool, _ map[string]any) (map[string]any, error) {
+		response, exhausted := gate.beforeTool(t.Name())
+		if exhausted {
+			// 有界恢复已到上限：结束 ADK 循环，由 Runner 结算成明确失败，绝不跳过检查继续跑。
+			ctx.Actions().SkipSummarization = true
+			return response, nil
+		}
+		if response != nil {
+			return response, nil
+		}
+		return nil, nil
+	}
+	// 模型请求前：按需临时注入方向/汇报要求（只改本次请求，不写回 Session）。
+	beforeModelCb := func(_ agent.Context, req *model.LLMRequest) (*model.LLMResponse, error) {
+		instruction, err := gate.beforeModel()
+		if err != nil {
+			return nil, err
+		}
+		if instruction != "" {
+			appendSystemInstruction(req, instruction)
+		}
+		return nil, nil
+	}
+	beforeCallbacks := make([]llmagent.BeforeToolCallback, 0, len(deviceCallbacks.before)+2)
+	beforeCallbacks = append(beforeCallbacks, progressGateCb)
+	beforeCallbacks = append(beforeCallbacks, deviceCallbacks.before...)
+	beforeCallbacks = append(beforeCallbacks, toolGuardCb)
 	rootAgent, err := llmagent.New(llmagent.Config{
 		Name:            "cycle_agent",
 		Description:     "CycleDock built-in agent for the current persistent Card Session.",
@@ -222,9 +253,10 @@ func (r *Runner) RunAttempt(ctx context.Context, claim store.AttemptClaim) (runE
 		InstructionProvider: func(agent.ReadonlyContext) (string, error) {
 			return instructions, nil
 		},
-		Tools:               tools,
-		BeforeToolCallbacks: beforeCallbacks,
-		AfterToolCallbacks:  deviceCallbacks.after,
+		Tools:                tools,
+		BeforeModelCallbacks: []llmagent.BeforeModelCallback{beforeModelCb},
+		BeforeToolCallbacks:  beforeCallbacks,
+		AfterToolCallbacks:   deviceCallbacks.after,
 	})
 	if err != nil {
 		return fmt.Errorf("create ADK agent: %w", err)
@@ -302,6 +334,10 @@ func (r *Runner) RunAttempt(ctx context.Context, claim store.AttemptClaim) (runE
 	default:
 	}
 
+	if gate.Exhausted() && ctx.Err() == nil {
+		// 模型连续多个回合拒绝先发可见回复：本轮明确失败，由 Dispatcher 落成公开错误摘要。
+		return errProgressGateExhausted
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

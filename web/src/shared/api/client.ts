@@ -10,6 +10,7 @@ import type {
   DeviceTarget,
   Card,
   CardDetail,
+  NotificationPreferences,
   CardDeviceUsagePage,
   GrokStart,
   Identity,
@@ -134,6 +135,12 @@ export const api = {
   submitOAuthConsent: (input: OAuthConsentDecisionInput) =>
     request<OAuthConsentDecisionResult>("/oauth/consent", "POST", input),
   pushConfig: () => request<{ public_key: string }>("/notifications/push"),
+  notificationPreferences: () =>
+    request<NotificationPreferences>("/notifications/preferences"),
+  setNotificationPreferences: (todoCompletionNotificationsEnabled: boolean) =>
+    request<NotificationPreferences>("/notifications/preferences", "PUT", {
+      todo_completion_notifications_enabled: todoCompletionNotificationsEnabled,
+    }),
   savePushSubscription: (value: {
     endpoint: string;
     keys: { p256dh: string; auth: string };
@@ -281,6 +288,13 @@ export const api = {
     request<Card>(`/cards/${id}/pin`, "POST", { pinned }),
   toggleCardNotifications: (id: string, muted: boolean) =>
     request<Card>(`/cards/${id}/notifications`, "POST", { muted }),
+  setCardTodoNotificationMode: (
+    id: string,
+    mode: "default" | "on" | "off",
+  ) =>
+    request<Card>(`/cards/${id}/notifications`, "POST", {
+      todo_notification_mode: mode,
+    }),
   setCardBuiltInAgentEnabled: (id: string, enabled: boolean) =>
     request<Card>(`/cards/${id}/builtin-agent`, "PUT", { enabled }),
   moveTodo: (id: string, state: TodoState) =>
