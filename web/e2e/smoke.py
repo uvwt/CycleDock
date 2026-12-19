@@ -2911,6 +2911,15 @@ class CycleDockSmoke(unittest.TestCase):
             self.page.unroute("**/api/v1/cards/todo-1/tool-whitelists")
 
 
+    def assert_unique_entry_keys(self):
+        """同一条事实不能在两个区块里重复出现：后端在编排与渲染两层都按条目 ID 去重。"""
+        keys = self.page.eval_on_selector_all(
+            '[data-testid="overview-entry"]',
+            "els => els.map(el => el.dataset.key)",
+        )
+        duplicates = sorted({key for key in keys if keys.count(key) > 1})
+        self.assertEqual(duplicates, [], f"重复渲染的事实条目: {duplicates}")
+
     def set_overview_mode(self, mode):
         response = self.page.request.post(
             BASE + "/api/v1/__fixture/overview-mode", data={"mode": mode}
@@ -2937,7 +2946,9 @@ class CycleDockSmoke(unittest.TestCase):
         workbench = self.page.get_by_test_id("overview-workbench")
         workbench.wait_for()
         expect(workbench).to_have_attribute("data-state", "ready")
-        expect(self.page.get_by_test_id("overview-entry")).to_have_count(3)
+        # 「全部」按 AI 编排的布局展示全部事实：异常/待确认/新回复各 1，巡检 2，例行正常 2。
+        expect(self.page.get_by_test_id("overview-entry")).to_have_count(7)
+        self.assert_unique_entry_keys()
 
         # 桌面左侧主导航有独立「工作台」入口并高亮当前页。
         nav = self.page.get_by_role("navigation", name="主导航")
@@ -2966,17 +2977,21 @@ class CycleDockSmoke(unittest.TestCase):
         workbench = self.page.get_by_test_id("overview-workbench")
         workbench.wait_for()
         entries = self.page.get_by_test_id("overview-entry")
-        expect(entries).to_have_count(3)
+        # 默认「全部」是 AI 编排后的完整事实集：7 条，同一事实不在两个区块里重复出现。
+        expect(entries).to_have_count(7)
+        self.assert_unique_entry_keys()
         expect(entries.nth(0)).to_have_attribute("data-status", "critical")
         expect(entries.nth(1)).to_have_attribute("data-status", "pending")
         expect(entries.nth(2)).to_have_attribute("data-status", "new_reply")
 
-        # 首屏即可看到最紧急的一条及其就地预览。
+        # 首屏即可看到最紧急的一条；点它就地预览上下文与下一步（不离开工作台）。
         first_box = entries.nth(0).bounding_box()
         self.assertLess(first_box["y"] + first_box["height"], 860)
+        entries.nth(0).click()
         preview = self.page.get_by_test_id("overview-preview")
         expect(preview).to_contain_text("存储节点磁盘占用 92%")
         expect(preview).to_contain_text("先确认告警，再安排清理，避免写入失败。")
+        self.assertIn("focus=ongoing_alert%3Acritical%3Aongoing-1", self.page.url)
 
         # 分组联动：切到异常只剩一条，筛选写进 URL（刷新可还原）。
         self.page.locator('[data-testid="overview-group"][data-group="critical"]').click()
@@ -2988,23 +3003,25 @@ class CycleDockSmoke(unittest.TestCase):
         self.page.reload()
         expect(self.page.get_by_test_id("overview-entry")).to_have_count(1)
 
-        # 空分组给出空态并能一键跳到例行正常。
+        # 空分组给出空态并能一键跳到例行正常（mixed 夹具里例行正常有 2 条）。
         self.page.locator('[data-testid="overview-group"][data-group="review"]').click()
         expect(self.page.get_by_test_id("overview-empty")).to_be_visible()
-        self.page.get_by_role("button", name="看例行正常 (1)").click()
-        expect(self.page.get_by_test_id("overview-entry")).to_have_count(1)
+        self.page.get_by_role("button", name="看例行正常 (2)").click()
+        expect(self.page.get_by_test_id("overview-entry")).to_have_count(2)
         expect(self.page.get_by_test_id("overview-entry").nth(0)).to_contain_text(
             "讨论告警通知渠道"
         )
         self.page.locator('[data-testid="overview-group"][data-group="all"]').click()
-        expect(self.page.get_by_test_id("overview-entry")).to_have_count(3)
+        expect(self.page.get_by_test_id("overview-entry")).to_have_count(7)
 
         # 就地预览：选中待确认那条，右侧立即显示下一步与真实执行状态。
         self.page.get_by_test_id("overview-entry").nth(1).click()
         preview = self.page.get_by_test_id("overview-preview")
         expect(preview).to_contain_text("等待你放行清理脚本")
         expect(preview).to_contain_text("运行中")
-        expect(preview).to_contain_text("待人工确认")
+        # 待审批卡片的状态与下一句都来自后端事实：状态标签是「待确认」，说明写明在等人工确认。
+        expect(preview).to_contain_text("待确认")
+        expect(preview).to_contain_text("挂起的设备命令在等人工确认")
         self.assertIn("focus=", self.page.url)
 
         # 打开卡片再返回：分组筛选与就地预览都保留。
@@ -3015,7 +3032,7 @@ class CycleDockSmoke(unittest.TestCase):
         expect(self.page.get_by_test_id("overview-preview")).to_contain_text(
             "等待你放行清理脚本"
         )
-        expect(self.page.get_by_test_id("overview-entry")).to_have_count(3)
+        expect(self.page.get_by_test_id("overview-entry")).to_have_count(7)
 
         # 新回复可定位来源消息并高亮，返回仍保留预览。
         self.page.get_by_test_id("overview-entry").nth(2).click()
@@ -3037,7 +3054,7 @@ class CycleDockSmoke(unittest.TestCase):
             "存储节点磁盘占用 92%"
         )
         self.page.get_by_test_id("overview-search").fill("")
-        expect(self.page.get_by_test_id("overview-entry")).to_have_count(3)
+        expect(self.page.get_by_test_id("overview-entry")).to_have_count(7)
 
     def test_workbench_empty_state_and_ai_state_fallbacks(self):
         self.set_overview_mode("clear")
@@ -3045,14 +3062,17 @@ class CycleDockSmoke(unittest.TestCase):
         workbench = self.page.get_by_test_id("overview-workbench")
         workbench.wait_for()
         expect(self.page.get_by_test_id("overview-summary")).to_contain_text(
-            "现在没有需要你介入的事，例行巡检都正常。"
+            "巡检都正常，现在没有需要你处理的异常或确认事项。"
         )
-        # 没有需要我处理的事：默认分组给出空态，例行正常单独可看。
-        expect(self.page.get_by_test_id("overview-empty")).to_be_visible()
-        expect(self.page.get_by_test_id("overview-empty")).to_contain_text(
-            "现在没有需要你处理的事项。"
-        )
-        self.page.get_by_role("button", name="看例行正常 (1)").click()
+        # 没有需要我处理的事：全部事实都是巡检/例行正常，异常、待确认等分组都是 0。
+        expect(self.page.get_by_test_id("overview-entry")).to_have_count(3)
+        self.assert_unique_entry_keys()
+        expect(self.page.locator('[data-testid="overview-group"][data-group="critical"]')).to_contain_text("0")
+        expect(self.page.locator('[data-testid="overview-group"][data-group="pending"]')).to_contain_text("0")
+        expect(self.page.locator('[data-testid="overview-group"][data-group="review"]')).to_contain_text("0")
+        expect(self.page.locator('[data-testid="overview-group"][data-group="routine"]')).to_contain_text("例行正常1")
+        # 例行单独可看。
+        self.page.locator('[data-testid="overview-group"][data-group="routine"]').click()
         routine_entries = self.page.get_by_test_id("overview-entry")
         expect(routine_entries).to_have_count(1)
         expect(routine_entries.nth(0)).to_contain_text("每天检查服务器健康")
@@ -3065,10 +3085,12 @@ class CycleDockSmoke(unittest.TestCase):
         expect(self.page.get_by_test_id("overview-status")).to_contain_text(
             "正在整理你的项目近况"
         )
+        # 程序摘要按真实计数拼出，不是模型编的：1 巡检异常 + 1 待审批 + 1 新回复 + 1 运行中。
         expect(self.page.get_by_test_id("overview-summary")).to_contain_text(
-            "有 3 项待处理，其中 2 项较紧急。"
+            "1 项巡检异常待处理，1 个工具审批待确认，1 个会话有新回复。另有 1 项任务正在运行。"
         )
-        expect(self.page.get_by_test_id("overview-entry")).to_have_count(3)
+        expect(self.page.get_by_test_id("overview-entry")).to_have_count(7)
+        self.assert_unique_entry_keys()
 
         # 失败/未配置模型：状态明说，已核实的异常与待确认不消失。
         for mode, notice in (
@@ -3081,7 +3103,8 @@ class CycleDockSmoke(unittest.TestCase):
                 "data-state", mode
             )
             expect(self.page.get_by_test_id("overview-status")).to_contain_text(notice)
-            expect(self.page.get_by_test_id("overview-entry")).to_have_count(3)
+            expect(self.page.get_by_test_id("overview-entry")).to_have_count(7)
+            self.assert_unique_entry_keys()
             expect(self.page.get_by_test_id("overview-entry").nth(0)).to_have_attribute(
                 "data-status", "critical"
             )
@@ -3115,7 +3138,8 @@ class CycleDockSmoke(unittest.TestCase):
         workbench = self.page.get_by_test_id("overview-workbench")
         workbench.wait_for()
         entries = self.page.get_by_test_id("overview-entry")
-        expect(entries).to_have_count(3)
+        expect(entries).to_have_count(7)
+        self.assert_unique_entry_keys()
         # 手机窄屏首屏即可看到最紧急的一条，无横向溢出。
         box = entries.nth(0).bounding_box()
         self.assertLess(box["y"] + box["height"], 812)
