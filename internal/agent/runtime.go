@@ -53,6 +53,8 @@ type Runner struct {
 	compactionTokenThreshold int
 	compactionEventRetention int
 	compactionBudgetPolicy   CompactionBudgetPolicy
+	// clock 是 Runner 的时间源；生产使用 time.Now，测试注入可控时钟验证 20/60 秒边界。
+	clock func() time.Time
 }
 
 func NewRunner(
@@ -90,6 +92,7 @@ func NewRunner(
 		compactionTokenThreshold: defaultCompactionTokenThreshold,
 		compactionEventRetention: defaultCompactionEventRetention,
 		compactionBudgetPolicy:   DefaultCompactionBudgetPolicy(),
+		clock:                    time.Now,
 	}
 }
 

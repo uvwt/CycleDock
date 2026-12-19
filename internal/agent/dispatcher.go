@@ -421,6 +421,9 @@ func classifySingleRunError(err error) string {
 	// 压缩没有产出可安全使用的摘要时，整轮不能带着超限历史继续调主模型。
 	// 这里给用户一个能看懂、能自行恢复的结论：历史与已确认摘要都还在，
 	// 重发本轮或下一轮会重新尝试压缩，不要求用户理解预算细节。
+	case errors.Is(err, errProgressGateExhausted):
+		// 模型反复拒先发可见进度：有界恢复后明确失败，用户能看到原因并重试。
+		return "The model kept calling tools without sending the required progress update to the user, so this run was stopped."
 	case errors.Is(err, ErrCompactionBudgetExhausted):
 		return "Context compaction did not finish in time. The conversation history and earlier summaries are kept; send the message again to retry with a fresh compaction budget."
 	case errors.Is(err, ErrCompactionUnavailable):
