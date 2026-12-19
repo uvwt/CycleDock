@@ -210,23 +210,26 @@ function MobileSidebarFooter() {
             <NavLink
               key={item.activePath}
               to={item.to}
-              className={`relative flex items-center justify-center gap-1 rounded-xl py-2 text-xs transition-all ${
+              aria-label={item.label}
+              title={item.label}
+              className={`relative flex min-h-11 items-center justify-center rounded-xl transition-all ${
                 active
-                  ? "bg-surface font-semibold text-heading shadow-xs ring-1 ring-line/60"
-                  : "font-medium text-muted-foreground hover:text-foreground"
+                  ? "bg-surface text-primary shadow-xs ring-1 ring-primary/25"
+                  : "text-muted-foreground hover:bg-surface/70 hover:text-foreground"
               }`}
             >
-              <item.icon
-                className={`size-3.5 shrink-0 ${
-                  active ? "text-primary" : "opacity-75"
-                }`}
-              />
-              <span className="truncate">{item.label}</span>
-              {item.visualStatus && item.visualStatus !== "idle" && (
-                <span className="pointer-events-none absolute top-1 right-1.5">
-                  <CardStatusDot status={item.visualStatus} />
-                </span>
-              )}
+              <span className="relative flex items-center justify-center">
+                <item.icon
+                  className={`size-5 shrink-0 ${
+                    active ? "text-primary" : "opacity-75"
+                  }`}
+                />
+                {item.visualStatus && item.visualStatus !== "idle" && (
+                  <span className="pointer-events-none absolute -top-1.5 -right-2 flex">
+                    <CardStatusDot status={item.visualStatus} />
+                  </span>
+                )}
+              </span>
             </NavLink>
           );
         })}
