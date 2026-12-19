@@ -96,6 +96,7 @@ const en = {
   "等待事件超时": "Event timeout",
   "延时自唤醒": "Scheduled wake-up",
   "执行超时": "Timed out",
+  "关联任务": "Linked task",
   "查看任务": "View task",
   "触发原文": "Original trigger",
   "触发原文（已过滤）": "Original trigger (filtered)",
@@ -203,6 +204,13 @@ const en = {
     "Why no completion notification? Review and completion are silent by default to reduce duplicate interruptions. Enable it on this card or in Settings → Notifications. Chat replies and scheduled check-ins are unaffected.",
   "关闭待验收/完成通知": "Turn off review/completion notifications",
   "开启待验收/完成通知": "Turn on review/completion notifications",
+  "失败、超时、连续失败熔断和待人工确认的工具审批一定会推送，不受这里的开关影响。待办完成与待验收默认不发通知；想收某张卡的提醒，在卡片详情或菜单里单独开启。定时巡检、聊天回复与站内状态不受影响。":
+    "Failures, timeouts, circuit-breaking consecutive failures and tool approvals awaiting a human are always delivered regardless of this switch. Todo completion and review notifications are off by default; to get one for a specific card, turn it on from that card's details or menu. Scheduled check-ins, chat replies and in-app state are unaffected.",
+  默认不发: "Off by default",
+  "默认不发；失败、超时、熔断和工具审批仍会通知":
+    "Off by default; failures, timeouts, circuit breaking and tool approvals still notify",
+  "待办完成或进入待验收默认不发通知；在本卡开启后，完成或进入待验收会提醒一次。失败、超时、熔断和工具审批不受此开关影响。":
+    "Todo completion and review notifications are off by default; with this card switch on, completing or moving to review sends one reminder. Failures, timeouts, circuit breaking and tool approvals are unaffected by this switch.",
   聊天: "Chat",
   看板: "Board",
   工作: "Work",
