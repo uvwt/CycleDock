@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { TurnOriginDetail } from "../timeline/TurnOriginLine";
+import { hasTurnOriginDetail } from "../timeline/turnOriginDetail";
 import { api } from "../../shared/api/client";
 import type { TraceOverview, TraceEvent } from "../../shared/api/types";
 
@@ -243,7 +244,7 @@ export function AgentTracePanel({
           {/* TAB 1: 完整执行链路（包含模型请求、工具调用与响应） */}
           {!loading && !error && activeTab === "timeline" && (
             <div className="space-y-4">
-              {overview?.origin && overview.attempt_id === attemptID && (
+              {overview?.origin && overview.attempt_id === attemptID && hasTurnOriginDetail(overview.origin) && (
                 <section className="space-y-2 border-b border-border pb-3">
                   <h3 className="text-xs font-bold tracking-wider text-foreground/90">{t("本轮触发")}</h3>
                   <TurnOriginDetail key={overview.turn_id} origin={overview.origin} onNavigate={onClose} />

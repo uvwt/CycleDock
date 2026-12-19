@@ -28,6 +28,8 @@ type TurnOrigin struct {
 	CardTitle string            `json:"card_title,omitempty"`
 	Content   string            `json:"content,omitempty"`
 	Filtered  bool              `json:"filtered,omitempty"`
+	// Summary 表示 content 是按既有字段重算的可读摘要，不是触发原文本身。
+	Summary bool `json:"summary,omitempty"`
 }
 
 // 只读当前卡已进入执行的轮次；按页批量解析，不逐气泡回查，也不读关联卡的会话。
@@ -52,6 +54,7 @@ func (s *Store) TurnOrigins(ctx context.Context, workspaceID, cardID uuid.UUID, 
 	}
 	defer rows.Close()
 	targets := make(map[uuid.UUID][]*TurnOrigin)
+	triggerRefs := make([]triggerOriginRef, 0)
 	for rows.Next() {
 		var id uuid.UUID
 		var actor uuid.NullUUID
@@ -62,25 +65,25 @@ func (s *Store) TurnOrigins(ctx context.Context, workspaceID, cardID uuid.UUID, 
 		}
 		switch origin.Source {
 		case domain.TurnSourceHuman, domain.TurnSourceSchedule:
+			// 人类发言与定时执行不补摘要：正文留空，避免把用户输入或内部模版当作触发事实。
 		case domain.TurnSourceTrigger:
-			switch {
-			case strings.HasPrefix(key, "watcher-wakeup:"):
-				origin.Kind = "wakeup"
-			case strings.HasPrefix(key, "watcher-timeout:"):
-				origin.Kind = "timeout"
-			case strings.HasPrefix(key, "watcher:"), strings.HasPrefix(key, "trigger:"):
-				origin.Kind = "webhook"
+			// 事件类轮次的正文是外部信封或内部提示，只能按写入方规则重算一句可读摘要。
+			origin.Kind = triggerOriginKind(key)
+			if origin.Kind != "" {
+				triggerRefs = append(triggerRefs, triggerOriginRef{origin: &origin, key: key})
 			}
 		case domain.TurnSourceSystem:
 			// 系统来源也可能是外部委派。仅匹配写入方的键、请求摘要和固定格式才允许展示原文。
 			if actor.Valid {
-				facts := callbackFacts(workspaceID, cardID, actor.UUID, key, hash, content)
-				target := facts.target
-				if target != uuid.Nil && target != cardID {
-					origin.Kind = facts.kind
-					origin.Content = safeTriggerText(facts.text)
+				kind, text, target, ok := systemTriggerFacts(workspaceID, cardID, actor.UUID, key, hash, content)
+				if ok {
+					origin.Kind = kind
+					origin.Content = text
 					origin.Filtered = origin.Content != content
-					targets[target] = append(targets[target], &origin)
+					// 跟催来源卡恰好就是本卡时仍展示类别与事实，只是不再给本卡加一条自我链接。
+					if target != cardID {
+						targets[target] = append(targets[target], &origin)
+					}
 				}
 			}
 		default:
@@ -92,25 +95,37 @@ func (s *Store) TurnOrigins(ctx context.Context, workspaceID, cardID uuid.UUID, 
 		return nil, err
 	}
 	rows.Close()
-	if len(targets) == 0 {
-		return result, nil
+	if len(targets) > 0 {
+		if err := s.attachCardTitles(ctx, workspaceID, targets); err != nil {
+			return nil, err
+		}
 	}
+	if len(triggerRefs) > 0 {
+		if err := s.attachTriggerSummaries(ctx, workspaceID, cardID, triggerRefs); err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
+}
+
+// attachCardTitles 批量补齐系统触发的关联任务标题；已删除或跨工作区的关联对象不再回显其快照。
+func (s *Store) attachCardTitles(ctx context.Context, workspaceID uuid.UUID, targets map[uuid.UUID][]*TurnOrigin) error {
 	cardIDs := make([]uuid.UUID, 0, len(targets))
 	for id := range targets {
 		cardIDs = append(cardIDs, id)
 	}
-	args = []any{workspaceID}
-	in = sqldb.AppendInPlaceholders(&args, cardIDs)
-	cards, err := s.pool.Query(ctx, `SELECT id,title FROM cards WHERE workspace_id=$1 AND id IN (`+in+`)`, args...)
+	args := []any{workspaceID}
+	in := sqldb.AppendInPlaceholders(&args, cardIDs)
+	rows, err := s.pool.Query(ctx, `SELECT id,title FROM cards WHERE workspace_id=$1 AND id IN (`+in+`)`, args...)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	defer cards.Close()
-	for cards.Next() {
+	defer rows.Close()
+	for rows.Next() {
 		var id uuid.UUID
 		var title string
-		if err := cards.Scan(&id, &title); err != nil {
-			return nil, err
+		if err := rows.Scan(&id, &title); err != nil {
+			return err
 		}
 		for _, o := range targets[id] {
 			o.CardID = id.String()
@@ -118,7 +133,10 @@ func (s *Store) TurnOrigins(ctx context.Context, workspaceID, cardID uuid.UUID, 
 		}
 		delete(targets, id)
 	}
-	// 已删除或跨工作区的关联对象不再回显其快照。
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
 	for _, missing := range targets {
 		for _, o := range missing {
 			o.Kind = ""
@@ -126,7 +144,7 @@ func (s *Store) TurnOrigins(ctx context.Context, workspaceID, cardID uuid.UUID, 
 			o.Filtered = false
 		}
 	}
-	return result, cards.Err()
+	return nil
 }
 
 var (
@@ -139,6 +157,325 @@ func safeTriggerText(text string) string {
 		return agentdata.Redacted
 	}
 	return text
+}
+
+const (
+	watcherWakeupPrefix  = "watcher-wakeup:"
+	watcherTimeoutPrefix = "watcher-timeout:"
+	watcherEventPrefix   = "watcher:"
+	eventTriggerPrefix   = "trigger:"
+	// 事件摘要只做一句短描述，超长一律截断，避免把外部载荷整段搬进界面。
+	maxTriggerSummaryRunes = 200
+)
+
+// 事件类来源的类别只看写入方的幂等键命名空间，不解析任何外部正文。
+func triggerOriginKind(key string) string {
+	switch {
+	case strings.HasPrefix(key, watcherWakeupPrefix):
+		return "wakeup"
+	case strings.HasPrefix(key, watcherTimeoutPrefix):
+		return "timeout"
+	case strings.HasPrefix(key, watcherEventPrefix), strings.HasPrefix(key, eventTriggerPrefix):
+		return "webhook"
+	}
+	return ""
+}
+
+// 系统触发的分类同样以写入方键、请求摘要和固定格式为准；
+// 关联卡恰好是本卡时也保留类别与裁剪后的事实，只由调用方决定是否再加关联链接。
+func systemTriggerFacts(ws, card, actor uuid.UUID, key, hash, content string) (kind, text string, target uuid.UUID, ok bool) {
+	facts := callbackFacts(ws, card, actor, key, hash, content)
+	if facts.kind == "" || facts.target == uuid.Nil {
+		return "", "", uuid.Nil, false
+	}
+	return facts.kind, safeTriggerText(facts.text), facts.target, true
+}
+
+type triggerOriginRef struct {
+	origin *TurnOrigin
+	key    string
+}
+
+type triggerWatcherFacts struct {
+	matchKey string
+	note     string
+}
+
+type triggerDeliveryFacts struct {
+	triggerID   string
+	deliveryID  string
+	provider    string
+	eventType   string
+	eventAction string
+	payload     string
+}
+
+// parseTriggerKey 只从已落库的幂等键里取标识，不解析正文。
+func parseTriggerKey(key string) (watcherID uuid.UUID, triggerID, deliveryID string) {
+	parseUUID := func(raw string) uuid.UUID {
+		id, err := uuid.Parse(strings.TrimSpace(raw))
+		if err != nil {
+			return uuid.Nil
+		}
+		return id
+	}
+	switch {
+	case strings.HasPrefix(key, watcherWakeupPrefix):
+		return parseUUID(strings.TrimPrefix(key, watcherWakeupPrefix)), "", ""
+	case strings.HasPrefix(key, watcherTimeoutPrefix):
+		return parseUUID(strings.TrimPrefix(key, watcherTimeoutPrefix)), "", ""
+	case strings.HasPrefix(key, watcherEventPrefix):
+		rawWatcher, delivery, _ := strings.Cut(strings.TrimPrefix(key, watcherEventPrefix), ":")
+		return parseUUID(rawWatcher), "", strings.TrimSpace(delivery)
+	case strings.HasPrefix(key, eventTriggerPrefix):
+		rawTrigger, delivery, _ := strings.Cut(strings.TrimPrefix(key, eventTriggerPrefix), ":")
+		return uuid.Nil, strings.TrimSpace(rawTrigger), strings.TrimSpace(delivery)
+	}
+	return uuid.Nil, "", ""
+}
+
+// attachTriggerSummaries 只读本卡自己的 watcher 与工作区内已落库的投递记录，重算一句可读摘要：
+// Webhook 原始载荷、密钥、令牌与内部提示都不进入展示文本，取不到就不填 content。
+func (s *Store) attachTriggerSummaries(ctx context.Context, workspaceID, cardID uuid.UUID, refs []triggerOriginRef) error {
+	watcherIDs := make([]uuid.UUID, 0, len(refs))
+	deliveryIDs := make([]string, 0, len(refs))
+	seenWatcher := make(map[uuid.UUID]bool)
+	seenDelivery := make(map[string]bool)
+	for _, ref := range refs {
+		watcherID, _, deliveryID := parseTriggerKey(ref.key)
+		if watcherID != uuid.Nil && !seenWatcher[watcherID] {
+			seenWatcher[watcherID] = true
+			watcherIDs = append(watcherIDs, watcherID)
+		}
+		if deliveryID != "" && !seenDelivery[deliveryID] {
+			seenDelivery[deliveryID] = true
+			deliveryIDs = append(deliveryIDs, deliveryID)
+		}
+	}
+
+	watchers := make(map[uuid.UUID]triggerWatcherFacts, len(watcherIDs))
+	if len(watcherIDs) > 0 {
+		args := []any{workspaceID, cardID}
+		in := sqldb.AppendInPlaceholders(&args, watcherIDs)
+		rows, err := s.pool.Query(ctx, `
+  SELECT id, COALESCE(match_key,''), COALESCE(note,'')
+  FROM card_watchers
+  WHERE workspace_id=$1 AND card_id=$2 AND id IN (`+in+`)`, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id uuid.UUID
+			var facts triggerWatcherFacts
+			if err := rows.Scan(&id, &facts.matchKey, &facts.note); err != nil {
+				return err
+			}
+			watchers[id] = facts
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		rows.Close()
+	}
+
+	deliveries := make(map[string]triggerDeliveryFacts, len(deliveryIDs))
+	if len(deliveryIDs) > 0 {
+		args := []any{workspaceID}
+		in := sqldb.AppendInPlaceholders(&args, deliveryIDs)
+		rows, err := s.pool.Query(ctx, `
+  SELECT trigger_id, delivery_id, provider,
+         COALESCE(event_type,''), COALESCE(event_action,''), COALESCE(payload_summary,'')
+  FROM trigger_deliveries
+  WHERE workspace_id=$1 AND delivery_id IN (`+in+`)`, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var facts triggerDeliveryFacts
+			if err := rows.Scan(&facts.triggerID, &facts.deliveryID, &facts.provider,
+				&facts.eventType, &facts.eventAction, &facts.payload); err != nil {
+				return err
+			}
+			deliveries[triggerDeliveryKey(facts.triggerID, facts.deliveryID)] = facts
+			if _, found := deliveries[facts.deliveryID]; !found {
+				deliveries[facts.deliveryID] = facts
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		rows.Close()
+	}
+
+	for _, ref := range refs {
+		watcherID, triggerID, deliveryID := parseTriggerKey(ref.key)
+		watcher := watchers[watcherID]
+		delivery, found := deliveries[triggerDeliveryKey(triggerID, deliveryID)]
+		if !found {
+			delivery, found = deliveries[deliveryID]
+		}
+		if !found {
+			delivery = triggerDeliveryFacts{}
+		}
+		text := composeTriggerText(ref.origin.Kind, watcher, delivery, found)
+		if text == "" {
+			continue
+		}
+		ref.origin.Content = safeTriggerText(text)
+		ref.origin.Summary = true
+	}
+	return nil
+}
+
+func triggerDeliveryKey(triggerID, deliveryID string) string {
+	if triggerID == "" || deliveryID == "" {
+		return ""
+	}
+	return triggerID + "|" + deliveryID
+}
+
+// composeTriggerText 把已有的 watcher 字段与投递记录拼成一句可读描述；没有可用字段就返回空。
+func composeTriggerText(kind string, watcher triggerWatcherFacts, delivery triggerDeliveryFacts, hasDelivery bool) string {
+	switch kind {
+	case "wakeup":
+		if note := strings.TrimSpace(watcher.note); note != "" {
+			return "延时自唤醒：" + note
+		}
+		return ""
+	case "timeout":
+		parts := make([]string, 0, 2)
+		if matched := humanizeMatchKey(watcher.matchKey); matched != "" {
+			parts = append(parts, matched)
+		}
+		if note := strings.TrimSpace(watcher.note); note != "" {
+			parts = append(parts, "等待事项："+note)
+		}
+		if len(parts) == 0 {
+			return ""
+		}
+		return "等待事件超时：" + strings.Join(parts, "；")
+	case "webhook":
+		parts := make([]string, 0, 2)
+		if hasDelivery {
+			if label := triggerEventLabel(delivery); label != "" {
+				parts = append(parts, label)
+			}
+		} else if matched := humanizeMatchKey(watcher.matchKey); matched != "" {
+			parts = append(parts, matched)
+		}
+		if hasDelivery {
+			if summary := truncateTriggerSummary(delivery.payload, maxTriggerSummaryRunes); summary != "" {
+				parts = append(parts, summary)
+			}
+		}
+		if note := strings.TrimSpace(watcher.note); note != "" {
+			parts = append(parts, "等待事项："+note)
+		}
+		if len(parts) == 0 {
+			return ""
+		}
+		return strings.Join(parts, "；")
+	}
+	return ""
+}
+
+func triggerEventLabel(delivery triggerDeliveryFacts) string {
+	eventType := strings.TrimSpace(delivery.eventType)
+	if eventType == "" {
+		return ""
+	}
+	label := triggerProviderLabel(delivery.provider) + " 事件：" + eventType
+	if action := strings.TrimSpace(delivery.eventAction); action != "" {
+		label += "/" + action
+	}
+	return label
+}
+
+func triggerProviderLabel(provider string) string {
+	switch provider {
+	case "github":
+		return "GitHub"
+	case "circleci":
+		return "CircleCI"
+	}
+	return "Webhook"
+}
+
+// humanizeMatchKey 把归一化匹配键翻成短描述（例如 github:owner/repo:pr:176:ci_completed）；
+// 识别不了的结构原样返回，交给 safeTriggerText 过滤，不猜内容。
+func humanizeMatchKey(key string) string {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return ""
+	}
+	parts := strings.Split(key, ":")
+	if len(parts) < 3 {
+		return key
+	}
+	provider, scope := parts[0], parts[1]
+	var subject string
+	switch parts[2] {
+	case "pr":
+		if len(parts) >= 4 {
+			subject = "PR #" + parts[3]
+			if len(parts) >= 5 {
+				subject += " " + triggerActionLabel(parts[4])
+			}
+		}
+	case "sha":
+		if len(parts) >= 4 {
+			subject = "提交 " + parts[3]
+		}
+		if len(parts) >= 5 {
+			subject += " " + triggerActionLabel(parts[4])
+		}
+	case "branch":
+		if len(parts) >= 4 {
+			subject = "分支 " + parts[3]
+		}
+		if len(parts) >= 5 {
+			subject += " " + triggerActionLabel(parts[4])
+		}
+	case "issue":
+		if len(parts) >= 4 {
+			subject = "Issue #" + parts[3]
+		}
+		if len(parts) >= 5 {
+			subject += " " + triggerActionLabel(parts[4])
+		}
+	case "workflow", "job":
+		if len(parts) >= 4 {
+			subject = parts[2] + " " + parts[3]
+		}
+		if len(parts) >= 5 {
+			subject += " " + triggerActionLabel(parts[4])
+		}
+	case "workflow_run", "check_suite", "issues":
+		subject = parts[2]
+		if len(parts) >= 4 {
+			subject += " " + triggerActionLabel(parts[3])
+		}
+	}
+	if subject == "" {
+		return key
+	}
+	return strings.TrimSpace(triggerProviderLabel(provider) + " " + scope + " " + subject)
+}
+
+func triggerActionLabel(action string) string {
+	switch action {
+	case "ci_completed":
+		return "CI 完成"
+	case "job_completed":
+		return "job 完成"
+	case "merged":
+		return "已合并"
+	case "completed":
+		return "已完成"
+	}
+	return action
 }
 
 type callbackSnapshot struct {
