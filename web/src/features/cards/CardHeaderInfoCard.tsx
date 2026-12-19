@@ -307,7 +307,7 @@ function CardSettings({ card }: { card: Card }) {
           </div>
         )}
 
-          {/* Todo 完成/待验收通知默认关闭；失败、超时、熔断与工具审批始终保留，仅只读说明不改变异常穿透。 */}
+          {/* 待办完成/待验收提醒默认不发；在本卡开启后每次完成或进入待验收提醒一次。失败、超时、熔断与工具审批不受该开关影响。 */}
           {card.kind === "todo" && (
             <div
               data-testid="card-todo-notification-row"
@@ -321,7 +321,7 @@ function CardSettings({ card }: { card: Card }) {
                   <div className="text-[11px] text-muted-foreground">
                     {todoNotificationEnabled
                       ? t("已开启：待办完成或进入待验收时通知")
-                      : t("默认关闭；失败、超时、熔断和工具审批仍会通知")}
+                      : t("默认不发；失败、超时、熔断和工具审批仍会通知")}
                   </div>
                 </div>
                 <button
@@ -351,7 +351,7 @@ function CardSettings({ card }: { card: Card }) {
                 </button>
               </div>
               <p className="text-[11px] leading-relaxed text-muted-foreground">
-                {t("为什么没收到完成通知？为减少重复打扰，完成/待验收默认静默；可在此卡或「设置 → 通知」开启，聊天回复与定时巡检不受影响。")}
+                {t("待办完成或进入待验收默认不发通知；在本卡开启后，完成或进入待验收会提醒一次。失败、超时、熔断和工具审批不受此开关影响。")}
               </p>
             </div>
           )}
