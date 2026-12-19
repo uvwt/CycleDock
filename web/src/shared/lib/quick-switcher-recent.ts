@@ -1,6 +1,6 @@
 import type { Card, RecentChat } from "../api/types";
 
-/** 「最近聊过」一行需要的定位信息：本人那条发言在 Timeline 里的事件 ID 与事件序号。 */
+/** 「最近」一行需要的定位信息：本人那条发言在 Timeline 里的事件 ID 与事件序号。 */
 export type RecentChatFocus = { eventID: string; sequence: number };
 
 /**
@@ -22,7 +22,7 @@ export function buildRecentChatMap(
 }
 
 /**
- * 在快速切换可见范围内排「最近聊过」：
+ * 在快速切换可见范围内排「最近」：
  * 只保留可见卡片中本人发过言的会话，按本人最后发言时间倒序，
  * 每个会话一行。排序与预览只认这条发言，不看卡片更新时间或最近访问。
  */
@@ -42,7 +42,7 @@ export function selectRecentChatCards(
 }
 
 /**
- * 点选「最近聊过」要带回会话页的定位点。
+ * 点选「最近」要带回会话页的定位点。
  * 没有本人发言记录的卡片返回 null，此时按原有行为打开会话。
  */
 export function buildRecentChatFocus(

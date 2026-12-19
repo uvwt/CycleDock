@@ -126,6 +126,8 @@ func TestBuiltInUpdateCardTool_UpdatesTodoAndOngoingAndPublishesRealtime(t *test
 		w.Header().Set("Content-Type", "application/json")
 		switch step.Add(1) {
 		case 1:
+			writeModelResponse(t, w, "", []modelclient.ToolCall{replyCall("direction-1", "direction-1", "我先核对并更新两张卡片。", false)})
+		case 2:
 			todoArgs, _ := json.Marshal(map[string]any{
 				"title":                  "已更新的 Todo 标题",
 				"description":            "更新后的 Todo 验收标准",
@@ -157,7 +159,7 @@ func TestBuiltInUpdateCardTool_UpdatesTodoAndOngoingAndPublishesRealtime(t *test
 					},
 				},
 			})
-		case 2:
+		case 3:
 			rawMessages, _ := json.Marshal(body.Messages)
 			if !strings.Contains(string(rawMessages), `\"status_changed\":true`) &&
 				!strings.Contains(string(rawMessages), `"status_changed":true`) {
@@ -274,6 +276,8 @@ func TestBuiltInGenerateWorkTool_AutoStartFalseSkipsInitialTurn(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch step.Add(1) {
 		case 1:
+			writeModelResponse(t, w, "", []modelclient.ToolCall{replyCall("direction-1", "direction-1", "我先创建未启动的任务。", false)})
+		case 2:
 			silentArgs, _ := json.Marshal(map[string]any{
 				"kind":            "todo",
 				"title":           "先留档的待办",
@@ -305,7 +309,7 @@ func TestBuiltInGenerateWorkTool_AutoStartFalseSkipsInitialTurn(t *testing.T) {
 					},
 				},
 			})
-		case 2:
+		case 3:
 			replyArgs, _ := json.Marshal(map[string]any{
 				"type":            "text",
 				"content":         "已为你建好两张待办卡。",

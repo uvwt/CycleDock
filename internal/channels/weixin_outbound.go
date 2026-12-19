@@ -82,12 +82,13 @@ func (k weixinNoticeKind) describe() string {
 
 // weixinNotice 是一条等待合并发送的主动通知。
 type weixinNotice struct {
-	cardID    uuid.UUID
-	cardTitle string
-	eventKey  string
-	kind      weixinNoticeKind
-	text      string
-	cardURL   string
+	cardID     uuid.UUID
+	cardTitle  string
+	eventKey   string
+	triggerKey string
+	kind       weixinNoticeKind
+	text       string
+	cardURL    string
 }
 
 // weixinOutboundBatch 收集同一微信通道本轮产生的主动通知，并在最后合并成一条摘要发送。
@@ -333,6 +334,40 @@ func (d *Dispatcher) flushWeixinBacklog(ctx context.Context, b *weixinOutboundBa
 	if b == nil || len(b.notices) == 0 {
 		return false, nil
 	}
+	// 合并摘要前先在共享通知账本逐条抢占：Web Push 已送达/正在投递的通知直接剔除，
+	// 避免微信摘要与浏览器 Web Push 同时重复提醒；全部被剔除时仅推进被扣住的游标。
+	if d.store != nil && b.channel.Role == domain.ChannelRoleMainChat {
+		now := d.now()
+		kept := make([]weixinNotice, 0, len(b.notices))
+		for _, notice := range b.notices {
+			if notice.triggerKey == "" {
+				kept = append(kept, notice)
+				continue
+			}
+			ok, reason, _, claimErr := d.store.ClaimExternalCardNotificationDelivery(ctx, b.channel.WorkspaceID, notice.cardID, notice.triggerKey, b.channel.ID, now, notificationDeliveryLease)
+			if claimErr != nil {
+				return false, claimErr
+			}
+			if !ok {
+				d.logger.Info("remote channel notification skipped by dedup",
+					"workspace_id", b.channel.WorkspaceID,
+					"card_id", notice.cardID,
+					"channel_id", b.channel.ID,
+					"trigger_key", notice.triggerKey,
+					"reason", reason,
+				)
+				continue
+			}
+			kept = append(kept, notice)
+		}
+		b.notices = kept
+		if len(b.notices) == 0 {
+			if err := b.resolve(ctx); err != nil {
+				return false, err
+			}
+			return false, nil
+		}
+	}
 	text := b.render()
 	// 单条通知保留原文与卡片直达链接；多条合并成摘要时不再逐条挂链接，摘要本身就是入口。
 	cardURL := ""
@@ -343,6 +378,7 @@ func (d *Dispatcher) flushWeixinBacklog(ctx context.Context, b *weixinOutboundBa
 	if err == nil {
 		d.clearWeixinQuotaWait(b.channel.ID)
 		d.resetWeixinBacklogFailures(b.channel.ID)
+		d.markWeixinNoticesDelivered(ctx, b.channel, b.notices)
 		if persistErr := b.resolve(ctx); persistErr != nil {
 			return false, persistErr
 		}
@@ -381,6 +417,7 @@ func (d *Dispatcher) flushWeixinBacklog(ctx context.Context, b *weixinOutboundBa
 		// 连续失败达到死信阈值：停止重试并标记「最终未送达」，同时推进游标避免永久卡住整条通道。
 		d.resetWeixinBacklogFailures(b.channel.ID)
 		d.recordWeixinUndelivered(ctx, b, domain.ChannelNoticeStatusUndelivered, reason, attempts, nil)
+		d.markWeixinNoticesFinished(ctx, b.channel, b.notices, store.DeliveryExternalSkipped)
 		if persistErr := b.resolve(ctx); persistErr != nil {
 			return false, persistErr
 		}
@@ -395,6 +432,40 @@ func (d *Dispatcher) flushWeixinBacklog(ctx context.Context, b *weixinOutboundBa
 	}
 	d.recordWeixinUndelivered(ctx, b, domain.ChannelNoticeStatusWaiting, reason, attempts, nil)
 	return false, err
+}
+
+// markWeixinNoticesDelivered 在微信摘要真正送达后回写共享账本，阻止 Web Push 再补推同一触发。
+func (d *Dispatcher) markWeixinNoticesDelivered(ctx context.Context, ch store.RemoteChannel, notices []weixinNotice) {
+	if d.store == nil || ch.Role != domain.ChannelRoleMainChat {
+		return
+	}
+	now := d.now()
+	for _, notice := range notices {
+		if notice.triggerKey == "" {
+			continue
+		}
+		if err := d.store.MarkExternalCardNotificationDelivered(ctx, ch.WorkspaceID, notice.cardID, notice.triggerKey, ch.ID, now); err != nil {
+			d.logger.Warn("mark external notification delivered failed",
+				"workspace_id", ch.WorkspaceID, "card_id", notice.cardID, "trigger_key", notice.triggerKey, "err", err)
+		}
+	}
+}
+
+// markWeixinNoticesFinished 在微信主动通知最终跳过/达死信阈值后释放账本，让 Web Push 可兜底。
+func (d *Dispatcher) markWeixinNoticesFinished(ctx context.Context, ch store.RemoteChannel, notices []weixinNotice, status string) {
+	if d.store == nil || ch.Role != domain.ChannelRoleMainChat {
+		return
+	}
+	now := d.now()
+	for _, notice := range notices {
+		if notice.triggerKey == "" {
+			continue
+		}
+		if err := d.store.MarkExternalCardNotificationFinished(ctx, ch.WorkspaceID, notice.cardID, notice.triggerKey, ch.ID, status, now); err != nil {
+			d.logger.Warn("mark external notification finished failed",
+				"workspace_id", ch.WorkspaceID, "card_id", notice.cardID, "trigger_key", notice.triggerKey, "err", err)
+		}
+	}
 }
 
 // recordWeixinUndelivered 把未送达的积压如实写进通道界面可见的账本：

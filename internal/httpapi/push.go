@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/uvwt/CycleDock/internal/domain"
 	"github.com/uvwt/CycleDock/internal/realtime"
 	"github.com/uvwt/CycleDock/internal/sqldb"
 	"github.com/uvwt/CycleDock/internal/store"
@@ -301,14 +302,91 @@ func (api *API) deliverPushes(ctx context.Context) error {
 }
 
 type pushJob struct {
-	sub     store.PushSubscription
-	cardID  uuid.UUID
-	update  cardUpdate
-	payload []byte
-	topic   string
+	sub       store.PushSubscription
+	cardID    uuid.UUID
+	update    cardUpdate
+	payload   []byte
+	topic     string
+	planIndex int
+}
+
+// pushPlan 是一次卡片更新的通知决策：静默推进快照、等待外部主推/退避窗口，或发送 Web Push。
+type pushPlan struct {
+	update           cardUpdate
+	cardID           uuid.UUID
+	externalEligible bool
+	ledger           bool
+	claimed          bool
+	action           string // send / silent / defer
+	reason           string
+	triggerKey       string
+}
+
+func notificationExternalEligible(update cardUpdate, hasPrimary bool) bool {
+	if update.NotificationKind == "tool_approval" {
+		return hasPrimary
+	}
+	if (update.AttemptStatus == string(domain.AttemptStatusFailed) || update.AttemptStatus == string(domain.AttemptStatusExpired)) && update.LatestAttemptID != "" {
+		return hasPrimary
+	}
+	if update.TodoCompletionNotification {
+		return hasPrimary && update.TodoCompletionNotificationsEnabled
+	}
+	if update.HasChannelConversation {
+		return true
+	}
+	return update.IsMainChat && hasPrimary
+}
+
+func (api *API) notificationClaimLease() time.Duration {
+	if api.pushClaimLease > 0 {
+		return api.pushClaimLease
+	}
+	return 2 * time.Minute
+}
+
+// notificationExternalGrace 返回「外部主推优先窗口」时长。
+// 负值是显式的「关闭窗口」语义（确定性测试或部署层关闭该特性），
+// 不能与「未配置」共用 0，否则无法区分「默认 10s」和「完全没有窗口」。
+func (api *API) notificationExternalGrace() time.Duration {
+	if api.pushExternalGrace < 0 {
+		return 0
+	}
+	if api.pushExternalGrace > 0 {
+		return api.pushExternalGrace
+	}
+	return 10 * time.Second
+}
+
+func (api *API) notificationLedgerRetention() time.Duration {
+	if api.notificationLedgerTTL > 0 {
+		return api.notificationLedgerTTL
+	}
+	return 7 * 24 * time.Hour
+}
+
+// pruneNotificationDeliveries 按工作区低频清理过期的幂等账本，避免通知表无限增长。
+func (api *API) pruneNotificationDeliveries(ctx context.Context, workspaceID uuid.UUID, now time.Time) {
+	if api.store == nil || api.pool == nil {
+		return
+	}
+	last := api.lastNotificationPruneAt.Load()
+	if last > 0 && now.Sub(time.Unix(0, last)) < 10*time.Minute {
+		return
+	}
+	if !api.lastNotificationPruneAt.CompareAndSwap(last, now.UnixNano()) {
+		return
+	}
+	if err := api.store.PruneWorkspaceCardNotificationDeliveries(ctx, workspaceID, now.Add(-api.notificationLedgerRetention())); err != nil && api.logger != nil {
+		api.logger.Warn("prune card notification deliveries failed", "workspace_id", workspaceID, "error", err)
+	}
 }
 
 func (api *API) deliverWorkspacePushes(ctx context.Context, workspaceID uuid.UUID) error {
+	logger := api.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	idle, err := api.store.ListIdlePushSubscriptions(ctx, workspaceID)
 	if err != nil {
 		return err
@@ -322,6 +400,75 @@ func (api *API) deliverWorkspacePushes(ctx context.Context, workspaceID uuid.UUI
 	if err != nil {
 		return err
 	}
+	now := time.Now().UTC()
+	lease := api.notificationClaimLease()
+	grace := api.notificationExternalGrace()
+	api.pruneNotificationDeliveries(ctx, workspaceID, now)
+
+	primaryByProject := make(map[uuid.UUID]bool)
+	if routes, routeErr := api.store.ListWorkspaceProjectPrimaryPushRoutes(ctx, workspaceID, nil); routeErr != nil {
+		return routeErr
+	} else {
+		for _, route := range routes {
+			if route.EffectiveChannelID.Valid {
+				primaryByProject[route.ProjectID] = true
+			}
+		}
+	}
+
+	plans := make([]pushPlan, len(updates))
+	for i, update := range updates {
+		cardID, parseErr := uuid.Parse(update.ID)
+		if parseErr != nil {
+			continue
+		}
+		plan := pushPlan{update: update, cardID: cardID, action: "send"}
+		if reason := cardPushSuppressionReason(update); reason != "" {
+			plan.action = "silent"
+			plan.reason = reason
+		} else {
+			projectID, _ := uuid.Parse(update.ProjectID)
+			plan.externalEligible = notificationExternalEligible(update, primaryByProject[projectID])
+			if plan.externalEligible {
+				plan.triggerKey = update.NotificationTriggerKey
+				if plan.triggerKey == "" && update.EventSequence != "" && update.EventSequence != "0" {
+					plan.triggerKey = "message:" + update.ID + ":" + update.EventSequence
+				}
+				// 没有任何可通知事件（没有正式消息、审批或失败）时不要凭空建账本行，
+				// 否则每张卡都会留下 message:<card>:0 这类永远不该投递的脏行。
+				if plan.triggerKey == "" {
+					plan.externalEligible = false
+				} else if delivery, ensureErr := api.store.EnsureCardNotificationDelivery(ctx, workspaceID, cardID, plan.triggerKey); ensureErr != nil {
+					return ensureErr
+				} else {
+					plan.ledger = true
+					switch {
+					case delivery.ExternalStatus == store.DeliveryExternalDelivered:
+						plan.action = "silent"
+						plan.reason = "external_delivered"
+					case delivery.ExternalStatus == store.DeliveryExternalClaimed &&
+						delivery.ExternalClaimedAt.Valid &&
+						!delivery.ExternalClaimedAt.Time.Before(now.Add(-lease)):
+						plan.action = "defer"
+						plan.reason = "external_in_progress"
+					case grace > 0 &&
+						delivery.ExternalStatus == store.DeliveryExternalPending &&
+						delivery.CreatedAt.Valid &&
+						!delivery.CreatedAt.Time.Before(now.Add(-grace)):
+						// 默认给外部主推通道一个短暂优先窗口：外部通道成功即不再补 Web Push，
+						// 窗口内没有外部通道/调度器时到期后由 Web Push 兜底，不无限拖延离屏提醒。
+						// 窗口判定是「created_at 是否落在 now-grace 之后」，而 created_at 是本回合刚写入的：
+						// 窗口一旦小到与回合自身耗时同量级（SQLite 与 PG 的往返开销不同），就会在相邻方言上翻边。
+						// 因此 grace==0 视为「关闭窗口」，只有显式配置过窗口时才启用这段延后逻辑。
+						plan.action = "defer"
+						plan.reason = "external_grace"
+					}
+				}
+			}
+		}
+		plans[i] = plan
+	}
+
 	allSnapshots, err := api.store.ListWorkspacePushSubscriptionCardSnapshots(ctx, workspaceID)
 	if err != nil {
 		return err
@@ -336,13 +483,15 @@ func (api *API) deliverWorkspacePushes(ctx context.Context, workspaceID uuid.UUI
 		byCard[snap.CardID] = snap
 	}
 
+	silentLogged := make(map[int]bool)
 	var jobs []pushJob
 	for _, sub := range idle {
 		known := knownBySub[sub.ID]
 		var silentSnapshots []store.PushCardSnapshot
-		for _, update := range updates {
-			cardID, err := uuid.Parse(update.ID)
-			if err != nil {
+		for i, plan := range plans {
+			update := plan.update
+			cardID := plan.cardID
+			if cardID == uuid.Nil {
 				continue
 			}
 			previous, seen := known[cardID]
@@ -360,26 +509,39 @@ func (api *API) deliverWorkspacePushes(ctx context.Context, workspaceID uuid.UUI
 				silentSnapshots = append(silentSnapshots, cardUpdateToPushSnapshot(sub.ID, cardID, update))
 				continue
 			}
-			// 单卡片静音或已被监督回调链路静默收口时跳过实际 Web Push 投递，但工具审批待确认穿透静音；
-			// 跳过时推进该订阅快照，避免后续解除静音或状态回落时把静音期间的历史消息补推出来。
-			if shouldSuppressCardNotification(update) {
+			if plan.action == "silent" {
+				if !silentLogged[i] {
+					silentLogged[i] = true
+					logger.Info("card notification skipped",
+						"workspace_id", workspaceID,
+						"card_id", cardID,
+						"trigger_key", plan.triggerKey,
+						"reason", plan.reason,
+					)
+				}
 				silentSnapshots = append(silentSnapshots, cardUpdateToPushSnapshot(sub.ID, cardID, update))
+				continue
+			}
+			if plan.action == "defer" {
+				// 外部主推正在投递/刚入队或另一副本正在发 Web Push：保留旧快照，
+				// 下轮据共享账本决定静默推进还是由 Web Push 兜底，防止漏推和并发重复推。
 				continue
 			}
 			if update.MessagePreview == "" {
 				silentSnapshots = append(silentSnapshots, cardUpdateToPushSnapshot(sub.ID, cardID, update))
 				continue
 			}
-			payload, err := buildPushPayload(workspaceID, update)
-			if err != nil {
-				return err
+			payload, marshalErr := buildPushPayload(workspaceID, update)
+			if marshalErr != nil {
+				return marshalErr
 			}
 			jobs = append(jobs, pushJob{
-				sub:     sub,
-				cardID:  cardID,
-				update:  update,
-				payload: payload,
-				topic:   strings.ReplaceAll(update.ID, "-", ""),
+				sub:       sub,
+				cardID:    cardID,
+				update:    update,
+				payload:   payload,
+				topic:     strings.ReplaceAll(update.ID, "-", ""),
+				planIndex: i,
 			})
 		}
 		if len(silentSnapshots) > 0 {
@@ -391,6 +553,41 @@ func (api *API) deliverWorkspacePushes(ctx context.Context, workspaceID uuid.UUI
 
 	if len(jobs) == 0 {
 		return nil
+	}
+
+	// 发送前在共享账本原子抢占 Web Push：若外部主推已抢占/送达，或另一副本已在发送，则本轮不重复推送。
+	hasJobs := make(map[int]bool, len(jobs))
+	for _, job := range jobs {
+		hasJobs[job.planIndex] = true
+	}
+	silentLate := make(map[int]bool)
+	for i := range plans {
+		plan := &plans[i]
+		if !plan.ledger || plan.action != "send" || !hasJobs[i] {
+			continue
+		}
+		claimed, reason, _, claimErr := api.store.ClaimWebPushCardNotificationDelivery(ctx, workspaceID, plan.cardID, plan.triggerKey, now, lease)
+		if claimErr != nil {
+			return claimErr
+		}
+		if claimed {
+			plan.claimed = true
+			continue
+		}
+		if reason == "external_delivered" {
+			plan.action = "silent"
+			plan.reason = "external_delivered"
+			silentLate[i] = true
+			logger.Info("card notification skipped",
+				"workspace_id", workspaceID,
+				"card_id", plan.cardID,
+				"trigger_key", plan.triggerKey,
+				"reason", plan.reason,
+			)
+			continue
+		}
+		plan.action = "defer"
+		plan.reason = reason
 	}
 
 	// 并发向各空闲端点投递，单个慢/失效端点绝不阻塞其他设备，且仅在对应端点发送成功时推进其快照。
@@ -408,9 +605,18 @@ func (api *API) deliverWorkspacePushes(ctx context.Context, workspaceID uuid.UUI
 		}
 		errMu.Unlock()
 	}
+	var successMu sync.Mutex
+	planSuccess := make(map[int]bool)
 
 	for _, job := range jobs {
 		job := job
+		plan := &plans[job.planIndex]
+		if plan.action != "send" {
+			continue
+		}
+		if plan.ledger && !plan.claimed {
+			continue
+		}
 		sem <- struct{}{}
 		wg.Add(1)
 		go func() {
@@ -429,14 +635,12 @@ func (api *API) deliverWorkspacePushes(ctx context.Context, workspaceID uuid.UUI
 			}
 			if err != nil {
 				// 保留该订阅的旧快照，下一轮仅对该失败端点重试，不影响其他已成功设备。
-				if api.logger != nil {
-					api.logger.Warn("card web push delivery failed",
-						"workspace_id", workspaceID,
-						"card_id", job.update.ID,
-						"endpoint_host", pushEndpointHost(job.sub.Endpoint),
-						"error", err,
-					)
-				}
+				logger.Warn("card web push delivery failed",
+					"workspace_id", workspaceID,
+					"card_id", job.update.ID,
+					"endpoint_host", pushEndpointHost(job.sub.Endpoint),
+					"error", err,
+				)
 				recordErr(err)
 				return
 			}
@@ -445,9 +649,44 @@ func (api *API) deliverWorkspacePushes(ctx context.Context, workspaceID uuid.UUI
 			); saveErr != nil {
 				recordErr(saveErr)
 			}
+			if plan.externalEligible {
+				successMu.Lock()
+				planSuccess[job.planIndex] = true
+				successMu.Unlock()
+			}
 		}()
 	}
 	wg.Wait()
+
+	// 回写共享去重账本：至少一个 Web Push 订阅送达才标记 delivered；全部失败则释放抢占供后续重试/回退。
+	for i := range plans {
+		plan := &plans[i]
+		if !plan.ledger || !plan.claimed {
+			continue
+		}
+		if planSuccess[i] {
+			if err := api.store.MarkWebPushCardNotificationDelivered(ctx, workspaceID, plan.cardID, plan.triggerKey, time.Now().UTC()); err != nil {
+				recordErr(err)
+			}
+			continue
+		}
+		if err := api.store.ReleaseWebPushCardNotificationClaim(ctx, workspaceID, plan.cardID, plan.triggerKey, time.Now().UTC()); err != nil {
+			recordErr(err)
+		}
+	}
+
+	// 抢锁时发现外部主推已送达：静默推进所有空闲订阅快照，避免下轮再次进入同一触发。
+	for i := range silentLate {
+		plan := &plans[i]
+		if !plan.ledger || plan.action != "silent" {
+			continue
+		}
+		for _, sub := range idle {
+			if err := api.store.SavePushSubscriptionCardSnapshot(ctx, workspaceID, sub.ID, cardUpdateToPushSnapshot(sub.ID, plan.cardID, plan.update)); err != nil {
+				recordErr(err)
+			}
+		}
+	}
 	return firstErr
 }
 

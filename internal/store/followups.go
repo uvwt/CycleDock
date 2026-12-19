@@ -743,8 +743,7 @@ func (s *Store) processOneDueCardFollowup(ctx context.Context, workspaceID uuid.
 	content := fmt.Sprintf(`[后续跟进核查] 你之前收到子任务回执（card_id=%s），系统登记了一项需要跟进的后续，至今仍没有可核实的交代。
 followup_id=%s
 round=%d
-已自动跟催 %d/%d 次；已交代内容：waiting_for=%s；next_step=%s；note=%s
-请先核实实际进展，再用自然的中文在主聊天向用户说明现状，并在最终 reply_message 里带上可选 followup 字段交代：state=settled（已完结，必须提供可核实证据 evidence）、state=waiting（等待外部结果，waiting_for 必填，同时用 cycledock_watch_event 登记事件与超时，或用 check_after_minutes 指定复查时间）、state=in_progress（稍后继续处理，next_step 必填）或 state=needs_user（需要用户决定，next_step 必填）。`,
+已自动跟催 %d/%d 次；已交代内容：waiting_for=%s；next_step=%s；note=%s`,
 		item.SourceCardID, item.ID, item.ConfirmationRound, count, followupMaxChecks,
 		item.WaitingFor, item.NextStep, item.Note)
 	key := fmt.Sprintf("card-followup:%s:check:%d", item.ID, count)
@@ -785,8 +784,7 @@ func enqueueFollowupNoticeTx(ctx context.Context, tx *sqldb.Tx, item CardFollowu
 followup_id=%s
 round=%d
 原因：%s
-已交代内容：waiting_for=%s；next_step=%s；note=%s
-请用自然的一句中文向用户说明现在卡在哪一步、需要用户确认什么，然后结束本轮。不要展示内部字段，也不要重复提醒用户。`,
+已交代内容：waiting_for=%s；next_step=%s；note=%s`,
 		item.SourceCardID, item.ID, item.ConfirmationRound, reason,
 		item.WaitingFor, item.NextStep, item.Note)
 	key := fmt.Sprintf("card-followup:%s:notice", item.ID)

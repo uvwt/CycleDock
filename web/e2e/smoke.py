@@ -313,6 +313,60 @@ class CycleDockSmoke(unittest.TestCase):
         details = self.open_task_details()
         details.get_by_text("这个待办不经过模型生成").wait_for()
 
+    def test_review_history_has_one_centered_jump_and_preserves_unread(self):
+        page = self.page
+        detail = page.request.get(BASE + "/api/v1/cards/todo-1").json()
+        card = detail["card"]
+        card.pop("current_attempt_status", None)
+        card.update(todo_state="review", unread=True, last_read_message_sequence=1,
+                    latest_message_sequence=11, pending_tool_approval_count=0)
+        # 十条跨屏长消息，向上翻一段后未读起点仍在视口上方。
+        detail.update(current_attempt=None, attempt_history=[], pending_turns=[],
+                      has_more_before=False, timeline=[{
+            "id": f"reply-{i}", "sequence": i + 1, "type": "message",
+            "content": f"第 {i} 条回复：" + "核对历史记录后，继续确认每一项的处理结果。" * 9,
+            "actor_kind": "cycle_agent", "actor_name": "Cycle Agent",
+            "created_at": card["updated_at"],
+        } for i in range(11)])
+        page.route("**/api/v1/projects/demo-project/cards", lambda r: r.fulfill(json=[card]))
+        page.route("**/api/v1/cards/todo-1", lambda r: r.fulfill(json=detail))
+        page.route("**/api/v1/cards/todo-1/read", lambda r: r.fulfill(json={"last_read_message_sequence": 11}))
+        page.route("**/api/v1/cards/todo-1/stream", lambda r: r.fulfill(
+            content_type="text/event-stream", body=": connected\n\n"))
+        log = page.get_by_role("log")
+        down = page.get_by_test_id("latest-jump-fab")
+        up = page.get_by_test_id("unread-jump-fab")
+        for width, height in [(390, 844), (1280, 860)]:
+            with self.subTest(width=width):
+                page.set_viewport_size({"width": width, "height": height})
+                page.goto(BASE + "/cards/demo-project/todo-1")
+                bar = page.get_by_text("任务待验收", exact=True)
+                expect(bar).to_be_visible()
+                expect(up).to_have_accessible_name("查看未读 10 条消息")
+                expect(down).to_have_count(0)
+                log.evaluate("el => el.scrollTop -= 420")
+                expect(down).to_be_visible()
+                expect(up).to_have_count(0)
+                expect(down).to_have_accessible_name("跳到最新")
+                expect(down).to_have_text("")
+                expect(down.locator(":scope > svg.lucide-arrow-down:only-child")).to_have_count(1)
+                box, area = down.bounding_box(), log.bounding_box()
+                self.assertAlmostEqual(box["x"] + box["width"] / 2,
+                                       area["x"] + area["width"] / 2, delta=1)
+                self.assertEqual(box["width"], box["height"])
+                self.assertLess(box["y"] + box["height"], bar.bounding_box()["y"])
+                down.press("Enter")
+                expect(down).to_have_count(0)
+                expect(up).to_have_text("查看未读 10 条消息")
+                self.assertLessEqual(log.evaluate("el => el.scrollHeight - el.scrollTop - el.clientHeight"), 1)
+                up.click()
+                expect(log.locator('[data-event-id="reply-1"]')).to_be_in_viewport()
+                expect(up).to_have_count(0)
+                down.click()
+                expect(down).to_have_count(0)
+                expect(up).to_have_count(0)
+                expect(log.locator('[data-event-id="reply-10"]')).to_be_in_viewport()
+
     def test_entering_work_card_clears_unread_before_list_refetch(self):
         original = self.page.request.get(BASE + "/api/v1/cards/todo-1").json()
         card = copy.deepcopy(original["card"])
@@ -2332,14 +2386,52 @@ class CycleDockSmoke(unittest.TestCase):
                 }
             )
 
-        self.page.route(
-            "**/api/v1/projects/demo-project/cards",
-            lambda route: route.fulfill(
-                status=200,
-                content_type="application/json",
-                body=json.dumps(mock_cards),
-            ),
-        )
+        # 有本人发言记录，「最近」才有内容可检查：旧实现此时会在标签上显示条数
+        mock_recent_chats = [
+            {
+                "card_id": "todo-1",
+                "message_id": "event-9",
+                "sequence": 2,
+                "preview": "先检查上一轮日志。",
+                "occurred_at": "2026-11-29T09:50:00Z",
+            },
+            {
+                "card_id": "discussion-1",
+                "message_id": "event-recent-discussion-1",
+                "sequence": 1,
+                "preview": "先按天跑巡检。",
+                "occurred_at": "2026-11-29T08:30:00Z",
+            },
+        ]
+
+        def mock_switcher(page):
+            page.route(
+                "**/api/v1/projects/demo-project/recent-chats",
+                lambda route: route.fulfill(json=mock_recent_chats),
+            )
+            page.route(
+                "**/api/v1/projects/demo-project/cards",
+                lambda route: route.fulfill(json=mock_cards),
+            )
+
+        def check_tabs(panel, recent_label="最近", other_labels=None):
+            expect(panel.locator("[data-switcher-card-row]")).to_have_count(2)
+            recent = panel.locator('[data-switcher-tab="recent"]')
+            expect(recent).to_have_text(recent_label)
+            expect(recent).to_have_accessible_name(recent_label)
+            box = recent.bounding_box()
+            self.assertIsNotNone(box)
+            self.assertGreaterEqual(box["width"], 24)
+            self.assertGreaterEqual(box["height"], 24)
+            expect(recent.locator("svg")).to_have_count(1)
+            expect(recent.locator(":scope > *")).to_have_count(2)  # 只有图标和名称
+            for tab, text in (other_labels or [
+                ("focus", "焦点13"), ("discussion", "讨论1"),
+                ("ongoing", "定时任务1"), ("working", "进行中11"),
+            ]):
+                expect(panel.locator(f'[data-switcher-tab="{tab}"]')).to_have_text(text)
+
+        mock_switcher(self.page)
         self.page.goto(BASE + "/chat")
         self.page.get_by_role("heading", name="今天想推进什么？").wait_for()
 
@@ -2350,6 +2442,10 @@ class CycleDockSmoke(unittest.TestCase):
 
         search_input = switcher.get_by_label("搜索卡片标题或描述...")
         expect(search_input).to_be_focused()
+        # 「最近」只显示图标与名称，有内容也不带数字角标；其他标签计数照旧
+        expect(switcher.locator('[data-switcher-tab="recent"]')).to_have_text(
+            "最近"
+        )
         hints = switcher.locator('[data-switcher-keyboard-hints="true"]')
         expect(hints).to_be_visible()
         expect(hints).to_contain_text("选择")
@@ -2392,15 +2488,16 @@ class CycleDockSmoke(unittest.TestCase):
         self.assertGreater(scroll_top, 0)
 
         # 3. 搜索框为空时 ← / → 循环切换顶部 Tab，并重置高亮到新 Tab 首项
-        # 顶部顺序固定为 焦点 → 最近聊过 → 讨论 → 定时：先在「最近聊过」停一拍，
-        # 本夹具没有本人发言记录，该 Tab 为空、列表里没有可高亮的行。
+        # 顶部顺序固定为 焦点 → 最近 → 讨论 → 定时：先在「最近」停一拍，
+        # 本人最后发言最新的 todo-1 排在首项并高亮。
         self.page.keyboard.press("ArrowRight")
         expect(switcher.locator('[data-switcher-tab="recent"]')).to_have_attribute(
             "data-state", "active"
         )
         expect(
-            switcher.locator('[data-switcher-card-row]')
-        ).to_have_count(0)
+            switcher.locator('[data-switcher-card-row="todo-1"]')
+        ).to_have_attribute("data-highlighted", "true")
+        check_tabs(switcher)
 
         self.page.keyboard.press("ArrowRight")
         expect(switcher.locator('[data-switcher-tab="discussion"]')).to_have_attribute(
@@ -2454,14 +2551,7 @@ class CycleDockSmoke(unittest.TestCase):
             mpage = mobile_ctx.new_page()
             merrors = []
             mpage.on("pageerror", lambda error: merrors.append(str(error)))
-            mpage.route(
-                "**/api/v1/projects/demo-project/cards",
-                lambda route: route.fulfill(
-                    status=200,
-                    content_type="application/json",
-                    body=json.dumps(mock_cards),
-                ),
-            )
+            mock_switcher(mpage)
             mpage.goto(BASE + "/chat")
             mpage.get_by_role("heading", name="今天想推进什么？").wait_for()
             mpage.locator('button[aria-label="快速切换卡片 (⌘K)"]:visible').first.click()
@@ -2474,13 +2564,60 @@ class CycleDockSmoke(unittest.TestCase):
             expect(
                 mswitcher.locator('[data-switcher-keyboard-hints="true"]')
             ).not_to_be_visible()
+            mswitcher.locator('[data-switcher-tab="recent"]').click()
+            check_tabs(mswitcher)
             overflow = mswitcher.evaluate(
                 "el => el.scrollWidth > el.clientWidth + 1"
             )
             self.assertFalse(overflow)
+            # 点选「最近」的行：核对实际高亮的消息 ID，滚动位置不在此断言范围内
+            mswitcher.locator('[data-switcher-card-row="todo-1"]').click()
+            mpage.wait_for_url("**/cards/demo-project/todo-1")
+            expect(mpage.locator("#event-event-9")).to_have_class(
+                re.compile(r"quote-jump-highlight")
+            )
             self.assertEqual(merrors, [], "Browser JS errors on mobile quick switcher")
         finally:
             mobile_ctx.close()
+
+        # 7. 英文界面：「最近」显示为 Recent，无障碍名称一致、无数量，点选仍定位原消息
+        en_ctx = self.browser.new_context(
+            viewport={"width": 1280, "height": 860},
+        )
+        try:
+            epage = en_ctx.new_page()
+            eerrors = []
+            epage.on("pageerror", lambda error: eerrors.append(str(error)))
+            epage.add_init_script(
+                "localStorage.setItem('cycledock.language', 'en')"
+            )
+            mock_switcher(epage)
+            epage.goto(BASE + "/chat")
+            epage.get_by_role(
+                "heading", name="What would you like to move forward today?"
+            ).wait_for()
+            epage.keyboard.press("Control+k")
+            eswitcher = epage.get_by_role("dialog")
+            eswitcher.wait_for()
+            eswitcher.locator('[data-switcher-tab="recent"]').click()
+            check_tabs(
+                eswitcher,
+                "Recent",
+                [
+                    ("focus", "Focus13"),
+                    ("discussion", "Discussion1"),
+                    ("ongoing", "Scheduled tasks1"),
+                    ("working", "Working11"),
+                ],
+            )
+            eswitcher.locator('[data-switcher-card-row="todo-1"]').click()
+            epage.wait_for_url("**/cards/demo-project/todo-1")
+            expect(epage.locator("#event-event-9")).to_have_class(
+                re.compile(r"quote-jump-highlight")
+            )
+            self.assertEqual(eerrors, [], "Browser JS errors on English quick switcher")
+        finally:
+            en_ctx.close()
 
     def test_card_builtin_agent_switch_flow(self):
         # 创建独立待办卡验证单卡开关，避免污染共享的 todo-1 夹具状态。
@@ -2503,6 +2640,13 @@ class CycleDockSmoke(unittest.TestCase):
             self.page.keyboard.press("Escape")
             self.card_details_button().click()
             expect(self.page.get_by_test_id("card-header-builtin-agent-control")).to_have_count(0)
+            # 卡片设置默认折叠，推送通知保持原样独立展示；展开后开关才出现。
+            settings_toggle = self.page.get_by_test_id("card-detail-settings-toggle")
+            expect(settings_toggle).to_have_attribute("aria-expanded", "false")
+            expect(self.page.get_by_test_id("card-detail-builtin-agent-switch")).to_have_count(0)
+            expect(self.page.get_by_role("switch", name="静音通知")).to_be_visible()
+            settings_toggle.click()
+            expect(settings_toggle).to_have_attribute("aria-expanded", "true")
             detail_switch = self.page.get_by_test_id("card-detail-builtin-agent-switch")
             expect(detail_switch).to_have_attribute("aria-checked", "true")
             expect(detail_switch).to_be_enabled()
@@ -2538,8 +2682,10 @@ class CycleDockSmoke(unittest.TestCase):
             self.page.get_by_text("外部 MCP 客户端请认领这条消息", exact=True).first.wait_for()
             self.page.unroute("**/api/v1/agent/status")
 
-            # 4. 切回开启，然后模拟工作区全局关闭：单卡开关置灰禁用、给出明确提示，且保留单卡偏好（aria-checked="true"）
+            # 4. 切回开启，然后模拟工作区全局关闭：折叠态给出原因，展开后单卡开关置灰禁用且保留单卡偏好（aria-checked="true"）
             self.card_details_button().click()
+            expect(settings_toggle).to_have_attribute("aria-expanded", "false")
+            settings_toggle.click()
             with self.page.expect_response(f"**/api/v1/cards/{card_id}/builtin-agent"):
                 detail_switch.click()
             expect(detail_switch).to_have_attribute("aria-checked", "true")
@@ -2556,6 +2702,12 @@ class CycleDockSmoke(unittest.TestCase):
             )
             self.page.reload()
             self.card_details_button().click()
+            status_line = self.page.get_by_test_id("card-detail-builtin-agent-status")
+            expect(status_line).to_have_text("工作区已关闭内置 Agent")
+            expect(self.page.get_by_test_id("card-detail-builtin-agent-switch")).to_have_count(0)
+            settings_toggle = self.page.get_by_test_id("card-detail-settings-toggle")
+            settings_toggle.click()
+            detail_switch = self.page.get_by_test_id("card-detail-builtin-agent-switch")
             expect(detail_switch).to_be_disabled()
             expect(detail_switch).to_have_attribute("aria-checked", "true")
             self.page.get_by_test_id("card-detail-builtin-agent-row").get_by_text(
@@ -2565,6 +2717,94 @@ class CycleDockSmoke(unittest.TestCase):
             self.page.unroute("**/api/v1/agent/status")
             self.page.request.delete(BASE + f"/api/v1/cards/{card_id}")
 
+
+    def test_card_detail_settings_keyboard_reset_and_status(self):
+        # 卡片设置折叠入口：键盘可展开/收起、实时更新不折回、切卡复位、关闭态保留一行提示，手机抽屉一致。
+        created_ids = []
+
+        def create_card(title):
+            created = self.page.request.post(
+                BASE + "/api/v1/projects/demo-project/todos",
+                data={"title": title, "description": "折叠卡片设置验证", "auto_start": False},
+            )
+            self.assertTrue(created.ok, f"create todo failed: {created.status}")
+            card_id = created.json()["id"]
+            created_ids.append(card_id)
+            return card_id
+
+        card_a = create_card("折叠入口验证卡 A")
+        card_b = create_card("折叠入口验证卡 B")
+        try:
+            self.page.goto(BASE + f"/cards/demo-project/{card_a}")
+            self.card_details_button().click()
+            toggle = self.page.get_by_test_id("card-detail-settings-toggle")
+            expect(toggle).to_have_attribute("aria-expanded", "false")
+            expect(self.page.get_by_test_id("card-detail-builtin-agent-switch")).to_have_count(0)
+            controls_id = toggle.get_attribute("aria-controls")
+            self.assertTrue(controls_id, "toggle 缺少 aria-controls")
+            expect(self.page.locator(f'[id="{controls_id}"]')).to_have_count(1)
+
+            # 键盘：Space 展开、Enter 收起，焦点留在折叠入口。
+            toggle.focus()
+            self.page.keyboard.press("Space")
+            expect(toggle).to_have_attribute("aria-expanded", "true")
+            detail_switch = self.page.get_by_test_id("card-detail-builtin-agent-switch")
+            expect(detail_switch).to_be_visible()
+            expect(detail_switch).to_have_attribute("aria-checked", "true")
+            self.page.keyboard.press("Tab")
+            expect(detail_switch).to_be_focused()
+            self.assertEqual(detail_switch.get_attribute("aria-label"), "内置 Cycle Agent")
+            self.assertEqual(detail_switch.get_attribute("role"), "switch")
+            self.assertTrue(detail_switch.get_attribute("title"))
+            toggle.focus()
+            self.page.keyboard.press("Enter")
+            expect(toggle).to_have_attribute("aria-expanded", "false")
+            expect(self.page.get_by_test_id("card-detail-builtin-agent-switch")).to_have_count(0)
+
+            # 展开后触发卡片数据刷新（切换开关会重取详情），已展开状态不被折回。
+            toggle.click()
+            with self.page.expect_response(f"**/api/v1/cards/{card_a}/builtin-agent"):
+                detail_switch.click()
+            expect(detail_switch).to_have_attribute("aria-checked", "false")
+            expect(toggle).to_have_attribute("aria-expanded", "true")
+            expect(detail_switch).to_be_enabled()
+
+            # 收起后显示一行卡级关闭提示；切到另一张卡后重新默认折叠。
+            toggle.click()
+            expect(self.page.get_by_test_id("card-detail-builtin-agent-status")).to_have_text(
+                "内置 Cycle Agent 已关闭"
+            )
+            expect(self.page.get_by_test_id("card-detail-builtin-agent-switch")).to_have_count(0)
+            toggle.click()
+            expect(toggle).to_have_attribute("aria-expanded", "true")
+            self.page.get_by_text("折叠入口验证卡 B", exact=True).first.click()
+            expect(self.page).to_have_url(BASE + f"/cards/demo-project/{card_b}")
+            expect(self.card_details_button()).to_contain_text("折叠入口验证卡 B")
+            if not toggle.is_visible():
+                self.card_details_button().click()
+            expect(toggle).to_have_attribute("aria-expanded", "false")
+            expect(detail_switch).to_have_count(0)
+
+            # 手机 390 抽屉：默认折叠，展开后可切换。
+            self.page.set_viewport_size({"width": 390, "height": 844})
+            self.page.goto(BASE + f"/cards/demo-project/{card_a}")
+            self.card_details_button().click()
+            toggle = self.page.get_by_test_id("card-detail-settings-toggle")
+            expect(toggle).to_have_attribute("aria-expanded", "false")
+            expect(self.page.get_by_test_id("card-detail-builtin-agent-status")).to_have_text(
+                "内置 Cycle Agent 已关闭"
+            )
+            toggle.click()
+            detail_switch = self.page.get_by_test_id("card-detail-builtin-agent-switch")
+            expect(detail_switch).to_be_enabled()
+            expect(detail_switch).to_have_attribute("aria-checked", "false")
+            with self.page.expect_response(f"**/api/v1/cards/{card_a}/builtin-agent"):
+                detail_switch.click()
+            expect(detail_switch).to_have_attribute("aria-checked", "true")
+        finally:
+            self.page.set_viewport_size({"width": 1280, "height": 860})
+            for card_id in created_ids:
+                self.page.request.delete(BASE + f"/api/v1/cards/{card_id}")
 
     def test_card_header_markers_moved_next_to_title(self):
         # 右上角独立「任务详情」按钮已移除，状态标记改挂在标题胶囊上。

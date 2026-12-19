@@ -23,6 +23,11 @@ import {
   removeCachedCard,
 } from "../../shared/lib/card-cache";
 import { useCardNotificationMute } from "../../shared/lib/useCardNotificationMute";
+import { useCardTodoNotificationMode } from "../../shared/lib/useCardTodoNotificationMode";
+import {
+  todoCompletionNotificationsEnabled,
+  useNotificationPreferences,
+} from "../../shared/lib/useNotificationPreferences";
 import { isCardUnread } from "../../shared/lib/card-read-state";
 import { useCardReadState } from "../../shared/lib/useCardReadState";
 import { isReviewTodoCard } from "../../shared/lib/review-acceptance";
@@ -135,6 +140,12 @@ export function CardActions({
   });
 
   const toggleMute = useCardNotificationMute(card);
+  const notificationPrefs = useNotificationPreferences();
+  const todoNotificationToggle = useCardTodoNotificationMode(card);
+  const todoNotificationEnabled = todoCompletionNotificationsEnabled(
+    card.todo_notification_mode,
+    notificationPrefs.data?.todo_completion_notifications_enabled ?? false,
+  );
   const toggleReadState = useCardReadState(card);
   const completeReview = useCompleteReviewCard();
   const canCompleteReview = !preserve && isReviewTodoCard(card);
@@ -350,6 +361,34 @@ export function CardActions({
                     </>
                   )}
                 </button>
+
+                {card.kind === "todo" && (
+                  <button
+                    type="button"
+                    data-testid="card-menu-todo-notification"
+                    disabled={todoNotificationToggle.isPending}
+                    onClick={() => {
+                      setDrawerOpen(false);
+                      todoNotificationToggle.mutate({
+                        id: card.id,
+                        mode: todoNotificationEnabled ? "off" : "on",
+                        projectID: card.project_id,
+                      });
+                    }}
+                    className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm text-foreground transition active:bg-muted/80 disabled:opacity-50"
+                  >
+                    {todoNotificationEnabled ? (
+                      <BellOff className="size-4 text-muted-foreground" />
+                    ) : (
+                      <Bell className="size-4 text-muted-foreground" />
+                    )}
+                    <span>
+                      {todoNotificationEnabled
+                        ? t("关闭待验收/完成通知")
+                        : t("开启待验收/完成通知")}
+                    </span>
+                  </button>
+                )}
 
                 {!preserve && (
                   <>
