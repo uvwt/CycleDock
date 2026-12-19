@@ -84,6 +84,22 @@ export function useTheme(): [Theme, (next: Theme) => void] {
 }
 
 const en = {
+  "本轮触发": "Turn origin",
+  "系统触发": "System trigger",
+  "用户发言": "User message",
+  "定时执行": "Scheduled run",
+  "事件触发": "Event trigger",
+  "子任务回调": "Subtask callback",
+  "系统回调": "System callback",
+  "后续跟进核查": "Follow-up check",
+  "后续跟进待人工确认": "Follow-up needs confirmation",
+  "等待事件超时": "Event timeout",
+  "延时自唤醒": "Scheduled wake-up",
+  "执行超时": "Timed out",
+  "查看任务": "View task",
+  "触发原文": "Original trigger",
+  "触发原文（已过滤）": "Original trigger (filtered)",
+  "会话执行事件流（工具调用 / 压缩）": "Session events (tools / compaction)",
   "设备执行记录": "Device activity",
   "按设备筛选": "Filter by device",
   "全部设备": "All devices",

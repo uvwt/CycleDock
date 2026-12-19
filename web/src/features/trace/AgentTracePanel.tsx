@@ -7,13 +7,13 @@ import {
   ChevronRight,
   ChevronDown,
   Wrench,
-  Brain,
   FileText,
   Minimize2,
   Copy,
   Check,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { TurnOriginLine } from "../timeline/TurnOriginLine";
 import { api } from "../../shared/api/client";
 import type { TraceOverview, TraceEvent } from "../../shared/api/types";
 
@@ -101,16 +101,12 @@ export function AgentTracePanel({
       const content = raw.content || {};
       const parts: any[] = content.parts || [];
 
-      // 提取思考（Thought）、工具调用（FunctionCall）、工具返回（FunctionResponse）、正文文本
-      const thoughts: string[] = [];
       const toolCalls: { name: string; args: any; callId?: string }[] = [];
       const toolResponses: { name: string; response: any; callId?: string }[] = [];
-      const textParts: string[] = [];
 
       for (const p of parts) {
-        if (p.thought || p.thoughtSignature) {
-          if (p.text) thoughts.push(p.text);
-        } else if (p.functionCall) {
+        if (p.thought || p.thoughtSignature) continue;
+        if (p.functionCall) {
           toolCalls.push({
             name: p.functionCall.name,
             args: p.functionCall.args,
@@ -122,8 +118,6 @@ export function AgentTracePanel({
             response: p.functionResponse.response,
             callId: p.functionResponse.id,
           });
-        } else if (p.text) {
-          textParts.push(p.text);
         }
       }
 
@@ -131,10 +125,8 @@ export function AgentTracePanel({
         ...ev,
         author: raw.author || "system",
         compaction,
-        thoughts,
         toolCalls,
         toolResponses,
-        textParts,
       };
     });
   }, [events]);
@@ -248,9 +240,15 @@ export function AgentTracePanel({
             </div>
           )}
 
-          {/* TAB 1: 完整执行链路（包含模型请求、思考、工具调用与响应） */}
+          {/* TAB 1: 完整执行链路（包含模型请求、工具调用与响应） */}
           {!loading && !error && activeTab === "timeline" && (
             <div className="space-y-4">
+              {overview?.origin && overview.attempt_id === attemptID && (
+                <section className="space-y-2 border-b border-border pb-3">
+                  <h3 className="text-xs font-bold tracking-wider text-foreground/90">{t("本轮触发")}</h3>
+                  <TurnOriginLine key={overview.turn_id} origin={overview.origin} onNavigate={onClose} />
+                </section>
+              )}
               {/* 模型调用记录列表 */}
               <div className="space-y-3">
                 <div className="text-xs font-bold text-foreground/90 uppercase tracking-wider flex items-center justify-between gap-2">
@@ -407,10 +405,10 @@ export function AgentTracePanel({
                 })}
               </div>
 
-              {/* 会话事件流（工具调用、执行返回与思考过程详情） */}
+              {/* 会话事件流（工具调用与执行返回） */}
               <div className="mt-6 space-y-3 pt-4 border-t border-border">
                 <div className="text-xs font-bold text-foreground/90 uppercase tracking-wider flex items-center justify-between">
-                  <span>{t("会话执行事件流（工具调用 / 思考 / 压缩）")}</span>
+                  <span>{t("会话执行事件流（工具调用 / 压缩）")}</span>
                   <span className="text-[11px] font-normal text-muted-foreground">{t("按时序排查真实调用结果")}</span>
                 </div>
 
@@ -418,10 +416,9 @@ export function AgentTracePanel({
                   {parsedEvents.map((ev) => {
                     const isExpanded = expandedEventIDs.has(ev.id);
                     const hasTools = ev.toolCalls.length > 0 || ev.toolResponses.length > 0;
-                    const hasThoughts = ev.thoughts.length > 0;
                     const hasCompaction = Boolean(ev.compaction);
 
-                    if (!hasTools && !hasThoughts && !hasCompaction) {
+                    if (!hasTools && !hasCompaction) {
                       return null;
                     }
 
@@ -466,12 +463,6 @@ export function AgentTracePanel({
                               </span>
                             )}
 
-                            {hasThoughts && (
-                              <span className="inline-flex items-center gap-1 rounded bg-purple-100 dark:bg-purple-950/60 px-2 py-0.5 text-[11px] font-bold text-purple-800 dark:text-purple-300">
-                                <Brain className="size-3" />
-                                {t("模型思考过程")}
-                              </span>
-                            )}
                           </div>
 
                           <span className="text-[11px] font-mono text-muted-foreground shrink-0">
@@ -535,20 +526,7 @@ export function AgentTracePanel({
                               </div>
                             ))}
 
-                            {/* 3. 模型思考详情 */}
-                            {ev.thoughts.map((th, idx) => (
-                              <div key={idx} className="rounded-lg border border-purple-200 dark:border-purple-900/60 bg-purple-50/50 dark:bg-purple-950/20 p-3">
-                                <div className="font-bold text-purple-800 dark:text-purple-300 flex items-center gap-1.5 mb-1.5">
-                                  <Brain className="size-3.5" />
-                                  <span>{t("模型思考推导（Chain of Thought）")}</span>
-                                </div>
-                                <div className="text-foreground text-[12px] leading-relaxed whitespace-pre-wrap">
-                                  {th}
-                                </div>
-                              </div>
-                            ))}
-
-                            {/* 4. 上下文压缩摘要 */}
+                            {/* 3. 上下文压缩摘要 */}
                             {ev.compaction && (
                               <div className="rounded-lg border border-amber-300 dark:border-amber-900/60 bg-amber-50/50 dark:bg-amber-950/20 p-3">
                                 <div className="font-bold text-amber-800 dark:text-amber-300 flex items-center justify-between mb-1.5">

@@ -184,7 +184,17 @@ export type TimelineEvent = {
   checkin_status?: string;
   created_at: string;
 };
+export type TurnOrigin = {
+  source: PendingTurn["source"];
+  kind?: string;
+  card_id?: string;
+  card_title?: string;
+  created_at: string;
+  content?: string;
+  filtered?: boolean;
+};
 export type Attempt = {
+  origin?: TurnOrigin;
   device_node_id?: string;
   device_name?: string;
   model?: string;
@@ -563,6 +573,7 @@ export type ModelCallTrace = {
 };
 
 export type TraceOverview = {
+  origin?: TurnOrigin;
   attempt_id: string;
   turn_id: string;
   status: string;
