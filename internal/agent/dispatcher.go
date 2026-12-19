@@ -72,6 +72,8 @@ type Dispatcher struct {
 	maxConcurrent             int
 	leaseDuration             time.Duration
 	overviewRefreshEvery      time.Duration
+	// overviewTimeout 覆盖单次概要生成的预算，仅用于测试注入；为零时用 overviewGenerationTimeout。
+	overviewTimeout time.Duration
 	// wake 只有一个缓冲。pending 补上「信号还在缓冲里、新提交只能丢掉发送」的窗口：
 	// 消费方查完库后若发现期间又有提交，会再查一次。
 	wake    chan struct{}

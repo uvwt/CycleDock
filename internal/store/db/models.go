@@ -426,6 +426,7 @@ type ProjectOverviewSnapshot struct {
 	AttemptedAt         sqldb.Timestamptz `json:"attempted_at"`
 	UpdatedAt           sqldb.Timestamptz `json:"updated_at"`
 	LayoutJson          string            `json:"layout_json"`
+	FailureCount        int32             `json:"failure_count"`
 }
 
 type PushCardRevision struct {

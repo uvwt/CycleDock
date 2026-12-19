@@ -62,6 +62,7 @@ type ProjectOverviewSnapshot struct {
 	ComputedFingerprint string
 	AttemptFingerprint  string
 	ErrorCode           string
+	FailureCount        int
 	Summary             string
 	ItemsJSON           string
 	RoutineJSON         string
@@ -89,7 +90,7 @@ type OverviewSession interface {
 	LoadSource(ctx context.Context) (ProjectOverviewSource, error)
 	GetSnapshot(ctx context.Context) (ProjectOverviewSnapshot, error)
 	SaveResult(ctx context.Context, fingerprint, summary string, items, routineNotes, sections any) error
-	SaveFailure(ctx context.Context, fingerprint, errorCode string) error
+	SaveFailure(ctx context.Context, fingerprint, errorCode string) (int, error)
 }
 
 type overviewSession struct {
@@ -349,12 +350,12 @@ func getProjectOverviewSnapshot(
 	var snapshot ProjectOverviewSnapshot
 	var generatedAt, attemptedAt sqldb.Timestamptz
 	err := q.QueryRow(ctx, `
-		SELECT computed_fingerprint, attempt_fingerprint, error_code,
+		SELECT computed_fingerprint, attempt_fingerprint, error_code, failure_count,
 		       summary, items_json, routine_json, layout_json, generated_at, attempted_at
 		FROM project_overview_snapshots
 		WHERE workspace_id = $1 AND project_id = $2
 	`, workspaceID, projectID).Scan(
-		&snapshot.ComputedFingerprint, &snapshot.AttemptFingerprint, &snapshot.ErrorCode,
+		&snapshot.ComputedFingerprint, &snapshot.AttemptFingerprint, &snapshot.ErrorCode, &snapshot.FailureCount,
 		&snapshot.Summary, &snapshot.ItemsJSON, &snapshot.RoutineJSON, &snapshot.LayoutJSON,
 		&generatedAt, &attemptedAt,
 	)
@@ -395,13 +396,14 @@ func saveProjectOverviewResult(
 	}
 	_, err = q.Exec(ctx, `
 		INSERT INTO project_overview_snapshots (
-			workspace_id, project_id, computed_fingerprint, attempt_fingerprint, error_code,
+			workspace_id, project_id, computed_fingerprint, attempt_fingerprint, error_code, failure_count,
 			summary, items_json, routine_json, layout_json, generated_at, attempted_at, updated_at
-		) VALUES ($1, $2, $3, $3, '', $4, $5, $6, $7, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+		) VALUES ($1, $2, $3, $3, '', 0, $4, $5, $6, $7, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
 		ON CONFLICT (workspace_id, project_id) DO UPDATE SET
 			computed_fingerprint = EXCLUDED.computed_fingerprint,
 			attempt_fingerprint = EXCLUDED.attempt_fingerprint,
 			error_code = '',
+			failure_count = 0,
 			summary = EXCLUDED.summary,
 			items_json = EXCLUDED.items_json,
 			routine_json = EXCLUDED.routine_json,
@@ -413,24 +415,31 @@ func saveProjectOverviewResult(
 	return err
 }
 
+// saveProjectOverviewFailure 记录一次失败尝试用于退避，不覆盖上次成功摘要，
+// 并返回该指纹之后连续失败的次数，供上层做指数退避与日志降噪。
 func saveProjectOverviewFailure(
 	ctx context.Context,
 	q overviewConn,
 	workspaceID, projectID uuid.UUID,
 	fingerprint, errorCode string,
-) error {
-	// 只记录失败尝试用于退避，不覆盖上次成功摘要。
-	_, err := q.Exec(ctx, `
+) (int, error) {
+	var failures int
+	err := q.QueryRow(ctx, `
 		INSERT INTO project_overview_snapshots (
-			workspace_id, project_id, attempt_fingerprint, error_code, attempted_at, updated_at
-		) VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+			workspace_id, project_id, attempt_fingerprint, error_code, failure_count, attempted_at, updated_at
+		) VALUES ($1, $2, $3, $4, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
 		ON CONFLICT (workspace_id, project_id) DO UPDATE SET
 			attempt_fingerprint = EXCLUDED.attempt_fingerprint,
 			error_code = EXCLUDED.error_code,
+			failure_count = project_overview_snapshots.failure_count + 1,
 			attempted_at = EXCLUDED.attempted_at,
 			updated_at = EXCLUDED.updated_at
-	`, workspaceID, projectID, fingerprint, errorCode)
-	return err
+		RETURNING failure_count
+	`, workspaceID, projectID, fingerprint, errorCode).Scan(&failures)
+	if err != nil {
+		return 0, err
+	}
+	return failures, nil
 }
 
 func (s *overviewSession) LoadSource(ctx context.Context) (ProjectOverviewSource, error) {
@@ -445,6 +454,6 @@ func (s *overviewSession) SaveResult(ctx context.Context, fingerprint, summary s
 	return saveProjectOverviewResult(ctx, s.q, s.workspaceID, s.projectID, fingerprint, summary, items, routineNotes, sections)
 }
 
-func (s *overviewSession) SaveFailure(ctx context.Context, fingerprint, errorCode string) error {
+func (s *overviewSession) SaveFailure(ctx context.Context, fingerprint, errorCode string) (int, error) {
 	return saveProjectOverviewFailure(ctx, s.q, s.workspaceID, s.projectID, fingerprint, errorCode)
 }
