@@ -5,7 +5,7 @@ import (
 )
 
 func TestBuiltInScheduleToolsDiscoverableAndValidateRules(t *testing.T) {
-	tools, err := buildADKTools(attemptToolRuntime{})
+	tools, err := buildADKTools(t.Context(), attemptToolRuntime{})
 	if err != nil {
 		t.Fatal(err)
 	}

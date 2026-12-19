@@ -942,3 +942,17 @@ export type ProjectOverview = {
     }>;
   };
 };
+
+export type WebSearchSettings = {
+  workspace_id: string;
+  enabled: boolean;
+  provider_order: string[];
+  configured: Record<string, boolean>;
+  active_providers: string[];
+  supported_providers: string[];
+};
+export type WebSearchSettingsInput = Pick<WebSearchSettings, "workspace_id" | "enabled" | "provider_order"> & {
+  api_keys: Record<string, string>;
+  clear_api_keys: string[];
+};
+export type WebSearchTestResult = { ok: boolean; status: string };

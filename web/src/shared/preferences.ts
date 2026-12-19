@@ -1131,6 +1131,54 @@ const en = {
     "Routine check-ins and progress are folded below.",
   "例行正常与进展（{{count}}）":
     "Routine check-ins and progress ({{count}})",
+  联网搜索: "Web search",
+  "内置 Agent 的 web_search 工具按当前工作区配置联网搜索；普通对话与定时任务共享同一套服务商和密钥。":
+    "The built-in Agent's web_search tool uses this workspace's web search settings; regular chats and scheduled tasks share the same providers and keys.",
+  启用内置联网搜索: "Enable built-in web search",
+  "关闭后内置 Agent 不再挂载 web_search 工具；未保存密钥的服务商不会参与搜索。":
+    "When off, the built-in Agent no longer mounts the web_search tool. Providers without a saved key never participate.",
+  备用顺序: "Fallback order",
+  "按自上而下的顺序尝试服务商；某家限流、额度受限或凭据失效时按类型短暂冷却并切换到下一家。":
+    "Providers are tried from top to bottom. On rate limits, quota limits, or invalid credentials the provider cools down briefly by failure type and the next one is tried.",
+  通用网页搜索: "General web search",
+  语义搜索: "Semantic search",
+  网页搜索与抓取: "Web search and scraping",
+  保存后清除: "Cleared on save",
+  已保存密钥: "Key saved",
+  未配置: "Not configured",
+  "API 密钥": "API key",
+  "已保存，留空保持不变；输入新密钥可替换":
+    "Saved. Leave blank to keep it, or enter a new key to replace it.",
+  "输入 API 密钥": "Enter API key",
+  上移: "Move up",
+  下移: "Move down",
+  测试连接: "Test connection",
+  "测试中…": "Testing…",
+  清除: "Clear",
+  撤销清除: "Undo clear",
+  "当前生效：{{providers}}": "Currently active: {{providers}}",
+  "当前没有生效的服务商，Agent 不会看到 web_search 工具。":
+    "No provider is active, so the Agent cannot see the web_search tool.",
+  "密钥仅保存在服务端并以加密形式存储，不会回显到页面；更换或清除密钥后后续调用立即生效，无需重启。":
+    "Keys are stored encrypted on the server and never shown in the page. Rotating or clearing a key applies to later calls immediately without a restart.",
+  有未保存的更改: "Unsaved changes",
+  放弃更改: "Discard changes",
+  保存设置: "Save settings",
+  联网搜索设置已保存: "Web search settings saved",
+  "工作区已切换，设置未保存；已重新读取当前工作区配置。":
+    "The workspace changed, so the settings were not saved. Reloaded the current workspace settings.",
+  "连接成功，密钥可用。": "Connection succeeded. The key works.",
+  "请填写有效的 API 密钥。": "Enter a valid API key first.",
+  "该服务商尚未保存密钥。": "This provider has no saved key yet.",
+  "凭据无效或无权限，请检查密钥。":
+    "The credential is invalid or unauthorized. Check the key.",
+  "上游限流，请稍后再试。":
+    "The provider is rate limiting requests. Try again later.",
+  "上游额度受限。": "The provider reported a quota or billing limit.",
+  "请求被上游拒绝。": "The provider rejected the request.",
+  "测试已取消。": "The test was cancelled.",
+  "暂时无法连接上游，请稍后重试。":
+    "Could not reach the provider right now. Try again later.",
 } as const;
 
 void i18n.use(initReactI18next).init({

@@ -135,3 +135,36 @@ func (s *Store) GetModelRoute(ctx context.Context, workspaceID, routeID uuid.UUI
 	}
 	return ModelRoute{}, domain.ErrNotFound
 }
+
+// encryptWebSearchKey 用同一部署主密钥加密工作区级联网搜索服务商密钥。
+// AAD 绑定 workspace_id 与 provider，避免密文被搬到其他工作区或服务商名下解密。
+func (s *Store) encryptWebSearchKey(workspaceID, provider, key string) ([]byte, error) {
+	if s.modelCipher == nil {
+		return nil, errors.New("model API key encryption key is not configured (CYCLEDOCK_MODEL_SECRET_KEY)")
+	}
+	nonce := make([]byte, s.modelCipher.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, fmt.Errorf("generate web search key nonce: %w", err)
+	}
+	aad := []byte("cycledock/web_search/" + workspaceID + "/" + provider)
+	return s.modelCipher.Seal(nonce, nonce, []byte(key), aad), nil
+}
+
+func (s *Store) decryptWebSearchKey(workspaceID, provider string, ciphertext []byte) (string, error) {
+	if len(ciphertext) == 0 {
+		return "", nil
+	}
+	if s.modelCipher == nil {
+		return "", errors.New("model API key encryption key is not configured (CYCLEDOCK_MODEL_SECRET_KEY)")
+	}
+	nonceSize := s.modelCipher.NonceSize()
+	if len(ciphertext) < nonceSize+s.modelCipher.Overhead() {
+		return "", errors.New("invalid web search key ciphertext")
+	}
+	nonce, sealed := ciphertext[:nonceSize], ciphertext[nonceSize:]
+	key, err := s.modelCipher.Open(nil, nonce, sealed, []byte("cycledock/web_search/"+workspaceID+"/"+provider))
+	if err != nil {
+		return "", errors.New("web search key decryption failed")
+	}
+	return string(key), nil
+}

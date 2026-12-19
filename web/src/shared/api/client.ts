@@ -61,6 +61,9 @@ import type {
   WeixinLoginSession,
   QRConnectSession,
   AgentSettingsInput,
+  WebSearchSettings,
+  WebSearchSettingsInput,
+  WebSearchTestResult,
 } from "./types";
 
 export class APIError extends Error {
@@ -483,6 +486,11 @@ export const api = {
     request<AgentSettings>("/agent/settings", "PUT", x),
   setBuiltInAgentEnabled: (enabled: boolean) =>
     request<AgentSettings>("/agent/builtin-agent", "PUT", { enabled }),
+  webSearch: () => request<WebSearchSettings>("/agent/web-search"),
+  saveWebSearch: (value: WebSearchSettingsInput) =>
+    request<WebSearchSettings>("/agent/web-search", "PUT", value),
+  testWebSearch: (value: { workspace_id: string; provider: string; api_key?: string }) =>
+    request<WebSearchTestResult>("/agent/web-search/test", "POST", value, undefined, 20_000),
   toolGuard: () => request<ToolGuardSettings>("/agent/tool-guard"),
   saveToolGuard: (value: ToolGuardSettings) =>
     request<ToolGuardSettings>("/agent/tool-guard", "PUT", value),
