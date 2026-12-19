@@ -84,6 +84,22 @@ export function useTheme(): [Theme, (next: Theme) => void] {
 }
 
 const en = {
+  "本轮触发": "Turn origin",
+  "系统触发": "System trigger",
+  "用户发言": "User message",
+  "定时执行": "Scheduled run",
+  "事件触发": "Event trigger",
+  "子任务回调": "Subtask callback",
+  "系统回调": "System callback",
+  "后续跟进核查": "Follow-up check",
+  "后续跟进待人工确认": "Follow-up needs confirmation",
+  "等待事件超时": "Event timeout",
+  "延时自唤醒": "Scheduled wake-up",
+  "执行超时": "Timed out",
+  "查看任务": "View task",
+  "触发原文": "Original trigger",
+  "触发原文（已过滤）": "Original trigger (filtered)",
+  "会话执行事件流（工具调用 / 压缩）": "Session events (tools / compaction)",
   "设备执行记录": "Device activity",
   "按设备筛选": "Filter by device",
   "全部设备": "All devices",
@@ -730,7 +746,7 @@ const en = {
   创建第一个触发器: "Create your first trigger",
   已启用: "Enabled",
   已停用: "Disabled",
-  最近: "Latest",
+  最近: "Recent",
   已命中: "Triggered",
   已过滤: "Filtered",
   未命中: "Ignored",
@@ -1070,6 +1086,8 @@ const en = {
     "Control whether the built-in Cycle Agent automatically claims and executes turns in this workspace. When off, you can still send messages, run schedules, and trigger watchers for external MCP clients to claim.",
   "已开启内置 Cycle Agent": "Built-in Cycle Agent enabled",
   "已关闭内置 Cycle Agent": "Built-in Cycle Agent disabled",
+  "内置 Cycle Agent 已关闭": "Built-in Agent off",
+  卡片设置: "Card settings",
   部署已禁用: "Disabled by server",
   "当前服务端已通过环境变量关闭内置 Cycle Agent，所有待处理 Turn 仅由外部 MCP 客户端认领。":
     "The built-in Cycle Agent is disabled at the server level. Pending turns will only be claimed by external MCP clients.",
@@ -1082,6 +1100,9 @@ const en = {
   "内置 Agent 开关更新失败": "Failed to update built-in Agent switch",
   "工作区或服务端已关闭内置 Cycle Agent":
     "Built-in Cycle Agent is disabled at the workspace or server level",
+  "内置 Cycle Agent": "Built-in Cycle Agent",
+  "工作区已关闭内置 Agent": "Agent off (workspace)",
+  "服务端已关闭内置 Agent": "Agent off (server)",
   自动认领本卡待处理任务: "Automatically claim pending turns on this card",
   "已关闭，待处理队列留给外部 MCP 客户端":
     "Off — pending turns stay queued for external MCP clients",

@@ -100,7 +100,8 @@ func (s *Store) LoadAgentCardContext(
 ) (AgentCardContext, error) {
 	var out AgentCardContext
 	var discussionState, todoState, ongoingState sqldb.Text
-	var turnSource, dispatchMode, attemptReason, turnIdempotencyKey string
+	var turnSource, dispatchMode, attemptReason, turnIdempotencyKey, requestHash string
+	var turnActor uuid.NullUUID
 	var createdAt sqldb.Timestamptz
 	var sourceEventMessage []byte
 
@@ -121,7 +122,8 @@ func (s *Store) LoadAgentCardContext(
 				  AND earlier.cancelled_at IS NULL
 				  AND earlier.sequence < t.sequence
 			),
-			t.source, t.content, t.dispatch_mode, t.created_at, t.device_node_id, t.device_name, COALESCE(t.idempotency_key, ''), COALESCE(t.preferred_model_route_id, c.preferred_model_route_id),
+			t.source, t.content, t.dispatch_mode, t.created_at, t.device_node_id, t.device_name, COALESCE(t.idempotency_key, ''),
+			t.created_by_source_id, COALESCE(t.request_hash, ''), COALESCE(t.preferred_model_route_id, c.preferred_model_route_id),
 			COALESCE(t.reasoning_effort, ''),
 			se.message,
 			a.id, a.attempt_number, a.reason, a.runner_source_id,
@@ -164,7 +166,8 @@ func (s *Store) LoadAgentCardContext(
 		&out.CardID, &out.CardKind, &out.CardTitle, &out.CardDescription, &out.IsMainDiscussion, &out.CardBuiltInAgentEnabled,
 		&discussionState, &todoState, &ongoingState, &out.RequiredConfirmations,
 		&out.CardCheckinCriteria,
-		&out.TurnID, &out.TurnSequence, &out.CardTurnNumber, &turnSource, &out.TurnContent, &dispatchMode, &createdAt, &out.DeviceNodeID, &out.DeviceName, &turnIdempotencyKey, &out.PreferredModelRouteID, &out.TurnReasoningEffort,
+		&out.TurnID, &out.TurnSequence, &out.CardTurnNumber, &turnSource, &out.TurnContent, &dispatchMode, &createdAt, &out.DeviceNodeID, &out.DeviceName, &turnIdempotencyKey,
+		&turnActor, &requestHash, &out.PreferredModelRouteID, &out.TurnReasoningEffort,
 		&sourceEventMessage,
 		&out.AttemptID, &out.AttemptNumber, &attemptReason, &out.RunnerSourceID,
 		&out.PendingTurnCount,
@@ -224,6 +227,13 @@ func (s *Store) LoadAgentCardContext(
 	out.AttemptReason = domain.AttemptReason(attemptReason)
 	out.TurnCreatedAt = createdAt.Time
 	out.IsBuiltInProactive = IsBuiltInProactiveTurnKey(turnIdempotencyKey)
+	// 新回调只落库触发事实。执行时补回原有操作要求，历史轮次已有指令则不重复追加。
+	if out.TurnSource == domain.TurnSourceSystem && turnActor.Valid {
+		facts := callbackFacts(workspaceID, out.CardID, turnActor.UUID, turnIdempotencyKey, requestHash, out.TurnContent)
+		if facts.instruction != "" && facts.text == out.TurnContent {
+			out.TurnContent += "\n" + facts.instruction
+		}
+	}
 
 	changes, err := s.loadStatusChangesSinceLastExecutedTurn(
 		ctx, out.WorkspaceID, out.CardID, out.TurnID, out.TurnSequence, out.RunnerSourceID,

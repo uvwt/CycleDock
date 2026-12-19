@@ -241,23 +241,24 @@ type cardReadResponse struct {
 }
 
 type attemptResponse struct {
-	DeviceNodeID     string     `json:"device_node_id,omitempty"`
-	DeviceName       string     `json:"device_name,omitempty"`
-	Model            string     `json:"model,omitempty"`
-	ID               string     `json:"id"`
-	TurnID           string     `json:"turn_id"`
-	SourceEventID    string     `json:"source_event_id,omitempty"`
-	AttemptNumber    int        `json:"attempt_number"`
-	Reason           string     `json:"reason"`
-	RetryOfAttemptID string     `json:"retry_of_attempt_id,omitempty"`
-	Status           string     `json:"status"`
-	CurrentStage     string     `json:"current_stage,omitempty"`
-	ProgressSummary  string     `json:"progress_summary,omitempty"`
-	ErrorSummary     string     `json:"error_summary,omitempty"`
-	CanRetry         bool       `json:"can_retry,omitempty"`
-	CreatedAt        time.Time  `json:"created_at"`
-	StartedAt        *time.Time `json:"started_at,omitempty"`
-	FinishedAt       *time.Time `json:"finished_at,omitempty"`
+	Origin           *store.TurnOrigin `json:"origin,omitempty"`
+	DeviceNodeID     string            `json:"device_node_id,omitempty"`
+	DeviceName       string            `json:"device_name,omitempty"`
+	Model            string            `json:"model,omitempty"`
+	ID               string            `json:"id"`
+	TurnID           string            `json:"turn_id"`
+	SourceEventID    string            `json:"source_event_id,omitempty"`
+	AttemptNumber    int               `json:"attempt_number"`
+	Reason           string            `json:"reason"`
+	RetryOfAttemptID string            `json:"retry_of_attempt_id,omitempty"`
+	Status           string            `json:"status"`
+	CurrentStage     string            `json:"current_stage,omitempty"`
+	ProgressSummary  string            `json:"progress_summary,omitempty"`
+	ErrorSummary     string            `json:"error_summary,omitempty"`
+	CanRetry         bool              `json:"can_retry,omitempty"`
+	CreatedAt        time.Time         `json:"created_at"`
+	StartedAt        *time.Time        `json:"started_at,omitempty"`
+	FinishedAt       *time.Time        `json:"finished_at,omitempty"`
 }
 
 type eventResponse struct {
@@ -1170,6 +1171,10 @@ func (api *API) getCard(w http.ResponseWriter, r *http.Request) {
 		response.Card.CurrentAttemptRunnerName = currentAttempt.RunnerName
 		response.Card.CurrentAttemptRunnerKind = string(currentAttempt.RunnerKind)
 	}
+	if err := api.attachTurnOrigins(r, cardID, response.AttemptHistory, response.CurrentAttempt); err != nil {
+		api.handleError(w, err)
+		return
+	}
 	if len(attemptHistory) > 0 {
 		response.Card.LatestAttemptStatus = string(attemptHistory[0].Status)
 	}
@@ -1237,8 +1242,13 @@ func (api *API) getCardTimeline(w http.ResponseWriter, r *http.Request) {
 		api.handleError(w, err)
 		return
 	}
+	history := attemptsToResponse(attempts)
+	if err := api.attachTurnOrigins(r, cardID, history, nil); err != nil {
+		api.handleError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, cardTimelineResponse{
-		AttemptHistory: attemptsToResponse(attempts),
+		AttemptHistory: history,
 		Timeline:       timelineResp,
 		HasMoreBefore:  hasMoreBefore,
 		OldestSequence: oldestSeq,
@@ -2412,6 +2422,32 @@ func doneCardSummaryToResponse(card db.ListProjectDoneCardsPagedRow) cardRespons
 		response.PreferredModelRouteID = &routeID
 	}
 	return response
+}
+
+// 触发原文与追踪使用相同的 owner 权限，不能从历史分页或实时执行旁路读取。
+func (api *API) attachTurnOrigins(r *http.Request, cardID uuid.UUID, history []attemptResponse, current *attemptResponse) error {
+	identity := identityFromRequest(r)
+	if identity.Role != "owner" {
+		return nil
+	}
+	ids := make([]uuid.UUID, 0, len(history)+1)
+	for _, a := range history {
+		ids = append(ids, uuid.MustParse(a.TurnID))
+	}
+	if current != nil {
+		ids = append(ids, uuid.MustParse(current.TurnID))
+	}
+	origins, err := api.store.TurnOrigins(r.Context(), identity.WorkspaceID, cardID, ids)
+	if err != nil {
+		return err
+	}
+	for i := range history {
+		history[i].Origin = origins[ids[i]]
+	}
+	if current != nil {
+		current.Origin = origins[ids[len(history)]]
+	}
+	return nil
 }
 
 func attemptToResponse(item store.SessionAttemptView) attemptResponse {

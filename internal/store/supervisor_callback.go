@@ -107,8 +107,7 @@ func notifySupervisorReview(ctx context.Context, tx *sqldb.Tx, workspaceID, card
 		return err
 	}
 	content := fmt.Sprintf(
-		"子任务终态回调：%s（%s）已进入 Review。\ncard_id=%s\nkind=todo\noutcome=review\n请向用户总结结果。这是完成回调，不要自动重开。\n"+
-			"如果这次回执后还有后续安排（例如等待外部结果、安排合入或需要用户决定），请在最终回复的 reply_message 里带上可选 followup 字段交代状态、下一步和等待项；没有后续安排时可写 state=needs_user（等用户决定），带可核实证据的结案用 state=settled。",
+		"子任务终态回调：%s（%s）已进入 Review。\ncard_id=%s\nkind=todo\noutcome=review",
 		displayCardTitle(target.Title, target.CardID), target.CardID, target.CardID,
 	)
 	turnID, supervisorCardID, _, err := enqueueSupervisorCallback(

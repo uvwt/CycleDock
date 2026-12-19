@@ -75,6 +75,11 @@ func TestADKRunnerReusesPriorTurnToolResultWithoutRepeatingToolCall(t *testing.T
 		w.Header().Set("Content-Type", "application/json")
 		switch current {
 		case 1:
+			// 用户轮次首次动手前要先发方向气泡（进度守卫），脚本化模型按新契约先走这一步。
+			writeModelResponse(t, w, "", []modelclient.ToolCall{replyCall(
+				"direction-turn-1", "direction-turn-1", "我先查一下容器清单，确认 nginx 用的是哪个镜像，查到就回报。", false,
+			)})
+		case 2:
 			if !requestIncludesTool(body, "search_mcp_tools") || !requestIncludesTool(body, "call_mcp_tool") {
 				t.Errorf("first turn did not expose MCP discovery and call tools")
 			}
@@ -86,7 +91,7 @@ func TestADKRunnerReusesPriorTurnToolResultWithoutRepeatingToolCall(t *testing.T
 					Arguments: `{"query":"container inventory"}`,
 				},
 			}})
-		case 2:
+		case 3:
 			if !strings.Contains(string(rawMessages), "lab:inventory") {
 				t.Errorf("search result missing lab:inventory tool: %s", rawMessages)
 			}
@@ -98,12 +103,12 @@ func TestADKRunnerReusesPriorTurnToolResultWithoutRepeatingToolCall(t *testing.T
 					Arguments: `{"tool_id":"lab:inventory","arguments":{}}`,
 				},
 			}})
-		case 3:
+		case 4:
 			if !hasInventoryEvidence {
 				t.Errorf("tool response missing from first turn follow-up request: %s", rawMessages)
 			}
 			writeModelResponse(t, w, "The nginx container uses nginx:1.25.", nil)
-		case 4:
+		case 5:
 			if !hasInventoryEvidence {
 				t.Errorf("second turn did not receive prior tool response: %s", rawMessages)
 			} else {
@@ -198,7 +203,8 @@ func TestADKRunnerReusesPriorTurnToolResultWithoutRepeatingToolCall(t *testing.T
 			messages = append(messages, event.Content)
 		}
 	}
-	if len(messages) != 1 || messages[0] != "The nginx container uses nginx:1.25." {
+	if len(messages) != 2 || !strings.Contains(messages[0], "我先查一下容器清单") ||
+		messages[1] != "The nginx container uses nginx:1.25." {
 		t.Fatalf("agent timeline messages=%v", messages)
 	}
 
@@ -312,6 +318,11 @@ func TestADKRunnerExternalizesLargeToolResultAndReadsArtifactWithoutRepeatingMCP
 
 		switch current {
 		case 1:
+			// 用户轮次首次动手前先发方向气泡。
+			writeModelResponse(t, w, "", []modelclient.ToolCall{replyCall(
+				"direction-turn-1", "direction-turn-1", "我先读取大清单快照，确认里面的内容再回报。", false,
+			)})
+		case 2:
 			if !requestIncludesTool(body, "call_mcp_tool") {
 				t.Errorf("call_mcp_tool missing")
 			}
@@ -322,7 +333,7 @@ func TestADKRunnerExternalizesLargeToolResultAndReadsArtifactWithoutRepeatingMCP
 					Arguments: `{"tool_id":"lab:large_inventory","arguments":{}}`,
 				},
 			}})
-		case 2:
+		case 3:
 			artifactRef, artifactVersion = extractArtifactReference(body.Messages)
 			if artifactRef == "" || artifactVersion == 0 {
 				t.Errorf("large result was not replaced by artifact reference: %s", all)
@@ -334,7 +345,12 @@ func TestADKRunnerExternalizesLargeToolResultAndReadsArtifactWithoutRepeatingMCP
 				t.Errorf("sanitized preview did not contain redaction marker")
 			}
 			writeModelResponse(t, w, "Snapshot reference stored.", nil)
-		case 3:
+		case 4:
+			// 用户追问触发的第二个轮次同样要先发方向气泡，再调用业务工具。
+			writeModelResponse(t, w, "", []modelclient.ToolCall{replyCall(
+				"direction-turn-2", "direction-turn-2", "我读取刚才保存的清单快照，找出旧目标。", false,
+			)})
+		case 5:
 			if artifactRef == "" {
 				t.Fatal("artifact reference was not captured")
 			}
@@ -356,7 +372,7 @@ func TestADKRunnerExternalizesLargeToolResultAndReadsArtifactWithoutRepeatingMCP
 					Name: "cycledock_read_artifact", Arguments: string(args),
 				},
 			}})
-		case 4:
+		case 6:
 			if !strings.Contains(all, oldTarget) {
 				t.Errorf("artifact read did not recover exact tail value: %s", all)
 			}
@@ -536,6 +552,8 @@ func TestADKTailCompactionKeepsPromptBoundedAndHistoryRecoversExactOldValue(t *t
 			}
 			writeModelResponse(t, w, "Continued with the retained tail.", nil)
 		case 3:
+			writeModelResponse(t, w, "", []modelclient.ToolCall{replyCall("direction-3", "direction-3", "我先检索旧记录确认部署目标。", false)})
+		case 4:
 			if strings.Contains(all, oldValue) {
 				t.Errorf("third turn unexpectedly received compacted-away exact value")
 			}
@@ -555,7 +573,7 @@ func TestADKTailCompactionKeepsPromptBoundedAndHistoryRecoversExactOldValue(t *t
 					Arguments: `{"query":"DEPLOYMENT_TARGET","limit":4}`,
 				},
 			}})
-		case 4:
+		case 5:
 			if !strings.Contains(all, oldValue) {
 				t.Errorf("history search did not recover exact old value: %s", all)
 			}
@@ -1018,6 +1036,8 @@ func TestADKRunnerPersistsToolResultsWithNullBytesAndContinuesWithoutOrphanedCal
 		w.Header().Set("Content-Type", "application/json")
 		switch current {
 		case 1:
+			writeModelResponse(t, w, "", []modelclient.ToolCall{replyCall("direction-1", "direction-1", "我先检查命令输出。", false)})
+		case 2:
 			writeModelResponse(t, w, "", []modelclient.ToolCall{{
 				ID:   "call-exec-nul-1",
 				Type: "function",
@@ -1026,12 +1046,12 @@ func TestADKRunnerPersistsToolResultsWithNullBytesAndContinuesWithoutOrphanedCal
 					Arguments: `{"tool_id":"lab:exec_command","arguments":{}}`,
 				},
 			}})
-		case 2:
+		case 3:
 			if !strings.Contains(string(rawMessages), "call-exec-nul-1") {
 				t.Errorf("follow-up model request missing tool response for call-exec-nul-1: %s", rawMessages)
 			}
 			writeModelResponse(t, w, "Command completed with sanitized NUL output.", nil)
-		case 3:
+		case 4:
 			// 第二轮对话时，第一轮的 FunctionCall 与 FunctionResponse 均已完整落库，不应因为 22P05 被丢弃。
 			if strings.Contains(string(rawMessages), "call-exec-nul-1") {
 				secondTurnSawToolResponse = true
@@ -1252,6 +1272,8 @@ func TestADKTailCompactionStructuredSummaryAdvancesFromAnalysisToImplementation(
 
 		switch current {
 		case 1:
+			writeModelResponse(t, w, "", []modelclient.ToolCall{replyCall("direction-1", "direction-1", "我先定位报错位置。", false)})
+		case 2:
 			writeModelResponse(t, w, "", []modelclient.ToolCall{{
 				ID: "search-1", Type: "function",
 				Function: modelclient.ToolFunction{
@@ -1259,7 +1281,7 @@ func TestADKTailCompactionStructuredSummaryAdvancesFromAnalysisToImplementation(
 					Arguments: `{"query":"read_source apply_patch"}`,
 				},
 			}})
-		case 2:
+		case 3:
 			writeModelResponse(t, w, "", []modelclient.ToolCall{{
 				ID: "read-1", Type: "function",
 				Function: modelclient.ToolFunction{
@@ -1267,7 +1289,7 @@ func TestADKTailCompactionStructuredSummaryAdvancesFromAnalysisToImplementation(
 					Arguments: `{"tool_id":"lab:read_source","arguments":{"path":"internal/service/order.go"}}`,
 				},
 			}})
-		case 3:
+		case 4:
 			// 第一轮完成分析后汇报计划并结束本轮，此时尚未执行 apply_patch。
 			writeModelResponse(t, w, "", []modelclient.ToolCall{{
 				ID: "reply-1", Type: "function",
@@ -1276,7 +1298,9 @@ func TestADKTailCompactionStructuredSummaryAdvancesFromAnalysisToImplementation(
 					Arguments: `{"type":"text","content":"已定位 internal/service/order.go:84 的空切片 panic，下一步将直接打补丁修复。","end_turn":true,"idempotency_key":"analysis-done"}`,
 				},
 			}})
-		case 4:
+		case 5:
+			writeModelResponse(t, w, "", []modelclient.ToolCall{replyCall("direction-5", "direction-5", "我先按定位结果修改代码。", false)})
+		case 6:
 			// 第二轮由于 EventRetentionSize=1 且超过阈值触发压缩，模型应收到结构化摘要并直接进入实现阶段（apply_patch）。
 			if !strings.Contains(all, "## Work State") || !strings.Contains(all, "## Next Move") {
 				t.Errorf("压缩后 Prompt 缺少结构化工作状态摘要: %s", all)
@@ -1291,7 +1315,7 @@ func TestADKTailCompactionStructuredSummaryAdvancesFromAnalysisToImplementation(
 					Arguments: `{"tool_id":"lab:apply_patch","arguments":{"path":"internal/service/order.go","patch":"if len(order.Items) == 0 { return ErrEmptyOrderItems }"}}`,
 				},
 			}})
-		case 5:
+		case 7:
 			writeModelResponse(t, w, "", []modelclient.ToolCall{{
 				ID: "reply-2", Type: "function",
 				Function: modelclient.ToolFunction{
@@ -1444,6 +1468,8 @@ func TestADKRunnerExternalizesMCPImageAndDeliversMultimodalToModel(t *testing.T)
 		w.Header().Set("Content-Type", "application/json")
 		switch current {
 		case 1:
+			writeModelResponse(t, w, "", []modelclient.ToolCall{replyCall("direction-1", "direction-1", "我先获取截图确认内容。", false)})
+		case 2:
 			writeModelResponse(t, w, "", []modelclient.ToolCall{{
 				ID:   "call-shot-1",
 				Type: "function",
@@ -1452,7 +1478,7 @@ func TestADKRunnerExternalizesMCPImageAndDeliversMultimodalToModel(t *testing.T)
 					Arguments: `{"tool_id":"lab:phone_screenshot","arguments":{}}`,
 				},
 			}})
-		case 2:
+		case 3:
 			for i, msg := range body.Messages {
 				if msg.Role == "tool" && msg.ToolCallID == "call-shot-1" {
 					raw := msg.PlainText()
