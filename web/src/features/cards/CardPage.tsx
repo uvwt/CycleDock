@@ -272,6 +272,9 @@ function CardPageContent({
   const navigate = useNavigate();
   const location = useLocation();
   const navState = (location.state as NavigationState | null) || null;
+  // 首页概要深链携带 ?event=<来源消息ID>，仅用于定位并高亮来源消息，不改变任何已读状态。
+  const initialJumpEventID =
+    new URLSearchParams(location.search).get("event")?.trim() || undefined;
   const [pendingInitialTurn, setPendingInitialTurn] = useState<string | null>(
     navState?.initialMessage?.trim() || null,
   );
@@ -1182,6 +1185,7 @@ function CardPageContent({
                 onLoadMoreBefore={loadMoreBefore}
                 unreadDividerAfterSequence={unreadDividerAfterSequence}
                 onNearBottomChange={handleNearBottomChange}
+                initialJumpEventID={initialJumpEventID}
                 retryingAttemptID={retryingAttemptID}
                 regeneratingEventID={regeneratingEventID}
                 onRetryAttempt={(attemptID, preferredModelRouteID) =>

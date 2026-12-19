@@ -891,3 +891,54 @@ export type QRConnectSession = {
   created_at: string;
   updated_at: string;
 };
+
+// 首页「概要」：程序核实的待处理事实 + 最近一次可信的 AI 短摘要。
+export type OverviewState =
+  | "ready"
+  | "outdated"
+  | "generating"
+  | "failed"
+  | "no_model";
+export type OverviewItemCategory =
+  | "alert"
+  | "approval"
+  | "review"
+  | "message";
+export type OverviewItemStatus =
+  | "critical"
+  | "warning"
+  | "pending"
+  | "review"
+  | "new_reply";
+export type OverviewItemUrgency = "critical" | "high" | "normal" | "low";
+export type ProjectOverviewItem = {
+  key: string;
+  category: OverviewItemCategory;
+  status: OverviewItemStatus;
+  urgency: OverviewItemUrgency;
+  title: string;
+  next_step: string;
+  ai_refined: boolean;
+  card_id: string;
+  card_kind: CardKind;
+  message_event_id?: string;
+};
+export type ProjectOverview = {
+  project_id: string;
+  state: OverviewState;
+  error_code?: string;
+  summary: string;
+  summary_source: "ai" | "fallback";
+  generated_at?: string;
+  refreshing: boolean;
+  items: ProjectOverviewItem[];
+  routine: {
+    healthy_ongoings: Array<{ card_id: string; title: string }>;
+    notes: Array<{
+      card_id: string;
+      card_kind: CardKind;
+      title: string;
+      note: string;
+    }>;
+  };
+};

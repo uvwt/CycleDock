@@ -36,7 +36,7 @@ import {
   getCardFocusReason,
   getFocusCardVisualStatus,
 } from "../../shared/lib/card-focus";
-import type { Card } from "../../shared/api/types";
+import type { Card, CardKind } from "../../shared/api/types";
 import { useProject } from "../../app/project-context";
 import { useContextSidebarVisible } from "../../app/context-sidebar";
 import { DiscussionSidebar } from "./DiscussionSidebar";
@@ -45,6 +45,23 @@ import {
   QuickCardSwitcherModal,
 } from "../../shared/ui/MobileQuickCardSwitcher";
 import { DiscussionStartComposer } from "./DiscussionStartComposer";
+import { HomeOverview } from "./HomeOverview";
+import {
+  overviewCardPath,
+  overviewMessagePath,
+} from "../../shared/lib/home-overview";
+
+// 首页默认展示「概要」，用户切到「焦点」后记住选择；存储不可用时仍回落到「概要」。
+type HomeMode = "overview" | "focus";
+const HOME_MODE_KEY = "cycledock.home.mode";
+
+function readHomeMode(): HomeMode {
+  try {
+    return localStorage.getItem(HOME_MODE_KEY) === "focus" ? "focus" : "overview";
+  } catch {
+    return "overview";
+  }
+}
 
 export default function ChatHome() {
   const { t } = useTranslation();
@@ -52,6 +69,16 @@ export default function ChatHome() {
   const listVisible = useContextSidebarVisible();
   const [mobileListOpen, setMobileListOpen] = useState(false);
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
+  const [homeMode, setHomeModeState] = useState<HomeMode>(readHomeMode);
+
+  function setHomeMode(next: HomeMode) {
+    setHomeModeState(next);
+    try {
+      localStorage.setItem(HOME_MODE_KEY, next);
+    } catch {
+      /* browsing without storage */
+    }
+  }
 
   // 手机端聊天框区域上滑手势：快速呼出卡片切换面板
   const composerRef = useSwipeUpGesture<HTMLDivElement>({
@@ -113,6 +140,22 @@ export default function ChatHome() {
     setMobileListOpen(false);
     navigate(`/chat/${card.project_id}/${card.id}`);
   }
+
+  const openOverviewCard = useCallback(
+    (cardID: string, kind: CardKind) => {
+      setMobileListOpen(false);
+      navigate(overviewCardPath(projectID, cardID, kind));
+    },
+    [navigate, projectID],
+  );
+
+  const openOverviewMessage = useCallback(
+    (cardID: string, kind: CardKind, eventID: string) => {
+      setMobileListOpen(false);
+      navigate(overviewMessagePath(projectID, cardID, kind, eventID));
+    },
+    [navigate, projectID],
+  );
 
   function openFocusCard(card: Card) {
     setMobileListOpen(false);
@@ -200,22 +243,69 @@ export default function ChatHome() {
               />
             </div>
 
-            <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-5 pt-14 pb-8 md:pt-8">
+            <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-5 pt-14 pb-8 md:pt-8">
               <div className="w-full max-w-3xl my-auto">
-                <div className="mb-6 text-center">
-                  <h1 className="text-xl font-semibold tracking-tight text-heading sm:text-2xl">
-                    {t("今天想推进什么？")}
-                  </h1>
+                <div
+                  role="tablist"
+                  aria-label={t("首页视图")}
+                  className="mb-5 flex justify-center"
+                >
+                  <div className="inline-flex items-center gap-0.5 rounded-full border border-line bg-muted/40 p-0.5">
+                    {(["overview", "focus"] as const).map((value) => (
+                      <button
+                        key={value}
+                        type="button"
+                        role="tab"
+                        aria-selected={homeMode === value}
+                        data-testid={`home-mode-${value}`}
+                        onClick={() => setHomeMode(value)}
+                        className={`rounded-full px-3 py-1 text-xs font-medium transition ${
+                          homeMode === value
+                            ? "bg-surface text-heading shadow-xs"
+                            : "text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {value === "overview" ? t("概要") : t("焦点")}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
-                <div ref={composerRef} data-no-swipe="true" className="w-full">
+                {projectID && homeMode === "overview" && (
+                  <HomeOverview
+                    projectID={projectID}
+                    onOpenCard={openOverviewCard}
+                    onOpenMessage={openOverviewMessage}
+                  />
+                )}
+
+                {homeMode === "focus" && (
+                  <div className="mb-6 text-center">
+                    <h1 className="text-xl font-semibold tracking-tight text-heading sm:text-2xl">
+                      {t("今天想推进什么？")}
+                    </h1>
+                  </div>
+                )}
+
+                <div
+                  ref={composerRef}
+                  data-no-swipe="true"
+                  className={homeMode === "overview" ? "mt-6 w-full" : "w-full"}
+                >
+                  {homeMode === "overview" && (
+                    <div className="mb-2 text-center">
+                      <h1 className="text-sm font-medium text-muted-foreground">
+                        {t("今天想推进什么？")}
+                      </h1>
+                    </div>
+                  )}
                   <DiscussionStartComposer
                     key={projectID}
                     projectID={projectID}
                   />
                 </div>
 
-                {focusSummary.cards.length > 0 && (
+                {homeMode === "focus" && focusSummary.cards.length > 0 && (
                   <div
                     aria-label={t("当前焦点")}
                     className="mt-6 w-full space-y-2.5"

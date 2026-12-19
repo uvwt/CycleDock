@@ -10,6 +10,7 @@ export const keys = {
   mainDiscussion: (id: string) => ["main-discussion", id] as const,
   card: (id: string) => ["card", id] as const,
   schedules: (id: string) => ["project-schedules", id] as const,
+  overview: (id: string) => ["project-overview", id] as const,
   activity: (id: string, sourceID = "") =>
     ["project-activity", id, sourceID] as const,
   activityAgents: (id: string) => ["activity-agents", id] as const,

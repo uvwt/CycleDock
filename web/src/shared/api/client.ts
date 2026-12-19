@@ -28,6 +28,7 @@ import type {
   NexusFleetResponse,
   Project,
   ProjectActivity,
+  ProjectOverview,
   ActivityAgent,
   ProjectSchedule,
   Provider,
@@ -166,6 +167,8 @@ export const api = {
     request<DoneCardsPaged>(
       `/projects/${project}/cards/done?limit=${encodeURIComponent(String(limit))}&offset=${encodeURIComponent(String(offset))}`,
     ),
+  projectOverview: (project: string) =>
+    request<ProjectOverview>(`/projects/${project}/overview`),
   projectSchedules: (project: string) =>
     request<ProjectSchedule[]>(`/projects/${project}/schedules`),
   activityAgents: (project: string) =>

@@ -1591,6 +1591,7 @@ export function ConversationView({
   unreadDividerAfterSequence = null,
   onNearBottomChange,
   focusMessage = null,
+  initialJumpEventID,
   ...actions
 }: {
   card?: Card;
@@ -1614,6 +1615,8 @@ export function ConversationView({
   onNearBottomChange?: (nearBottom: boolean) => void;
   /** 「最近聊过」点选带来的定位请求：回到本人那条发言并把视图居中，而不是停在最新消息。 */
   focusMessage?: { eventID: string; nonce: string } | null;
+  /** 首页概要深链带来的来源消息 ID：会话首次出现消息后定位并高亮一次。 */
+  initialJumpEventID?: string;
 } & ExecutionActions) {
   const { t } = useTranslation();
   const bottom = useRef<HTMLDivElement>(null);
@@ -2253,6 +2256,14 @@ export function ConversationView({
     handleJumpToEvent,
     t,
   ]);
+  const initialJumpHandledRef = useRef(false);
+  useEffect(() => {
+    if (initialJumpHandledRef.current) return;
+    const target = initialJumpEventID?.trim();
+    if (!target || events.length === 0) return;
+    initialJumpHandledRef.current = true;
+    void handleJumpToEvent(target);
+  }, [events.length, handleJumpToEvent, initialJumpEventID]);
 
   // 右侧未读浮标：跳到第一条未读消息并闪烁一次，同时把这段未读记为已看过。
   const handleJumpToFirstUnread = () => {

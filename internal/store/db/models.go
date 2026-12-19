@@ -394,6 +394,20 @@ type Project struct {
 	PrimaryPushChannelID uuid.NullUUID     `json:"primary_push_channel_id"`
 }
 
+type ProjectOverviewSnapshot struct {
+	WorkspaceID         uuid.UUID         `json:"workspace_id"`
+	ProjectID           uuid.UUID         `json:"project_id"`
+	ComputedFingerprint string            `json:"computed_fingerprint"`
+	AttemptFingerprint  string            `json:"attempt_fingerprint"`
+	ErrorCode           string            `json:"error_code"`
+	Summary             string            `json:"summary"`
+	ItemsJson           string            `json:"items_json"`
+	RoutineJson         string            `json:"routine_json"`
+	GeneratedAt         sqldb.Timestamptz `json:"generated_at"`
+	AttemptedAt         sqldb.Timestamptz `json:"attempted_at"`
+	UpdatedAt           sqldb.Timestamptz `json:"updated_at"`
+}
+
 type PushCardRevision struct {
 	WorkspaceID    uuid.UUID         `json:"workspace_id"`
 	CardID         uuid.UUID         `json:"card_id"`

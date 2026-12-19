@@ -722,6 +722,135 @@ if (process.env.MOCK_SCROLL_SCENARIO === "arrivals") {
 
 const failFirstComment = new Set();
 let failNextDiscussionCreate = false;
+
+// 首页「概要」夹具：默认给出异常 + 待审批 + 讨论新回复的混排，方便视觉与交互冒烟；
+// 通过 /api/v1/__fixture/overview-mode 切换无急事、生成中、旧内容刷新中、失败与无模型状态。
+let overviewMode = "mixed";
+let overviewRequestCount = 0;
+
+function mockOverview(projectID) {
+  const base = {
+    project_id: projectID,
+    state: "ready",
+    summary: "磁盘告警和一条待审批卡着发布，先处理这两件。",
+    summary_source: "ai",
+    generated_at: minutesAgo(4),
+    refreshing: false,
+    items: [],
+    routine: { healthy_ongoings: [], notes: [] },
+  };
+  if (projectID !== project.id) {
+    return {
+      ...base,
+      summary: "现在没有需要你介入的事，例行巡检都正常。",
+      routine: {
+        healthy_ongoings: [{ card_id: "ongoing-1", title: "每天检查服务器健康" }],
+        notes: [],
+      },
+    };
+  }
+  const mixedItems = [
+    {
+      key: "fact:ongoing:critical:ongoing-1",
+      category: "alert",
+      status: "critical",
+      urgency: "critical",
+      title: "存储节点磁盘占用 92%，巡检报异常",
+      next_step: "先确认告警，再安排清理，避免写入失败。",
+      ai_refined: true,
+      card_id: "ongoing-1",
+      card_kind: "ongoing",
+    },
+    {
+      key: "fact:todo:pending:todo-1",
+      category: "approval",
+      status: "pending",
+      urgency: "high",
+      title: "等待你放行清理脚本",
+      next_step: "挂起的设备命令在等人工确认，Agent 停在这里。",
+      ai_refined: true,
+      card_id: "todo-1",
+      card_kind: "todo",
+    },
+    {
+      key: "message:discussion-1",
+      category: "message",
+      status: "new_reply",
+      urgency: "normal",
+      title: "服务器巡检计划有新回复",
+      next_step: "查看 Cycle 的回复，决定是否沿用当前检查范围。",
+      ai_refined: true,
+      card_id: "discussion-1",
+      card_kind: "discussion",
+      message_event_id: "event-2",
+    },
+  ];
+  const mixedRoutine = {
+    healthy_ongoings: [],
+    notes: [
+      {
+        card_id: "discussion-2",
+        card_kind: "discussion",
+        title: "讨论告警通知渠道",
+        note: "已确认走即时通知，无需进一步动作。",
+      },
+    ],
+  };
+  switch (overviewMode) {
+    case "clear":
+      return {
+        ...base,
+        summary: "现在没有需要你介入的事，例行巡检都正常。",
+        items: [],
+        routine: {
+          healthy_ongoings: [{ card_id: "ongoing-1", title: "每天检查服务器健康" }],
+          notes: [],
+        },
+      };
+    case "generating":
+      return {
+        ...base,
+        state: "generating",
+        refreshing: true,
+        summary: "",
+        summary_source: "fallback",
+        generated_at: undefined,
+        items: mixedItems,
+        routine: mixedRoutine,
+      };
+    case "outdated":
+      return {
+        ...base,
+        state: "outdated",
+        refreshing: true,
+        items: mixedItems,
+        routine: mixedRoutine,
+      };
+    case "failed":
+      return {
+        ...base,
+        state: "failed",
+        error_code: "model_error",
+        summary: "",
+        summary_source: "fallback",
+        generated_at: undefined,
+        items: mixedItems,
+        routine: mixedRoutine,
+      };
+    case "no_model":
+      return {
+        ...base,
+        state: "no_model",
+        summary: "",
+        summary_source: "fallback",
+        generated_at: undefined,
+        items: mixedItems,
+        routine: mixedRoutine,
+      };
+    default:
+      return { ...base, items: mixedItems, routine: mixedRoutine };
+  }
+}
 let settings = {
   configured: true,
   builtin_agent_enabled: true,
@@ -976,6 +1105,20 @@ http
         if (route === `/projects/${project.id}` && req.method === "PATCH") {
           Object.assign(project, await body(req));
           return data(res, project);
+        }
+        if (route === "/__fixture/overview-mode" && req.method === "POST") {
+          const input = await body(req);
+          overviewMode =
+            typeof input?.mode === "string" ? input.mode : "mixed";
+          return data(res, { mode: overviewMode });
+        }
+        if (route === "/__fixture/overview-requests" && req.method === "GET") {
+          return data(res, { count: overviewRequestCount });
+        }
+        const overviewPath = route.match(/^\/projects\/([^/]+)\/overview$/);
+        if (overviewPath && req.method === "GET") {
+          overviewRequestCount += 1;
+          return data(res, mockOverview(overviewPath[1]));
         }
         const activityAgents = [
           {
