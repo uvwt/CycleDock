@@ -140,7 +140,7 @@ func moveTodoToReviewViaOtherDiscussion(
 	`, workspaceID, todo.Card.ID); err != nil {
 		t.Fatalf("move todo %s to working: %v", key, err)
 	}
-	res, err := s.ConfirmCard(ctx, workspaceID, todo.Card.ID, sourceID, "已核查", "confirm-"+key)
+	res, err := s.ConfirmCard(ctx, store.ConfirmCardParams{WorkspaceID: workspaceID, CardID: todo.Card.ID, SourceID: sourceID, Content: "已核查", IdempotencyKey: "confirm-" + key})
 	if err != nil || !res.MovedToReview {
 		t.Fatalf("confirm todo %s to review: res=%+v err=%v", key, res, err)
 	}
