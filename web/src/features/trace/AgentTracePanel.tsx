@@ -13,7 +13,7 @@ import {
   Check,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { TurnOriginLine } from "../timeline/TurnOriginLine";
+import { TurnOriginDetail } from "../timeline/TurnOriginLine";
 import { api } from "../../shared/api/client";
 import type { TraceOverview, TraceEvent } from "../../shared/api/types";
 
@@ -246,7 +246,7 @@ export function AgentTracePanel({
               {overview?.origin && overview.attempt_id === attemptID && (
                 <section className="space-y-2 border-b border-border pb-3">
                   <h3 className="text-xs font-bold tracking-wider text-foreground/90">{t("本轮触发")}</h3>
-                  <TurnOriginLine key={overview.turn_id} origin={overview.origin} onNavigate={onClose} />
+                  <TurnOriginDetail key={overview.turn_id} origin={overview.origin} onNavigate={onClose} />
                 </section>
               )}
               {/* 模型调用记录列表 */}
