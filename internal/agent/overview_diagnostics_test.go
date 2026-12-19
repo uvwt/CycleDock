@@ -17,94 +17,73 @@ import (
 
 	"github.com/uvwt/CycleDock/internal/domain"
 	"github.com/uvwt/CycleDock/internal/modelclient"
+	"github.com/uvwt/CycleDock/internal/overview"
 )
 
-// 诊断文本必须在进日志前就抹掉凭据：上游错误正文里常常整段回显请求头或 key。
-func TestOverviewDiagnosticTextRedactsCredentials(t *testing.T) {
-	cases := []struct {
-		name  string
-		input string
-		want  []string
-		avoid []string
-	}{
-		{
-			name:  "authorization header",
-			input: "model request failed: Authorization: Bearer abcdefgh12345678 rejected",
-			want:  []string{"Bearer [redacted]", "rejected"},
-			avoid: []string{"abcdefgh12345678"},
-		},
-		{
-			name:  "api key assignment",
-			input: `openai error: api_key=sk-live-9f8f8f8f8f8f8f8f`,
-			want:  []string{"[redacted]"},
-			avoid: []string{"sk-live-9f8f8f8f8f8f8f8f"},
-		},
-		{
-			name:  "json credential field",
-			input: `{"token":"short-lived-abc","message":"boom"}`,
-			want:  []string{"[redacted]", "boom"},
-			avoid: []string{"short-lived-abc"},
-		},
-		{
-			name:  "cookie header",
-			input: "set-cookie: session=zzzzzzzzzzzz; upstream 502",
-			want:  []string{"502"},
-			avoid: []string{"zzzzzzzzzzzz"},
-		},
-	}
-	for _, test := range cases {
-		t.Run(test.name, func(t *testing.T) {
-			got := overviewDiagnosticText(test.input, 600)
-			for _, want := range test.want {
-				if !strings.Contains(got, want) {
-					t.Fatalf("diagnostic %q missing %q", got, want)
-				}
-			}
-			for _, avoid := range test.avoid {
-				if strings.Contains(got, avoid) {
-					t.Fatalf("diagnostic leaked secret %q in %q", avoid, got)
-				}
-			}
-		})
-	}
-}
-
-// 长正文只保留可辨识的头部，避免一条日志被整段模型输出撑爆。
-func TestOverviewDiagnosticTextTruncates(t *testing.T) {
-	got := overviewDiagnosticText(strings.Repeat("错", 400), 40)
-	if !strings.HasSuffix(got, "…") {
-		t.Fatalf("expected truncation marker, got %q", got)
-	}
-	if len([]rune(got)) > 41 {
-		t.Fatalf("truncated text too long: %d runes", len([]rune(got)))
-	}
-}
-
-// nil 诊断必须安全：调用方会无条件把 logArgs 拼进日志参数。
 func TestOverviewFailureDiagnosticsLogArgsNilSafe(t *testing.T) {
 	var diag *overviewFailureDiagnostics
 	if args := diag.logArgs(); len(args) != 0 {
 		t.Fatalf("nil diagnostics must not emit args, got %v", args)
 	}
 	diag = &overviewFailureDiagnostics{
-		Stage:        overviewStageRequest,
-		Reason:       overviewReasonDeadline,
-		DurationMS:   130001,
-		BudgetMS:     130000,
-		InputBytes:   8123,
-		InputItems:   48,
-		OutputBytes:  0,
-		FinishReason: "length",
-		Routes:       "route#0 deepseek-chat (openai_compatible): timeout",
-		RawError:     "context deadline exceeded",
+		Stage:          overviewStageRequest,
+		Reason:         overviewReasonDeadline,
+		ErrorKind:      overviewKindTimeout,
+		DurationMS:     130001,
+		BudgetMS:       130000,
+		InputBytes:     8123,
+		InputItems:     48,
+		OutputBytes:    0,
+		FinishReason:   "length",
+		ParseKind:      overview.ParseFailureJSONInvalid,
+		ParseRecovered: true,
+		Routes:         "route#0 deepseek-chat (openai_compatible): timeout",
 	}
 	args := diag.logArgs()
 	for _, key := range []string{"stage", "reason", "duration_ms", "budget_ms", "input_bytes", "input_items",
-		"output_bytes", "finish_reason", "routes", "raw_error"} {
+		"output_bytes", "finish_reason", "routes", "error_kind", "parse_kind", "parse_recovered"} {
 		if !containsKey(args, key) {
 			t.Fatalf("log args missing %q: %v", key, args)
 		}
 	}
+}
+
+// 诊断里不允许出现任何原始异常文本字段：上游异常可能整段回显模型输出、请求正文或凭据。
+func TestOverviewDiagnosticsEmitOnlySafeEnumerations(t *testing.T) {
+	diag := &overviewFailureDiagnostics{
+		Stage:     overviewStageParse,
+		Reason:    overviewReasonInvalidJSON,
+		ErrorKind: overviewKindProviderErr,
+		ParseKind: overview.ParseFailureJSONInvalid,
+		Routes:    "route#1 grok-4.7 (openai_compatible): stream_cut",
+	}
+	args := diag.logArgs()
+	for _, key := range []string{"raw_error", "error", "output_head", "prompt", "input_text", "output_text"} {
+		if containsKey(args, key) {
+			t.Fatalf("diagnostics must not log %q: %v", key, args)
+		}
+	}
+	// 枚举值本身必须是闭集里的短标识，能被检索与聚合。
+	for _, key := range []string{"error_kind", "parse_kind"} {
+		value := argValue(args, key)
+		if value == "" {
+			t.Fatalf("missing %q in %v", key, args)
+		}
+		if strings.ContainsAny(value, " \n\t{}[]\"") {
+			t.Fatalf("%q must be a bare enumeration, got %q", key, value)
+		}
+	}
+}
+
+func argValue(args []any, key string) string {
+	for i := 0; i+1 < len(args); i += 2 {
+		if args[i] == key {
+			if value, ok := args[i+1].(string); ok {
+				return value
+			}
+		}
+	}
+	return ""
 }
 
 func containsKey(args []any, key string) bool {
@@ -123,7 +102,8 @@ func TestOverviewFailureDiagnosticsStopRecordsElapsed(t *testing.T) {
 	}
 }
 
-// 多路由失败链必须把每条路由的模型、provider 与原始错误都摊出来，否则无法归因到具体上游。
+// 多路由失败链必须把每条路由的模型与 provider 摊出来，并用安全枚举说明各自怎么失败的；
+// 链里不允许出现上游原始错误正文。
 func TestOverviewRouteFailureChainRendersRoutes(t *testing.T) {
 	err := &MultiRouteError{Entries: []RouteFailureEntry{
 		{
@@ -142,14 +122,14 @@ func TestOverviewRouteFailureChainRendersRoutes(t *testing.T) {
 		},
 	}}
 	got := overviewRouteFailureChain(err)
-	if !strings.Contains(got, "route#0 deepseek-reasoner (openai_compatible)") {
+	if !strings.Contains(got, "route#0 deepseek-reasoner (openai_compatible): timeout") {
 		t.Fatalf("missing first route in %q", got)
 	}
-	if !strings.Contains(got, "route#1 gpt-6.3-astra (openai_compatible)") {
+	if !strings.Contains(got, "route#1 gpt-6.3-astra (openai_compatible): stream_cut") {
 		t.Fatalf("missing second route in %q", got)
 	}
-	if !strings.Contains(got, "unexpected EOF") {
-		t.Fatalf("missing raw route error in %q", got)
+	if strings.Contains(got, "unexpected EOF") || strings.Contains(got, "context deadline exceeded") {
+		t.Fatalf("route chain must not carry raw error text: %q", got)
 	}
 	if got := overviewRouteFailureChain(errors.New("plain")); got != "" {
 		t.Fatalf("non multi-route error must render empty chain, got %q", got)
@@ -303,16 +283,22 @@ func TestOverviewRefreshLogsAttributableFailure(t *testing.T) {
 		"error_code=model_error",
 		"stage=request",
 		"reason=stream_cut",
+		"error_kind=stream_cut",
 		"duration_ms=",
 		"budget_ms=",
 		"input_bytes=",
 		"input_items=",
-		"raw_error=",
 		"routes=",
 		"route#0 deepseek-reasoner",
 	} {
 		if !strings.Contains(failureLog, want) {
 			t.Fatalf("failure log missing %q:\n%s", want, failureLog)
+		}
+	}
+	// 原始异常正文不得进日志：里面有可能是上游回显的模型输出、请求正文或凭据。
+	for _, avoid := range []string{"raw_error=", "unexpected EOF", "output_head="} {
+		if strings.Contains(failureLog, avoid) {
+			t.Fatalf("failure log must not carry raw error text %q:\n%s", avoid, failureLog)
 		}
 	}
 	// 公开摘要也要说清是上游断流，而不是「run failed before completion」。
@@ -322,5 +308,26 @@ func TestOverviewRefreshLogsAttributableFailure(t *testing.T) {
 	// 日志里不得出现完整 prompt：模型输入只报规模，不报内容。
 	if strings.Contains(failureLog, "第一轮进展") {
 		t.Fatalf("failure log leaked conversation content:\n%s", failureLog)
+	}
+}
+
+// 落库错误码必须能把「输入没能构造出来」与「模型输出不合规」分开：
+// 生产快照里只看到 invalid_output 时，过去无法判断到底是哪一类。
+func TestOverviewErrorCodesSeparateInputFromInvalidOutput(t *testing.T) {
+	if overviewErrorInput == overviewErrorInvalid {
+		t.Fatal("input_error must not reuse invalid_output")
+	}
+	if overviewErrorCode(&overviewGenerationError{code: overviewErrorInput, err: errors.New("marshal")}) != overviewErrorInput {
+		t.Fatal("input failure must persist input_error")
+	}
+	parseErr := fmt.Errorf("invalid overview JSON: %w", errors.New("bad token"))
+	if got := overviewErrorCode(&overviewGenerationError{code: overviewErrorInvalid, err: parseErr}); got != overviewErrorInvalid {
+		t.Fatalf("parse failure must persist invalid_output, got %q", got)
+	}
+	if got := overview.ClassifyParseFailure(parseErr); got != overview.ParseFailureJSONInvalid {
+		t.Fatalf("parse failure kind must be json_invalid, got %q", got)
+	}
+	if overviewErrorCode(errors.New("boom")) != overviewErrorModel {
+		t.Fatal("default must stay model_error")
 	}
 }

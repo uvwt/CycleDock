@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"strings"
 	"time"
 
@@ -16,6 +15,7 @@ import (
 
 	"github.com/uvwt/CycleDock/internal/agentconfig"
 	"github.com/uvwt/CycleDock/internal/domain"
+	"github.com/uvwt/CycleDock/internal/modelclient"
 	"github.com/uvwt/CycleDock/internal/overview"
 	"github.com/uvwt/CycleDock/internal/store"
 )
@@ -33,6 +33,9 @@ const (
 	overviewErrorModel   = "model_error"
 	overviewErrorInvalid = "invalid_output"
 	overviewErrorTimeout = "timeout"
+	// overviewErrorInput 表示连模型输入都没能构造/序列化出来。它和「模型返回不合规输出」
+	// 是两类完全不同的故障，混用同一个 invalid_output 会在快照里永远分不开。
+	overviewErrorInput = "input_error"
 	// overviewErrorStorage 表示模型已经成功返回、只是快照落库失败。
 	// 它与模型失败性质不同，单独标记，避免把数据库问题误记成模型不可用。
 	overviewErrorStorage = "storage_error"
@@ -60,23 +63,26 @@ const (
 	overviewReasonSaveSnapshot  = "save_snapshot"
 )
 
-// overviewFailureDiagnostics 是一次失败的可归因快照：只记录阶段、原因、耗时、
-// 输入输出规模与所用路由/模型。它绝不包含完整 prompt、附件正文、密钥、Token 或 Cookie。
+// overviewFailureDiagnostics 是一次失败的可归因快照：只记录阶段、原因枚举、耗时、
+// 输入输出规模、所用路由/模型，以及解析失败的具体枚举。
+// 它绝不包含原始异常文本、模型输出片段、完整 prompt、附件正文、密钥、Token 或 Cookie。
 type overviewFailureDiagnostics struct {
-	Stage         string
-	Reason        string
-	DurationMS    int
-	BudgetMS      int
-	InputBytes    int
-	InputItems    int
-	InputCheckins int
-	InputRoutine  int
-	InputMessages int
-	OutputBytes   int
-	OutputHead    string
-	FinishReason  string
-	Routes        string
-	RawError      string
+	Stage          string
+	Reason         string
+	ErrorKind      string
+	HTTPStatus     int
+	ParseKind      string
+	DurationMS     int
+	BudgetMS       int
+	InputBytes     int
+	InputItems     int
+	InputCheckins  int
+	InputRoutine   int
+	InputMessages  int
+	OutputBytes    int
+	FinishReason   string
+	ParseRecovered bool
+	Routes         string
 }
 
 // logArgs 把诊断摊成 slog 的键值对；nil 诊断返回空，调用方可以无条件拼接。
@@ -96,17 +102,23 @@ func (d *overviewFailureDiagnostics) logArgs() []any {
 		"input_messages", d.InputMessages,
 		"output_bytes", d.OutputBytes,
 	}
-	if d.OutputHead != "" {
-		args = append(args, "output_head", d.OutputHead)
+	if d.ErrorKind != "" {
+		args = append(args, "error_kind", d.ErrorKind)
+	}
+	if d.HTTPStatus > 0 {
+		args = append(args, "http_status", d.HTTPStatus)
+	}
+	if d.ParseKind != "" {
+		args = append(args, "parse_kind", d.ParseKind)
 	}
 	if d.FinishReason != "" {
 		args = append(args, "finish_reason", d.FinishReason)
 	}
+	if d.ParseRecovered {
+		args = append(args, "parse_recovered", true)
+	}
 	if d.Routes != "" {
 		args = append(args, "routes", d.Routes)
-	}
-	if d.RawError != "" {
-		args = append(args, "raw_error", d.RawError)
 	}
 	return args
 }
@@ -149,40 +161,48 @@ func overviewFailureDiagnosticsOf(err error) *overviewFailureDiagnostics {
 	return nil
 }
 
-// 诊断文本会在进日志前脱敏并截断：即使上游把凭据或请求头写进错误正文，也不会落盘。
-var overviewDiagnosticRedactors = []struct {
-	pattern     *regexp.Regexp
-	replacement string
-}{
-	{pattern: regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._~+/=-]{8,}`), replacement: "Bearer [redacted]"},
-	{pattern: regexp.MustCompile(`sk-[A-Za-z0-9_-]{8,}`), replacement: "sk-[redacted]"},
-	{
-		// 值必须像一段凭据（≥12 位且不含方括号），这样已经替换出来的 [redacted]
-		// 和 "Bearer" 这类单词不会被再吞一遍，日志里不会堆成一串占位符。
-		pattern:     regexp.MustCompile(`(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|cookie|set-cookie)\s*[=:]\s*)([A-Za-z0-9._~+/=%-]{12,})`),
-		replacement: "${1}[redacted]",
-	},
-	{pattern: regexp.MustCompile(`(?i)("?(?:api[_-]?key|token|secret|password)"?\s*:\s*")[^"]{4,}`), replacement: "${1}[redacted]"},
+// 诊断只写安全枚举与指标，绝不写原始异常文本：上游异常里可能整段回显模型输出、
+// 请求正文或凭据，落盘后无法回收。需要区分具体失败点时，用下面的闭集枚举表达。
+const (
+	overviewKindUnknown     = "unknown"
+	overviewKindTimeout     = "timeout"
+	overviewKindCancelled   = "cancelled"
+	overviewKindStreamCut   = "stream_cut"
+	overviewKindConnection  = "connection"
+	overviewKindHTTPStatus  = "http_status"
+	overviewKindProviderErr = "provider_error"
+	overviewKindRouteWarn   = "route_unavailable"
+	overviewKindStorage     = "storage"
+)
+
+// overviewProviderErrorKind 把一次模型调用错误归到安全枚举，同时给出 HTTP 状态码（若有）。
+func overviewProviderErrorKind(err error) (string, int) {
+	if err == nil {
+		return overviewKindUnknown, 0
+	}
+	var apiErr *modelclient.APIError
+	if errors.As(err, &apiErr) {
+		return overviewKindHTTPStatus, apiErr.StatusCode
+	}
+	switch {
+	case isTimeoutRunError(err):
+		return overviewKindTimeout, 0
+	case errors.Is(err, context.Canceled):
+		return overviewKindCancelled, 0
+	case errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, io.EOF):
+		return overviewKindStreamCut, 0
+	case isNetworkRunError(err):
+		return overviewKindConnection, 0
+	case errors.Is(err, modelclient.ErrMalformedResponse), errors.Is(err, modelclient.ErrEmptyResponse):
+		return overviewKindProviderErr, 0
+	case errors.Is(err, modelclient.ErrResponseTooLarge):
+		return overviewKindProviderErr, 0
+	}
+	return overviewKindUnknown, 0
 }
 
-// overviewDiagnosticText 归一化、脱敏并截断一段诊断文本，供日志使用。
-func overviewDiagnosticText(text string, limit int) string {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" {
-		return ""
-	}
-	for _, redactor := range overviewDiagnosticRedactors {
-		trimmed = redactor.pattern.ReplaceAllString(trimmed, redactor.replacement)
-	}
-	trimmed = strings.Join(strings.Fields(trimmed), " ")
-	runes := []rune(trimmed)
-	if limit > 0 && len(runes) > limit {
-		return string(runes[:limit]) + "…"
-	}
-	return string(runes)
-}
-
-// overviewRouteFailureChain 把多路由失败链摊平成可归因的一行：路由序号、模型、provider 与各自原始错误。
+// overviewRouteFailureChain 把多路由失败链摊平成可归因的一行：路由序号、模型、provider 与失败枚举。
+// 每段只含枚举，不含上游错误正文。
 func overviewRouteFailureChain(err error) string {
 	var multiRouteErr *MultiRouteError
 	if !errors.As(err, &multiRouteErr) || len(multiRouteErr.Entries) == 0 {
@@ -194,17 +214,16 @@ func overviewRouteFailureChain(err error) string {
 		if name == "" {
 			name = entry.RouteID.String()
 		}
+		kind, status := overviewProviderErrorKind(entry.Err)
+		if status > 0 {
+			parts = append(parts, fmt.Sprintf("route#%d %s (%s): %s=%d",
+				entry.RouteIndex, name, entry.Provider, kind, status))
+			continue
+		}
 		parts = append(parts, fmt.Sprintf("route#%d %s (%s): %s",
-			entry.RouteIndex, name, entry.Provider, overviewDiagnosticText(errorText(entry.Err), 220)))
+			entry.RouteIndex, name, entry.Provider, kind))
 	}
 	return strings.Join(parts, " | ")
-}
-
-func errorText(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
 }
 
 // runOverviewRefresh 周期性扫描所有工作区里事实有变化的项目，增量生成首页概要快照。
@@ -338,9 +357,9 @@ func (d *Dispatcher) refreshProjectOverview(
 				code: overviewErrorStorage,
 				err:  fmt.Errorf("save overview snapshot: %w", err),
 				diag: &overviewFailureDiagnostics{
-					Stage:    overviewStageStore,
-					Reason:   overviewReasonSaveSnapshot,
-					RawError: overviewDiagnosticText(errorText(err), 600),
+					Stage:     overviewStageStore,
+					Reason:    overviewReasonSaveSnapshot,
+					ErrorKind: overviewKindStorage,
 				},
 			}
 		}
@@ -382,11 +401,13 @@ func (d *Dispatcher) generateOverviewSummary(
 	diag.InputMessages = len(input.ContextMessages)
 	payload, err := json.Marshal(input)
 	if err != nil {
+		// 输入序列化失败与「模型输出不合规」是两类故障：前者说明我们的数据结构出了问题，
+		// 后者说明模型没按约定作答。落库错误码分开，日志只在阶段与枚举里体现。
 		diag.Stage = overviewStageInput
 		diag.Reason = overviewReasonMarshalInput
-		diag.RawError = overviewDiagnosticText(errorText(err), 600)
+		diag.ErrorKind = overviewKindUnknown
 		return overview.Stored{}, &overviewGenerationError{
-			code: overviewErrorInvalid,
+			code: overviewErrorInput,
 			err:  fmt.Errorf("marshal overview input: %w", err),
 			diag: diag.stop(started),
 		}
@@ -396,7 +417,7 @@ func (d *Dispatcher) generateOverviewSummary(
 	if err != nil {
 		diag.Stage = overviewStageRoute
 		diag.Reason = overviewReasonNoRoute
-		diag.RawError = overviewDiagnosticText(errorText(err), 600)
+		diag.ErrorKind = overviewKindRouteWarn
 		return overview.Stored{}, &overviewGenerationError{code: overviewErrorModel, err: err, diag: diag.stop(started)}
 	}
 	request := &model.LLMRequest{
@@ -414,21 +435,22 @@ func (d *Dispatcher) generateOverviewSummary(
 			code := overviewErrorModel
 			diag.Stage = overviewStageRequest
 			diag.Reason = overviewReasonProviderError
-			// 请求级超时也算超时：既包括外层预算到期，也包括单条路由自己的请求上限先到。
-			switch {
-			case isTimeoutRunError(err):
+			// 失败枚举同时写入 error_kind/http_status：原始异常正文一律不落盘，
+			// 但这两个枚举足以区分超时、断流、连接失败与上游状态码。
+			diag.ErrorKind, diag.HTTPStatus = overviewProviderErrorKind(err)
+			switch diag.ErrorKind {
+			case overviewKindTimeout:
 				code = overviewErrorTimeout
 				diag.Reason = overviewReasonDeadline
-			case errors.Is(err, context.Canceled) || ctx.Err() == context.Canceled:
+			case overviewKindCancelled:
 				diag.Reason = overviewReasonCancelled
-			case errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF):
+			case overviewKindStreamCut:
 				diag.Reason = overviewReasonStreamCut
-			case isNetworkRunError(err):
+			case overviewKindConnection:
 				diag.Reason = overviewReasonConnection
 			}
-			// 多路由失败链里每条路由的模型、provider 与原始错误都要落到日志，才能定位是哪个上游出的问题。
+			// 多路由失败链里每条路由的模型与 provider 都要落到日志，才能定位是哪个上游出的问题。
 			diag.Routes = overviewRouteFailureChain(err)
-			diag.RawError = overviewDiagnosticText(errorText(err), 600)
 			return overview.Stored{}, &overviewGenerationError{code: code, err: err, diag: diag.stop(started)}
 		}
 		if response == nil {
@@ -445,11 +467,12 @@ func (d *Dispatcher) generateOverviewSummary(
 	raw := text.String()
 	diag.OutputBytes = len(raw)
 	diag.FinishReason = finishReason
-	stored, parseErr := overview.ParseModelOutput(raw, source, facts)
+	// 严格校验失败时只做一种有限兼容降级：上游把合法 JSON 包在代码块或前后加了说明。
+	// 校验强度不变，恢复成功会记 parse_recovered，便于观察这一兼容路径的命中率。
+	stored, recovered, parseErr := overview.ParseModelOutputFlexible(raw, source, facts)
 	if parseErr != nil {
 		diag.Stage = overviewStageParse
-		diag.OutputHead = overviewDiagnosticText(raw, 160)
-		diag.RawError = overviewDiagnosticText(errorText(parseErr), 600)
+		diag.ParseKind = overview.ParseFailureKindOf(parseErr)
 		switch {
 		// 上游给了 length / max_tokens 说明正文被输出上限截断：这不是「模型写了不合规内容」，
 		// 单独记录原因，避免把它和真正的不合规输出混为一谈。
@@ -457,8 +480,8 @@ func (d *Dispatcher) generateOverviewSummary(
 			diag.Reason = overviewReasonTruncated
 		case strings.TrimSpace(raw) == "":
 			diag.Reason = overviewReasonEmptyOutput
-		case strings.Contains(parseErr.Error(), "invalid overview JSON"),
-			strings.Contains(parseErr.Error(), "unexpected trailing overview content"):
+		case diag.ParseKind == overview.ParseFailureJSONInvalid,
+			diag.ParseKind == overview.ParseFailureTrailingContent:
 			diag.Reason = overviewReasonInvalidJSON
 		default:
 			diag.Reason = overviewReasonInvalidLayout
@@ -469,5 +492,6 @@ func (d *Dispatcher) generateOverviewSummary(
 			diag: diag.stop(started),
 		}
 	}
+	diag.ParseRecovered = recovered
 	return stored, nil
 }
