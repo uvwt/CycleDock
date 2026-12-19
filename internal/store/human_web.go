@@ -166,6 +166,27 @@ func (s *Store) CountProjectDoneCards(
 	})
 }
 
+// ListProjectRecentChats 返回每个会话里当前用户本人最后一条可见消息，按该条消息时间倒序。
+// 会话范围按 project 收敛，作者范围按 sourceID 收敛：多成员工作区里看不到别人的发言。
+func (s *Store) ListProjectRecentChats(
+	ctx context.Context,
+	workspaceID, projectID, sourceID uuid.UUID,
+	limit int32,
+) ([]db.ListProjectRecentChatsRow, error) {
+	if _, err := s.GetProject(ctx, workspaceID, projectID); err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 60
+	}
+	return s.queries.ListProjectRecentChats(ctx, db.ListProjectRecentChatsParams{
+		RowLimit:    limit,
+		WorkspaceID: workspaceID,
+		ProjectID:   projectID,
+		SourceID:    sourceID,
+	})
+}
+
 func (s *Store) ListProjectSchedules(
 	ctx context.Context,
 	workspaceID, projectID uuid.UUID,

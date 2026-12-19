@@ -175,7 +175,9 @@ test("stepCircularIndex 与 stepSwitcherTab 支持首尾循环与空列表边界
   assert.equal(stepCircularIndex(2, 3, 1), 0);
   assert.equal(stepCircularIndex(0, 3, -1), 2);
 
-  assert.equal(stepSwitcherTab(QUICK_SWITCHER_TAB_ORDER, "focus", 1), "discussion");
+  // 「最近聊过」插在「焦点」后面，右方向键先到它再进讨论。
+  assert.equal(stepSwitcherTab(QUICK_SWITCHER_TAB_ORDER, "focus", 1), "recent");
+  assert.equal(stepSwitcherTab(QUICK_SWITCHER_TAB_ORDER, "recent", 1), "discussion");
   assert.equal(stepSwitcherTab(QUICK_SWITCHER_TAB_ORDER, "focus", -1), "done");
   assert.equal(stepSwitcherTab(QUICK_SWITCHER_TAB_ORDER, "done", 1), "focus");
   assert.equal(stepSwitcherTab(["focus", "todo"], "todo", 1), "focus");

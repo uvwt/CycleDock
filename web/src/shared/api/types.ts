@@ -292,6 +292,18 @@ export type CardTimelinePaged = {
   attempt_history: Attempt[];
 };
 
+/**
+ * 快速切换「最近聊过」的一行：会话 + 当前用户本人最后那条可见消息。
+ * sequence/message_id 指向 Timeline 里真实存在的事件，用来定位回原对话。
+ */
+export type RecentChat = {
+  card_id: string;
+  message_id: string;
+  sequence: number;
+  preview: string;
+  occurred_at: string;
+};
+
 export type DoneCardsPaged = {
   cards: Card[];
   total_count: number;

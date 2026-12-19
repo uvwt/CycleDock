@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
+import { formatRelativeTime } from "../../shared/lib/relative-time";
 import { toast } from "sonner";
 import { api } from "../../shared/api/client";
 import { keys, queryClient } from "../../app/query";
@@ -50,22 +51,6 @@ import {
   shouldDefaultExpandMutedDiscussions,
 } from "./discussion-sidebar-model";
 
-function formatRelativeTime(dateStr?: string) {
-  if (!dateStr) return "";
-  const date = new Date(dateStr);
-  const now = new Date();
-  const diffMs = now.getTime() - date.getTime();
-  if (Number.isNaN(diffMs)) return "";
-  const diffMins = Math.floor(diffMs / (1000 * 60));
-  const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
-  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-  if (diffMins < 5) return "刚刚";
-  if (diffMins < 60) return `${diffMins}m`;
-  if (diffHours < 24) return `${diffHours}h`;
-  if (diffDays === 1) return "昨天";
-  if (diffDays < 7) return `${diffDays}d`;
-  return `${date.getMonth() + 1}/${date.getDate()}`;
-}
 
 import { CardStatusDot, getCardVisualStatus } from "../../shared/ui/CardStatusDot";
 

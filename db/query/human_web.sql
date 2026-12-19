@@ -295,6 +295,51 @@ WHERE workspace_id = sqlc.arg(workspace_id)
   AND project_id = sqlc.arg(project_id)
   AND todo_state = 'done';
 
+-- name: ListProjectRecentChats :many
+-- 「最近聊过」：每个会话只取当前登录用户本人发出的最后一条可见消息。
+-- 本人发言在库里是 card_turns(source='human', created_by_source_id=本人) 与 events(comment) 一一对应的一条记录：
+-- 定时巡检/系统 followup 的 Turn 是 schedule/system，Agent 气泡是 message 且 actor 不是本人，
+-- Agent 跨卡写入带 source_card_id，都不会顶替排序或覆盖预览；已取消的排队输入从未真正发出，同样排除。
+-- 用 NOT EXISTS 而不是 DISTINCT ON，保持 SQLite/PostgreSQL 同一份语句可执行。
+WITH user_messages AS (
+    SELECT
+        t.card_id,
+        t.sequence AS turn_sequence,
+        t.created_at,
+        t.content,
+        e.id AS message_id,
+        e.sequence AS message_sequence
+    FROM card_turns t
+    JOIN cards c
+      ON c.workspace_id = t.workspace_id
+     AND c.id = t.card_id
+     -- 只有仍在时间线上可跳转的消息才算：消息被编辑/回退删除后 Turn 保留但 Events 已移除。
+    JOIN events e
+      ON e.workspace_id = t.workspace_id
+     AND e.id = t.source_event_id
+     AND e.event_type = 'comment'
+     AND e.source_card_id IS NULL
+    WHERE t.workspace_id = sqlc.arg(workspace_id)
+      AND c.project_id = sqlc.arg(project_id)
+      AND t.source = 'human'
+      AND t.created_by_source_id = sqlc.arg(source_id)::uuid
+      AND t.cancelled_at IS NULL
+      AND NOT EXISTS (
+        SELECT 1
+        FROM card_turns newer
+        WHERE newer.workspace_id = t.workspace_id
+          AND newer.card_id = t.card_id
+          AND newer.source = 'human'
+          AND newer.created_by_source_id = sqlc.arg(source_id)::uuid
+          AND newer.cancelled_at IS NULL
+          AND newer.sequence > t.sequence
+      )
+)
+SELECT *
+FROM user_messages
+ORDER BY created_at DESC, turn_sequence DESC
+LIMIT sqlc.arg(row_limit)::int;
+
 -- name: GetCardReadState :one
 SELECT
     COALESCE((

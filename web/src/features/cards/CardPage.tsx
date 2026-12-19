@@ -74,6 +74,8 @@ type NavigationState = {
   initialMessage?: string;
   initialDeviceTarget?: DeviceTarget | null;
   initialIdempotencyKey?: string;
+  /** 快速切换「最近聊过」带入的定位点：打开会话后回到本人那条发言。 */
+  focusMessage?: { eventID: string; sequence: number; nonce: string } | null;
 };
 
 export default function CardPage() {
@@ -1173,6 +1175,7 @@ function CardPageContent({
                 }
                 currentAttempt={detail.data.current_attempt}
                 attemptHistory={combinedAttempts}
+                focusMessage={navState?.focusMessage ?? null}
                 bottomInsetPx={composerDockHeight}
                 hasMoreBefore={hasMoreBefore}
                 loadingMoreBefore={loadingMoreBefore}
