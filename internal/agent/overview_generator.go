@@ -25,18 +25,27 @@ const defaultOverviewRefreshEvery = 60 * time.Second
 
 // overviewRouteTimeout 是单条模型路由在概要生成里的请求上限。
 //
-// 生产 19:07:40Z 那次超时的直接原因就是这里曾经沿用「回复」策略：单路由 120s、
-// 同一路由还允许重试 2 次，合计 240s，比 130s 的生成预算还长。第一条路由一挂起，
-// 第一次超时后的同路由重试就把剩余预算吃光，备用路由的 failover 一次都没得到时间，
-// 最终表现为 duration_ms 正好等于预算、output_bytes=0、error_code=timeout。
+// 历史：曾沿用「回复」策略（单路由 120s + 同路由重试 2 次，合计 240s > 130s 预算），
+// 第一条路由一挂起就把预算吃光，failover 一次都轮不到，表现为 duration_ms 正好等于
+// 预算、output_bytes=0。改成 45s 后 failover 拿得到时间了，但 2026-12-20 又暴露出
+// 相反的问题：45s 上限比首选路由的真实耗时还短，每条路由都必然被切断。
 //
-// 45s 取值依据：预算 130s 内至少要能试到两条路由（2×45s），并留给第二条路由
-// 与落库一部分余量；结构化概要的输入已由 overview.MaxModelInputBytes 限制体积。
-const overviewRouteTimeout = 45 * time.Second
+// 取值依据（实测，2026-12-20）：默认项目首选路由 deepseek-v4.1-flash(high) 在
+// 与线上同规模的结构化输入（66 条 / 8 条上下文消息 / 约 32.6 KiB）下，给出的时间是
+// 建连 376ms → 响应头 90.05s → 首字节 90.085s → 完成 90.086s，即「首个字节之前就要
+// 90 秒」。而概要请求是非流式的：在完成之前看不到任何字节，所以不能用「有没有输出」
+// 判断路由是否还活着，只能给足单条路由完成所需的时间。其余路由在 45s 内同样超时，
+// 说明上限整体偏短而不是某条路由异常。
+//
+// 因此把单路由上限抬到 100s：覆盖 90.05s 的实测首字节并留约 10s 余量，同时仍然
+// 低于回复链路的单请求上限（agentconfig.DefaultModelRequestTimeout = 120s），
+// 避免一条挂起的路由吃掉整份预算。输入体积已由 overview.MaxModelInputBytes 限制。
+const overviewRouteTimeout = 100 * time.Second
 
 // overviewGenerationTimeout 是单次概要生成的总预算。
 // 它必须大于「单路由超时 × 至少两条候选路由」，否则 failover 拿不到时间；
 // 单请求上限（回复级的 120s）在这里不再决定预算大小。
+// 取 2×100s + 40s = 240s：两次整段路由尝试之后仍留得下第三条路由的传输与落库余量。
 const overviewGenerationTimeout = 2*overviewRouteTimeout + 40*time.Second
 
 // 概要生成失败的错误码，落到快照表用于前端区分失败原因与退避。
@@ -90,9 +99,12 @@ type overviewFailureDiagnostics struct {
 	TimeoutSurface string
 	ParseKind      string
 	// ParseDetail 是 layout_field 底下的安全细分枚举，只在布局字段被拒时有值。
-	ParseDetail    string
-	DurationMS     int
-	BudgetMS       int
+	ParseDetail string
+	DurationMS  int
+	BudgetMS    int
+	// RouteBudgetMS 是单条路由这一次的上限：超时归因要能看出是「单路由上限切了」
+	// 还是「总预算耗尽了」，也要能在调参后用日志核对新上限是否生效。
+	RouteBudgetMS  int
 	InputBytes     int
 	InputTrim      string
 	InputItems     int
@@ -117,6 +129,7 @@ func (d *overviewFailureDiagnostics) logArgs() []any {
 		"reason", d.Reason,
 		"duration_ms", d.DurationMS,
 		"budget_ms", d.BudgetMS,
+		"route_budget_ms", d.RouteBudgetMS,
 		"input_bytes", d.InputBytes,
 		"input_items", d.InputItems,
 		"input_checkins", d.InputCheckins,
@@ -553,7 +566,10 @@ func (d *Dispatcher) generateOverviewSummary(
 	started := time.Now()
 	// 诊断随失败一起返回：失败时把阶段、原因、耗时、输入输出规模与路由摊进日志，替换掉过去
 	// 「只有一句公开摘要、原始 err 被丢弃」的不可归因状态。
-	diag := &overviewFailureDiagnostics{BudgetMS: int(budget / time.Millisecond)}
+	diag := &overviewFailureDiagnostics{
+		BudgetMS:      int(budget / time.Millisecond),
+		RouteBudgetMS: int(d.overviewRouteBudget() / time.Millisecond),
+	}
 
 	input := overview.BuildModelInput(source, facts, previous, time.Now())
 	// 输入体积上界：体积越大，单次结构化生成的耗时越长、越容易跑满整条预算。

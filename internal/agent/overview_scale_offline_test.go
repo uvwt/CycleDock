@@ -334,21 +334,21 @@ func msFrom(start, at time.Time) string {
 	return strconv.FormatInt(at.Sub(start).Milliseconds(), 10) + "ms"
 }
 
-// 缩时验证（不是实测模型）：生产总预算 130s → 单路由上限 min(130/2,45s)=45s；
-// 这里把总预算注入成 2s（单路由 1s，等于把 45 秒按 45:1 压缩），用本地慢服务器复现
-// 「首字节之前就慢」与「首字节早到、完整返回跨过阈值」两种形态，确认应用在阈值处切断并
-// 归类为超时，而不是把首字节当成模型已完成生成。
+// 缩时验证（不是实测模型）：单路由上限与总预算注入成 2s → 单路由 1s（按比例压缩），
+// 用本地慢服务器复现「首字节之前就慢」与「首字节早到、完整返回跨过阈值」两种形态，
+// 确认应用在阈值处切断并归类为超时，而不是把首字节当成模型已完成生成。
 func TestCompressedSlowResponseCrossesRouteBudgetThreshold(t *testing.T) {
-	if got := (&Dispatcher{}).overviewGenerationBudget(); got != 130*time.Second {
-		t.Fatalf("production generation budget=%v, want 130s", got)
+	// 默认值必须覆盖 2026-12-20 实测的首选路由首字节耗时（90.05s），否则线上会被必然切断。
+	if got := (&Dispatcher{}).overviewRouteBudget(); got <= 90*time.Second || got != overviewRouteTimeout {
+		t.Fatalf("default per-route budget=%v, must exceed the measured 90s first-byte latency and equal overviewRouteTimeout=%v", got, overviewRouteTimeout)
 	}
-	if got := (&Dispatcher{}).overviewRouteBudget(); got != 45*time.Second {
-		t.Fatalf("production per-route budget=%v, want 45s", got)
+	if got := (&Dispatcher{}).overviewGenerationBudget(); got != overviewGenerationTimeout || got < 2*overviewRouteTimeout {
+		t.Fatalf("default generation budget=%v, must stay at least 2×route=%v", got, 2*overviewRouteTimeout)
 	}
 	compressed := &Dispatcher{overviewTimeout: 2 * time.Second}
 	routeBudget := compressed.overviewRouteBudget()
 	if routeBudget != time.Second {
-		t.Fatalf("compressed per-route budget=%v, want 1s (130s→2s budget injection)", routeBudget)
+		t.Fatalf("compressed per-route budget=%v, want 1s (2s budget injection)", routeBudget)
 	}
 
 	source := syntheticProductionScaleSource(t)
@@ -364,7 +364,7 @@ func TestCompressedSlowResponseCrossesRouteBudgetThreshold(t *testing.T) {
 		{
 			name: "slow_before_headers_gets_cut_without_any_body_byte",
 			handle: func(w http.ResponseWriter, r *http.Request, release <-chan struct{}) {
-				// 生产那几次 45s 内 0 输出：响应头都没到就超时。
+				// 生产那几次在 45s 上限内 0 输出：响应头都没到就超时。
 				<-release
 			},
 		},
@@ -411,7 +411,7 @@ func TestCompressedSlowResponseCrossesRouteBudgetThreshold(t *testing.T) {
 			}, nil)
 			elapsed := time.Since(started)
 			snap := transport.snapshot()
-			t.Logf("scaled route budget=%v (production 45s at 45:1); elapsed=%v headers=%s first_byte=%s bytes_read=%d",
+			t.Logf("scaled route budget=%v (compressed 2s total budget); elapsed=%v headers=%s first_byte=%s bytes_read=%d",
 				routeBudget, elapsed, msFrom(snap.Start, snap.Headers), msFrom(snap.Start, snap.FirstByte), snap.BytesRead)
 
 			if err == nil {
@@ -629,5 +629,73 @@ func TestSyntheticProductionScaleLayoutRejectionDetail(t *testing.T) {
 	noDetail := (&overviewFailureDiagnostics{Stage: overviewStageParse, ParseKind: overview.ParseFailureItemUnknown}).logArgs()
 	if containsKey(noDetail, "parse_detail") {
 		t.Fatalf("non-layout failure must not carry parse_detail: %v", noDetail)
+	}
+}
+
+// 缩时验证（不是实测模型）：把「成立于新上限的慢响应」按同样比例压缩——
+// 单路由上限 100s 时，一次在 90s 才完成的响应属于正常；这里把总预算注入成 2s
+// （单路由 1s），假服务器在 0.85×路由上限（≈ 新口径下的 85s）才完整返回。
+// 结论应当是通过，而不是被切断：旧的 45s 上限会把这同一份响应切在半路（实测首字节 90.05s）。
+// 同时确认响应内容仍走严格校验成功。
+func TestSlowButWithinNewRouteBudgetCompletes(t *testing.T) {
+	if overviewRouteTimeout <= 90*time.Second {
+		t.Fatalf("route cap %v does not cover the measured 90s first-byte latency", overviewRouteTimeout)
+	}
+	compressed := &Dispatcher{overviewTimeout: 2 * time.Second}
+	routeBudget := compressed.overviewRouteBudget()
+	if routeBudget != time.Second {
+		t.Fatalf("compressed route budget=%v, want 1s", routeBudget)
+	}
+
+	source := syntheticProductionScaleSource(t)
+	input, payload, _ := syntheticProductionScaleInput(source)
+	facts := overview.BuildFacts(source)
+	schema := overview.OverviewOutputSchema()
+	answer := syntheticProductionScaleAnswer(input)
+	delay := 850 * time.Millisecond // ≈ 0.85×路由上限，对应新口径下的 ~85s；旧上限 45s 必然切它
+
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(delay):
+		case <-release:
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		resp, _ := json.Marshal(map[string]any{"choices": []map[string]any{{
+			"message":       map[string]any{"role": "assistant", "content": answer},
+			"finish_reason": "stop",
+		}}})
+		_, _ = w.Write(resp)
+	}))
+	defer func() {
+		close(release)
+		server.Close()
+	}()
+
+	client := modelclient.New()
+	started := time.Now()
+	completion, err := client.Complete(context.Background(), modelclient.Config{
+		BaseURL:      server.URL,
+		Model:        "slow-but-within-budget",
+		Timeout:      routeBudget,
+		OutputSchema: &modelclient.OutputSchema{Name: "response", Schema: schema, Strict: strictSchemaCompatible(schema)},
+	}, []modelclient.Message{
+		{Role: "system", Content: overview.OverviewSystemPrompt},
+		{Role: "user", Content: string(payload)},
+	}, nil)
+	elapsed := time.Since(started)
+	if err != nil {
+		t.Fatalf("a response arriving within the route budget must succeed, got %v after %v", err, elapsed)
+	}
+	t.Logf("slow response completed within budget: elapsed=%v budget=%v (compressed from %v, ~%.2fx)",
+		elapsed, routeBudget, overviewRouteTimeout, delay.Seconds()/routeBudget.Seconds())
+
+	stored, recovery, parseErr := overview.ParseModelOutputFlexible(completion.Content, source, facts)
+	if parseErr != nil {
+		t.Fatalf("slow-but-valid answer must still pass strict validation: %v", parseErr)
+	}
+	if recovery.Recovered() || len(stored.Items) != 12 || len(stored.Sections) != 3 {
+		t.Fatalf("unexpected stored shape: recovered=%v items=%d sections=%d", recovery.Recovered(), len(stored.Items), len(stored.Sections))
 	}
 }

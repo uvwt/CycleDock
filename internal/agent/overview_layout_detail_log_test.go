@@ -98,6 +98,9 @@ func TestOverviewRefreshLayoutFieldRejectionLogsSafeDetail(t *testing.T) {
 		"parse_kind=layout_field",
 		"parse_detail=unexpected_body",
 		"output_bytes=",
+		// 调参后的新时间口径要能在失败日志里直接核对：总预算 240s、单路由 100s。
+		"route_budget_ms=100000",
+		"budget_ms=240000",
 	} {
 		if !strings.Contains(log, want) {
 			t.Fatalf("failure log missing %q:\n%s", want, log)
