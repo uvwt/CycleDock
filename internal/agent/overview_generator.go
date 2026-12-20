@@ -84,6 +84,8 @@ type overviewFailureDiagnostics struct {
 	Reason         string
 	ErrorKind      string
 	HTTPStatus     int
+	ProviderReason string
+	ProviderParam  string
 	TimeoutSurface string
 	ParseKind      string
 	DurationMS     int
@@ -122,6 +124,12 @@ func (d *overviewFailureDiagnostics) logArgs() []any {
 	}
 	if d.HTTPStatus > 0 {
 		args = append(args, "http_status", d.HTTPStatus)
+	}
+	if d.ProviderReason != "" {
+		args = append(args, "provider_reason", d.ProviderReason)
+	}
+	if d.ProviderParam != "" {
+		args = append(args, "provider_param", d.ProviderParam)
 	}
 	if d.TimeoutSurface != "" {
 		args = append(args, "timeout_surface", d.TimeoutSurface)
@@ -265,20 +273,34 @@ func overviewRouteFailureChain(err error) string {
 	}
 	parts := make([]string, 0, len(multiRouteErr.Entries))
 	for _, entry := range multiRouteErr.Entries {
-		name := strings.TrimSpace(entry.Model)
-		if name == "" {
-			name = entry.RouteID.String()
-		}
-		kind, status := overviewProviderErrorKind(entry.Err)
-		if status > 0 {
-			parts = append(parts, fmt.Sprintf("route#%d %s (%s): %s=%d",
-				entry.RouteIndex, name, entry.Provider, kind, status))
-			continue
-		}
-		parts = append(parts, fmt.Sprintf("route#%d %s (%s): %s",
-			entry.RouteIndex, name, entry.Provider, kind))
+		parts = append(parts, overviewRouteFailureEntry(entry))
 	}
 	return strings.Join(parts, " | ")
+}
+
+// overviewRouteFailureEntry 把一条路由失败摊成安全枚举。
+//
+// 除了失败种类与状态码，还追加上游给出的归因类别与白名单参数名：
+// 「哪条路由拒收」与「拒收的原因类别」缺一不可——只看状态码无法区分
+// 「这条路由不支持结构化输出」和「上下文超长」。两者都只落枚举。
+func overviewRouteFailureEntry(entry RouteFailureEntry) string {
+	name := strings.TrimSpace(entry.Model)
+	if name == "" {
+		name = entry.RouteID.String()
+	}
+	kind, status := overviewProviderErrorKind(entry.Err)
+	part := fmt.Sprintf("route#%d %s (%s): %s", entry.RouteIndex, name, entry.Provider, kind)
+	if status > 0 {
+		part += fmt.Sprintf("=%d", status)
+	}
+	failure := modelclient.DescribeProviderFailure(entry.Err)
+	if failure.Category != "" {
+		part += ", provider_reason=" + string(failure.Category)
+	}
+	if failure.Param != "" {
+		part += ", provider_param=" + failure.Param
+	}
+	return part
 }
 
 // runOverviewRefresh 周期性扫描所有工作区里事实有变化的项目，增量生成首页概要快照。
@@ -568,6 +590,12 @@ func (d *Dispatcher) generateOverviewSummary(
 			// 失败枚举同时写入 error_kind/http_status：原始异常正文一律不落盘，
 			// 但这两个枚举足以区分超时、断流、连接失败与上游状态码。
 			diag.ErrorKind, diag.HTTPStatus = overviewProviderErrorKind(err)
+			// 状态码之外还要有归因类别：同样是 400，"这条路由不接受这个请求形态"
+			// 与"上下文超长"需要完全不同的处理。类别与参数名都只取白名单枚举。
+			if failure := modelclient.DescribeProviderFailure(err); failure.Category != "" {
+				diag.ProviderReason = string(failure.Category)
+				diag.ProviderParam = failure.Param
+			}
 			switch diag.ErrorKind {
 			case overviewKindTimeout:
 				code = overviewErrorTimeout
