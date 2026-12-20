@@ -699,3 +699,16 @@ func TestSlowButWithinNewRouteBudgetCompletes(t *testing.T) {
 		t.Fatalf("unexpected stored shape: recovered=%v items=%d sections=%d", recovery.Recovered(), len(stored.Items), len(stored.Sections))
 	}
 }
+
+// 不变式：生成租约必须盖住整段生成预算。否则还在正常生成的项目会被当成「租约过期」，
+// 放行第二次并发生成（手动刷新/后台扫描都可能再起一次调用），页面也会提前把忙态摘掉。
+// 2026-12-20 把预算从 130s 抬到 240s 时这条必须一起核对。
+func TestOverviewAttemptLeaseCoversGenerationBudget(t *testing.T) {
+	if overview.AttemptLease <= overviewGenerationTimeout {
+		t.Fatalf("attempt lease %v must exceed the generation budget %v", overview.AttemptLease, overviewGenerationTimeout)
+	}
+	if overview.AttemptLease <= 2*overviewRouteTimeout {
+		t.Fatalf("attempt lease %v must cover two full route attempts at %v", overview.AttemptLease, overviewRouteTimeout)
+	}
+	t.Logf("lease=%v budget=%v route=%v", overview.AttemptLease, overviewGenerationTimeout, overviewRouteTimeout)
+}

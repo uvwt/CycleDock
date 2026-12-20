@@ -37,9 +37,10 @@ const defaultOverviewRefreshEvery = 60 * time.Second
 // 判断路由是否还活着，只能给足单条路由完成所需的时间。其余路由在 45s 内同样超时，
 // 说明上限整体偏短而不是某条路由异常。
 //
-// 因此把单路由上限抬到 100s：覆盖 90.05s 的实测首字节并留约 10s 余量，同时仍然
-// 低于回复链路的单请求上限（agentconfig.DefaultModelRequestTimeout = 120s），
-// 避免一条挂起的路由吃掉整份预算。输入体积已由 overview.MaxModelInputBytes 限制。
+// 因此把单路由上限抬到 100s：覆盖 90.05s 的实测首字节并留约 10s 余量，避免一条挂起的
+// 路由吃掉整份预算。注意这里没有外部天花板：回复链路的 DefaultModelRequestTimeout
+// (120s) 只约束回复请求，概要生成不走它，单路由上限可以独立取值。
+// 输入体积已由 overview.MaxModelInputBytes 限制。
 const overviewRouteTimeout = 100 * time.Second
 
 // overviewGenerationTimeout 是单次概要生成的总预算。
