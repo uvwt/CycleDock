@@ -89,6 +89,8 @@ type overviewFailureDiagnostics struct {
 	ProviderParam  string
 	TimeoutSurface string
 	ParseKind      string
+	// ParseDetail 是 layout_field 底下的安全细分枚举，只在布局字段被拒时有值。
+	ParseDetail    string
 	DurationMS     int
 	BudgetMS       int
 	InputBytes     int
@@ -142,6 +144,9 @@ func (d *overviewFailureDiagnostics) logArgs() []any {
 	}
 	if d.ParseKind != "" {
 		args = append(args, "parse_kind", d.ParseKind)
+	}
+	if d.ParseDetail != "" {
+		args = append(args, "parse_detail", d.ParseDetail)
 	}
 	if d.FinishReason != "" {
 		args = append(args, "finish_reason", d.FinishReason)
@@ -660,6 +665,7 @@ func (d *Dispatcher) generateOverviewSummary(
 	if parseErr != nil {
 		diag.Stage = overviewStageParse
 		diag.ParseKind = overview.ParseFailureKindOf(parseErr)
+		diag.ParseDetail = overview.ParseFailureDetail(parseErr)
 		switch {
 		// 归一后的 length 覆盖上游的 length / max_tokens：正文被输出上限截断，
 		// 不是「模型写了不合规内容」，单独记录原因，避免与真正的不合规输出混为一谈。

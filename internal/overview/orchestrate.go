@@ -697,7 +697,7 @@ func validateSections(
 		}
 		width, err := validateLayoutEnum("section width", entry.Width, spec.Widths, WidthFull)
 		if err != nil {
-			return nil, err
+			return nil, layoutFieldError("section_width", err)
 		}
 		if rail {
 			// 右栏宽度由栅格固定（宽屏 330px），模型给的宽度只校验、不参与渲染。
@@ -705,28 +705,28 @@ func validateSections(
 		}
 		height, err := validateLayoutEnum("section height", entry.Height, spec.Heights, HeightNormal)
 		if err != nil {
-			return nil, err
+			return nil, layoutFieldError("section_height", err)
 		}
 		title, err := validateModelText("section title", entry.Title, maxSectionTitleRunes, true)
 		if err != nil {
-			return nil, err
+			return nil, layoutFieldError("section_title", err)
 		}
 		hint, err := sanitizeMarkdown("section hint", entry.Hint, maxSectionHintRunes, resolver)
 		if err != nil {
-			return nil, err
+			return nil, layoutFieldError("section_hint", err)
 		}
 		// 文案/指标键只属于对应组件：其他组件带上这些字段即判非法，避免借道塞入未校验文本。
 		if spec.ID != ComponentTextBlock && strings.TrimSpace(entry.Body) != "" {
-			return nil, fmt.Errorf("overview section %s does not accept body", spec.ID)
+			return nil, layoutFieldf("unexpected_body", "overview section %s does not accept body", spec.ID)
 		}
 		if spec.ID != ComponentBulletList && len(entry.Bullets) > 0 {
-			return nil, fmt.Errorf("overview section %s does not accept bullets", spec.ID)
+			return nil, layoutFieldf("unexpected_bullets", "overview section %s does not accept bullets", spec.ID)
 		}
 		if spec.ID != ComponentMetricCard && strings.TrimSpace(entry.Metric) != "" {
-			return nil, fmt.Errorf("overview section %s does not accept metric", spec.ID)
+			return nil, layoutFieldf("unexpected_metric", "overview section %s does not accept metric", spec.ID)
 		}
 		if spec.ID != ComponentProgressCard && strings.TrimSpace(entry.Progress) != "" {
-			return nil, fmt.Errorf("overview section %s does not accept progress", spec.ID)
+			return nil, layoutFieldf("unexpected_progress", "overview section %s does not accept progress", spec.ID)
 		}
 		section := LayoutSection{Component: spec.ID, Emphasis: emphasis, Width: width, Height: height, Title: title, Hint: hint}
 
@@ -734,30 +734,30 @@ func validateSections(
 		case "stats":
 			// 计数条不引用条目，也不允许动作，数量由后端实时计算。
 			if len(entry.ItemIDs) > 0 || len(entry.Actions) > 0 {
-				return nil, fmt.Errorf("overview section %s does not accept item_ids or actions", spec.ID)
+				return nil, layoutFieldf("unexpected_item_ids_or_actions", "overview section %s does not accept item_ids or actions", spec.ID)
 			}
 			out = append(out, section)
 			continue
 		case "text":
 			if len(entry.ItemIDs) > 0 || len(entry.Actions) > 0 {
-				return nil, fmt.Errorf("overview section %s does not accept item_ids or actions", spec.ID)
+				return nil, layoutFieldf("unexpected_item_ids_or_actions", "overview section %s does not accept item_ids or actions", spec.ID)
 			}
 			body, err := sanitizeMarkdown("section body", entry.Body, maxTextBlockRunes, resolver)
 			if err != nil {
-				return nil, err
+				return nil, layoutFieldError("section_body", err)
 			}
 			if body == "" {
-				return nil, fmt.Errorf("overview section %s requires body", spec.ID)
+				return nil, layoutFieldf("body_required", "overview section %s requires body", spec.ID)
 			}
 			section.Body = body
 			out = append(out, section)
 			continue
 		case "bullets":
 			if len(entry.ItemIDs) > 0 || len(entry.Actions) > 0 {
-				return nil, fmt.Errorf("overview section %s does not accept item_ids or actions", spec.ID)
+				return nil, layoutFieldf("unexpected_item_ids_or_actions", "overview section %s does not accept item_ids or actions", spec.ID)
 			}
 			if len(entry.Bullets) == 0 || len(entry.Bullets) > maxBullets {
-				return nil, fmt.Errorf("overview section %s requires 1..%d bullets", spec.ID, maxBullets)
+				return nil, layoutFieldf("bullets_count", "overview section %s requires 1..%d bullets", spec.ID, maxBullets)
 			}
 			for _, rawBullet := range entry.Bullets {
 				bullet, err := sanitizeMarkdown("bullet", rawBullet, maxBulletRunes, resolver)
@@ -765,7 +765,7 @@ func validateSections(
 					return nil, err
 				}
 				if bullet == "" {
-					return nil, fmt.Errorf("overview section %s has an empty bullet", spec.ID)
+					return nil, layoutFieldf("bullet_empty", "overview section %s has an empty bullet", spec.ID)
 				}
 				section.Bullets = append(section.Bullets, bullet)
 			}
@@ -773,32 +773,32 @@ func validateSections(
 			continue
 		case "metric":
 			if len(entry.ItemIDs) > 0 || len(entry.Actions) > 0 {
-				return nil, fmt.Errorf("overview section %s does not accept item_ids or actions", spec.ID)
+				return nil, layoutFieldf("unexpected_item_ids_or_actions", "overview section %s does not accept item_ids or actions", spec.ID)
 			}
 			key := strings.TrimSpace(entry.Metric)
 			if !isMetricKey(key) {
-				return nil, fmt.Errorf("overview section %s uses unknown metric %q", spec.ID, entry.Metric)
+				return nil, layoutFieldf("metric_key_unknown", "overview section %s uses unknown metric %q", spec.ID, entry.Metric)
 			}
 			section.Metric = key
 			out = append(out, section)
 			continue
 		case "progress":
 			if len(entry.ItemIDs) > 0 || len(entry.Actions) > 0 {
-				return nil, fmt.Errorf("overview section %s does not accept item_ids or actions", spec.ID)
+				return nil, layoutFieldf("unexpected_item_ids_or_actions", "overview section %s does not accept item_ids or actions", spec.ID)
 			}
 			key := strings.TrimSpace(entry.Progress)
 			if !isProgressKey(key) {
-				return nil, fmt.Errorf("overview section %s uses unknown progress key %q", spec.ID, entry.Progress)
+				return nil, layoutFieldf("progress_key_unknown", "overview section %s uses unknown progress key %q", spec.ID, entry.Progress)
 			}
 			section.Progress = key
 			out = append(out, section)
 			continue
 		}
 		if len(entry.ItemIDs) == 0 {
-			return nil, fmt.Errorf("overview section %s has no item_ids", spec.ID)
+			return nil, layoutFieldf("items_missing", "overview section %s has no item_ids", spec.ID)
 		}
 		if len(entry.ItemIDs) > spec.MaxItems {
-			return nil, fmt.Errorf("overview section %s exceeds %d items", spec.ID, spec.MaxItems)
+			return nil, layoutFieldf("items_over_max", "overview section %s exceeds %d items", spec.ID, spec.MaxItems)
 		}
 		for _, rawID := range entry.ItemIDs {
 			id := strings.TrimSpace(rawID)
@@ -810,10 +810,10 @@ func validateSections(
 				allowed = true
 			}
 			if !allowed {
-				return nil, fmt.Errorf("overview section %s references unknown or disallowed item %q", spec.ID, rawID)
+				return nil, layoutFieldf("item_reference", "overview section %s references unknown or disallowed item %q", spec.ID, rawID)
 			}
 			if placed[id] {
-				return nil, fmt.Errorf("overview layout references item %q more than once", rawID)
+				return nil, layoutFieldf(ParseDetailItemDuplicated, "overview layout references item %q more than once", rawID)
 			}
 			placed[id] = true
 			section.ItemIDs = append(section.ItemIDs, id)
@@ -821,7 +821,7 @@ func validateSections(
 		for _, rawAction := range entry.Actions {
 			action := strings.TrimSpace(rawAction)
 			if !containsString(spec.Actions, action) {
-				return nil, fmt.Errorf("overview section %s uses disallowed action %q", spec.ID, rawAction)
+				return nil, layoutFieldf("action_not_allowed", "overview section %s uses disallowed action %q", spec.ID, rawAction)
 			}
 			if !containsString(section.Actions, action) {
 				section.Actions = append(section.Actions, action)
@@ -830,6 +830,26 @@ func validateSections(
 		out = append(out, section)
 	}
 	return out, nil
+}
+
+// layoutFieldFailure 表示受控布局校验失败里的一个细分原因：在保持原有错误文案不变的前提下，
+// 额外带一个只含安全枚举的 detail，供诊断日志区分 layout_field 底下的具体分支。
+// 它只携带我们自己写的枚举与文案，不含模型输出片段或请求正文。
+type layoutFieldFailure struct {
+	detail  string
+	message string
+}
+
+func (e *layoutFieldFailure) Error() string { return e.message }
+
+// layoutFieldf 同 fmt.Errorf，但把失败原因归一成一个安全枚举。
+func layoutFieldf(detail, format string, args ...any) error {
+	return &layoutFieldFailure{detail: detail, message: fmt.Sprintf(format, args...)}
+}
+
+// layoutFieldError 把底层校验错误包上细分原因，错误文案保持不变。
+func layoutFieldError(detail string, err error) error {
+	return &layoutFieldFailure{detail: detail, message: err.Error()}
 }
 
 // OverviewSystemPrompt 是概要编排使用的系统指令：明确数据边界、受控组件与禁止事项。

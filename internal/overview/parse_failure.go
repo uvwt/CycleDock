@@ -74,6 +74,51 @@ func ClassifyParseFailure(err error) string {
 	return ParseFailureUnknown
 }
 
+// 布局字段被拒的细分枚举（诊断字段 parse_detail）。layout_field 这一个值底下压着十几个
+// 互不相同的拒绝分支（组件不接受的字段、要点条数、未知指标键、失效引用、动作白名单……），
+// 只记一个大枚举在线上没法定位到底哪一支。这里把它们归到闭集小枚举，
+// 取值只来自我们自己的代码，不含模型正文、模型给出的 ID 或请求内容。
+const (
+	ParseDetailSectionWidth             = "section_width"
+	ParseDetailSectionHeight            = "section_height"
+	ParseDetailSectionTitle             = "section_title"
+	ParseDetailSectionHint              = "section_hint"
+	ParseDetailSectionBody              = "section_body"
+	ParseDetailUnexpectedBody           = "unexpected_body"
+	ParseDetailUnexpectedBullets        = "unexpected_bullets"
+	ParseDetailUnexpectedMetric         = "unexpected_metric"
+	ParseDetailUnexpectedProgress       = "unexpected_progress"
+	ParseDetailUnexpectedItemsOrActions = "unexpected_item_ids_or_actions"
+	ParseDetailBodyRequired             = "body_required"
+	ParseDetailBulletsCount             = "bullets_count"
+	ParseDetailBulletEmpty              = "bullet_empty"
+	ParseDetailMetricKeyUnknown         = "metric_key_unknown"
+	ParseDetailProgressKeyUnknown       = "progress_key_unknown"
+	ParseDetailItemsMissing             = "items_missing"
+	ParseDetailItemsOverMax             = "items_over_max"
+	ParseDetailItemReference            = "item_reference"
+	ParseDetailItemDuplicated           = "item_duplicated"
+	ParseDetailActionNotAllowed         = "action_not_allowed"
+	// ParseDetailUnknown 是兜底：确实是布局字段拒绝，但没有细分标注（例如以后新增的分支）。
+	ParseDetailUnknown = "unknown"
+)
+
+// ParseFailureDetail 返回一次布局校验失败的安全细分枚举；与布局无关的失败返回空串。
+// 只读取我们自己错误类型里的闭集字段，不解析、不拼接任何模型输出文本。
+func ParseFailureDetail(err error) string {
+	if err == nil {
+		return ""
+	}
+	var failure *layoutFieldFailure
+	if errors.As(err, &failure) && failure.detail != "" {
+		return failure.detail
+	}
+	if ClassifyParseFailure(err) == ParseFailureLayoutField {
+		return ParseDetailUnknown
+	}
+	return ""
+}
+
 // ParseRecovery 描述一次「严格解析本会失败、经有界降级后接受」的结果。
 // 零值表示严格解析一次通过、没有发生任何降级。
 // Kind 只取闭集枚举：

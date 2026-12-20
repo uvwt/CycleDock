@@ -549,3 +549,85 @@ func TestLiveOverviewModelTimingProbe(t *testing.T) {
 	}
 	t.Logf("parse result: accepted items=%d sections=%d recovered=%v", len(stored.Items), len(stored.Sections), recovery.Recovered())
 }
+
+// 同规模合成输入（66 条 / 8 条上下文消息 / ~32 KiB）上的布局拒绝：修复前的线上表现是
+// parse_kind 只到 layout_field 一层，看不出到底哪一支。这里锁定两类最常见的拒绝
+// （失效引用、组件不接受的字段）都能在同等规模输入下给出安全细分枚举，且分类不放宽。
+func TestSyntheticProductionScaleLayoutRejectionDetail(t *testing.T) {
+	source := syntheticProductionScaleSource(t)
+	input, payload, _ := syntheticProductionScaleInput(source)
+	facts := overview.BuildFacts(source)
+	// 每次运行的 UUID 不同，字节数会在几十字节内浮动；这里只锁区间，不锁单次具体值。
+	if len(input.Items) != 66 || len(input.ContextMessages) != 8 || len(payload) < 32576 || len(payload) > 32726 {
+		t.Fatalf("scale fixture drifted: items=%d messages=%d bytes=%d", len(input.Items), len(input.ContextMessages), len(payload))
+	}
+	staleID := "msg:" + uuid.NewString()
+
+	render := func(section map[string]any) string {
+		body, _ := json.Marshal(map[string]any{
+			"summary": "合成概要", "items": []any{}, "routine_notes": []any{}, "sections": []any{section},
+		})
+		return string(body)
+	}
+	cases := []struct {
+		name       string
+		section    map[string]any
+		wantDetail string
+	}{
+		{
+			name: "stale_section_reference_at_production_scale",
+			section: map[string]any{
+				"component": "attention_list", "emphasis": "primary", "title": "先处理这些",
+				"item_ids": []string{staleID},
+			},
+			wantDetail: overview.ParseDetailItemReference,
+		},
+		{
+			name: "component_rejects_body_at_production_scale",
+			section: map[string]any{
+				"component": "stat_strip", "emphasis": "compact", "title": "实时计数",
+				"body": "模型硬塞的正文",
+			},
+			wantDetail: overview.ParseDetailUnexpectedBody,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := overview.ParseModelOutputFlexible(render(tc.section), source, facts)
+			if err == nil {
+				t.Fatalf("case %s must still be rejected", tc.name)
+			}
+			if kind := overview.ParseFailureKindOf(err); kind != overview.ParseFailureLayoutField {
+				t.Fatalf("parse_kind=%s, want layout_field (err=%v)", kind, err)
+			}
+			if detail := overview.ParseFailureDetail(err); detail != tc.wantDetail {
+				t.Fatalf("parse_detail=%q, want %q", detail, tc.wantDetail)
+			}
+			// 细分枚举来自闭集常量：既不是失效 ID，也不带模型写的正文。
+			detail := overview.ParseFailureDetail(err)
+			if strings.Contains(detail, staleID) || strings.Contains(detail, "模型硬塞的正文") {
+				t.Fatalf("parse_detail leaked model content: %q", detail)
+			}
+		})
+	}
+
+	// 诊断日志参数里必须是独立的安全枚举键，而不是把原始错误整段塞进去。
+	_, _, parseErr := overview.ParseModelOutputFlexible(render(map[string]any{
+		"component": "stat_strip", "emphasis": "compact", "title": "实时计数", "body": "模型硬塞的正文",
+	}), source, facts)
+	diag := &overviewFailureDiagnostics{
+		Stage:       overviewStageParse,
+		Reason:      overviewReasonInvalidLayout,
+		ParseKind:   overview.ParseFailureKindOf(parseErr),
+		ParseDetail: overview.ParseFailureDetail(parseErr),
+	}
+	args := diag.logArgs()
+	if argValue(args, "parse_detail") != overview.ParseDetailUnexpectedBody {
+		t.Fatalf("parse_detail log arg missing: %v", args)
+	}
+	// 没有细分（例如 items 未知引用）时不凭空多出这个键。
+	noDetail := (&overviewFailureDiagnostics{Stage: overviewStageParse, ParseKind: overview.ParseFailureItemUnknown}).logArgs()
+	if containsKey(noDetail, "parse_detail") {
+		t.Fatalf("non-layout failure must not carry parse_detail: %v", noDetail)
+	}
+}
