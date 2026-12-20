@@ -39,6 +39,9 @@ const (
 	// modelFinishReasonKey 透传上游结束原因：调用方据此区分正常结束、被输出上限截断或内容过滤。
 	// 它只是响应元数据，不改变 ADK Turn 的完成语义。
 	modelFinishReasonKey = "cycledock.model_finish_reason"
+	// modelTransportObservationsKey 透传本次调用里每次实际请求尝试的传输形态摘要。
+	// 只有后台生成（概要）会填；它只含形态枚举与数字，供成功与失败两条路径共用。
+	modelTransportObservationsKey = "cycledock.model_transport_observations"
 
 	// 按 quarter-token（1/4 token）为最小单位累加字符权重：
 	// - ASCII 字符约 4 字符 ≈ 1 token（权重 1）
@@ -160,10 +163,11 @@ type adkRouteModel struct {
 	// 但增量一律不转发给任何人，只为能观测「上游在出结果之前有没有在出字节」。
 	// 回复链路不开启：那里需要增量去做实时渲染。
 	backgroundStream bool
-	// streamProgress 记录最近一次后台流式调用的累计观测（只有数字，不含正文）。
-	streamProgressMu sync.Mutex
-	streamProgress   modelclient.StreamProgress
-	streamProgressOK bool
+	// transportObservations 记录最近一次 GenerateContent 里每次实际请求尝试的脱敏观测。
+	// 必须是列表而不是单值：切路由后先前那一路「收到过块」是判断上游行为的关键证据，
+	// 只留最后一路会把它抹掉。
+	transportMu           sync.Mutex
+	transportObservations []routeTransportObservation
 
 	mu                    sync.Mutex
 	modelCalls            int
@@ -375,44 +379,47 @@ func (m *adkRouteModel) withStreamingBackground() *adkRouteModel {
 	return m
 }
 
-// recordStreamProgress 接收模型客户端上报的流式观测。
-// 块数与字节数取最后一次累计值，首块耗时只在第一次回调里取值并保留下来：
-// 它回答的是「等了多久才等到第一个字节」，后续回调不该把它清零。
-func (m *adkRouteModel) recordStreamProgress(progress modelclient.StreamProgress) {
+// routeTransportObservation 把一次实际请求尝试的观测绑到它所属的路由序号上。
+// 只含路由序号、形态枚举与数字，不含正文、凭证或思考内容。
+type routeTransportObservation struct {
+	RouteIndex  int
+	Observation modelclient.TransportObservation
+}
+
+// recordTransportObservation 追加一条观测。列表在一次 GenerateContent 内累计，
+// 不做「新请求覆盖旧值」：覆盖会让「上一路其实收到过块」这个事实消失。
+func (m *adkRouteModel) recordTransportObservation(routeIndex int, observation modelclient.TransportObservation) {
 	if m == nil {
 		return
 	}
-	m.streamProgressMu.Lock()
-	if !m.streamProgressOK {
-		m.streamProgress = progress
-	} else {
-		m.streamProgress.Chunks = progress.Chunks
-		m.streamProgress.Bytes = progress.Bytes
-	}
-	m.streamProgressOK = true
-	m.streamProgressMu.Unlock()
+	m.transportMu.Lock()
+	m.transportObservations = append(m.transportObservations, routeTransportObservation{
+		RouteIndex:  routeIndex,
+		Observation: observation,
+	})
+	m.transportMu.Unlock()
 }
 
-// lastStreamProgress 返回最近一次后台流式调用的观测；第二个返回值表示确实发生过流式调用。
-// 「流式调用发生了但一块数据都没收到」是最关键的一种事实，必须能表达，所以单独返回 bool。
-func (m *adkRouteModel) lastStreamProgress() (modelclient.StreamProgress, bool) {
-	if m == nil {
-		return modelclient.StreamProgress{}, false
-	}
-	m.streamProgressMu.Lock()
-	defer m.streamProgressMu.Unlock()
-	return m.streamProgress, m.streamProgressOK
-}
-
-// resetStreamProgress 在每次路由尝试前清零，避免把上一条路由的观测算到下一条头上。
-func (m *adkRouteModel) resetStreamProgress() {
+// startTransportSession 在每次 GenerateContent 开始时清空观测，
+// 这样调用方读到的永远是「本次调用」的完整尝试序列，不会混进上一次调用的残留。
+func (m *adkRouteModel) startTransportSession() {
 	if m == nil {
 		return
 	}
-	m.streamProgressMu.Lock()
-	m.streamProgress = modelclient.StreamProgress{}
-	m.streamProgressOK = false
-	m.streamProgressMu.Unlock()
+	m.transportMu.Lock()
+	m.transportObservations = nil
+	m.transportMu.Unlock()
+}
+
+// lastTransportObservations 返回本次调用已经发生的全部尝试观测（按发生顺序）。
+// 成功与失败都会走到这里，所以两种路径都能按这些安全字段判断传输形态。
+func (m *adkRouteModel) lastTransportObservations() []routeTransportObservation {
+	if m == nil {
+		return nil
+	}
+	m.transportMu.Lock()
+	defer m.transportMu.Unlock()
+	return append([]routeTransportObservation(nil), m.transportObservations...)
 }
 
 func (m *adkRouteModel) canFailOverRejectedRoute(step, routeCount int) bool {
@@ -488,6 +495,8 @@ func (m *adkRouteModel) GenerateContent(
 	stream bool,
 ) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
+		// 观测按「本次调用」计：先清空，避免混进上一次调用的残留。
+		m.startTransportSession()
 		messages, tools, err := adkRequestToModelClientWithMedia(
 			ctx,
 			req,
@@ -596,9 +605,12 @@ func (m *adkRouteModel) GenerateContent(
 				if m.backgroundStream {
 					// 空回调只用于打开流式：没有它请求体就是 stream=false，
 					// 上游完成前不会给我们任何字节，也就无从判断「在算」还是「挂了」。
-					m.resetStreamProgress()
 					config.OnTextDelta = func(string) {}
-					config.OnStreamProgress = m.recordStreamProgress
+					// 每次实际尝试都单独上报一次，包括重试与降级重发。
+					routeIndex := i
+					config.OnTransportObserved = func(observation modelclient.TransportObservation) {
+						m.recordTransportObservation(routeIndex, observation)
+					}
 				}
 
 				requestCtx, cancel := context.WithCancel(ctx)
@@ -650,6 +662,13 @@ func (m *adkRouteModel) GenerateContent(
 					response.UsageMetadata = usageMetadata
 					response.ModelVersion = strings.TrimSpace(matchedRoute.Model)
 					response.CustomMetadata = buildModelResponseMetadata(matchedRoute, usageSource, completion.FinishReason)
+					// 成功路径也要能识别传输形态：否则「这次成功到底是流式收到了块还是走了 JSON 回退」
+					// 就永远查不到，而这两种情况对超时策略的含义完全相反。
+					if m.backgroundStream {
+						if summary := transportObservationSummary(m.lastTransportObservations()); summary != "" {
+							response.CustomMetadata[modelTransportObservationsKey] = summary
+						}
+					}
 
 					m.storeActiveRouteIndex(i)
 					m.recordTurnReasoning(routeKey, completion)

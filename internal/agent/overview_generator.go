@@ -118,12 +118,10 @@ type overviewFailureDiagnostics struct {
 	// TrimmedItems 是 items 改写清单超过上限被截断的条数（仅降级成功路径有值）。
 	TrimmedItems int
 	Routes       string
-	// StreamAttempted 表示这次失败确实发生在一次流式请求里；StreamChunks 是收到的数据块数。
-	// 「流式下收到 0 块」是一个关键事实：说明上游在出结果之前完全没有字节，
-	// 那就不能用「静默多久」来区分「还在算」与「已经死了」，只能继续用总时长上限。
-	StreamAttempted    bool
-	StreamChunks       int
-	StreamFirstChunkMS int
+	// Transport 是本次生成里每次实际请求尝试的传输形态摘要（脱敏：只有路由序号、
+	// 形态枚举与块数/首块耗时这类数字，不含正文、凭证或思考内容）。
+	// 它要能分开四种情况：没拿到响应、上游拒收、JSON 回退（不支持流式）、SSE 零块或有块。
+	Transport string
 }
 
 // logArgs 把诊断摊成 slog 的键值对；nil 诊断返回空，调用方可以无条件拼接。
@@ -156,8 +154,8 @@ func (d *overviewFailureDiagnostics) logArgs() []any {
 	if d.ProviderParam != "" {
 		args = append(args, "provider_param", d.ProviderParam)
 	}
-	if d.StreamAttempted {
-		args = append(args, "stream_chunks", d.StreamChunks, "stream_first_chunk_ms", d.StreamFirstChunkMS)
+	if d.Transport != "" {
+		args = append(args, "transport_attempts", d.Transport)
 	}
 	if d.TimeoutSurface != "" {
 		args = append(args, "timeout_surface", d.TimeoutSurface)
@@ -527,6 +525,13 @@ func (d *Dispatcher) generateProjectOverview(
 			},
 		}
 	}
+	if recovery != nil && !recovery.ParseRecovered && recovery.Transport != "" {
+		// 成功路径也要留下一次传输形态：这既是「刷新确实成功过」的直接证据，
+		// 也是判断「上游在出结果之前有没有在出字节」的正样本。每个项目每次生成只一行。
+		args := []any{"workspace_id", workspaceID, "project_id", projectID}
+		args = append(args, recovery.logArgs()...)
+		d.logger.Info("Overview generation transport observed", args...)
+	}
 	if recovery != nil && recovery.ParseRecovered {
 		// 兼容降级救回了一次输出：这是值得观测的异常成功，记一条 Info（不含任何原始文本），
 		// 普通成功不会走到这里，所以不会给正常路径增加日志。
@@ -667,13 +672,9 @@ func (d *Dispatcher) generateOverviewSummary(
 			case overviewKindConnection:
 				diag.Reason = overviewReasonConnection
 			}
-			// 流式观测：走到这里说明这次尝试确实发过流式请求。
-			// 只有数字，不含任何正文；用来判断能否把超时从总时长改成静默超时。
-			if progress, ok := llm.lastStreamProgress(); ok {
-				diag.StreamAttempted = true
-				diag.StreamChunks = progress.Chunks
-				diag.StreamFirstChunkMS = int(progress.FirstChunkLatency / time.Millisecond)
-			}
+			// 每次实际尝试的传输形态：包括切路由之前那几路，只取最后一路会把前面「收到过块」
+			// 这个关键证据抹掉。失败路径与成功路径都用同一份摘要。
+			diag.Transport = transportObservationSummary(llm.lastTransportObservations())
 			// 多路由失败链里每条路由的模型与 provider 都要落到日志，才能定位是哪个上游出的问题。
 			diag.Routes = overviewRouteFailureChain(err)
 			return overview.Stored{}, nil, &overviewGenerationError{code: code, err: err, diag: diag.stop(started)}
@@ -699,6 +700,7 @@ func (d *Dispatcher) generateOverviewSummary(
 	// 之后仍走同一套严格校验，强度不变；恢复成功时返回一份只含安全枚举的诊断，由调用方记录该事件。
 	stored, recovery, parseErr := overview.ParseModelOutputFlexible(raw, source, facts)
 	if parseErr != nil {
+		diag.Transport = transportObservationSummary(llm.lastTransportObservations())
 		diag.Stage = overviewStageParse
 		diag.ParseKind = overview.ParseFailureKindOf(parseErr)
 		diag.ParseDetail = overview.ParseFailureDetail(parseErr)
@@ -722,8 +724,13 @@ func (d *Dispatcher) generateOverviewSummary(
 		}
 	}
 	if !recovery.Recovered() {
-		// 普通成功不产生任何日志，避免正常路径刷屏。
-		return stored, nil, nil
+		// 普通成功不带降级诊断，但要把传输形态带回去：否则「这次成功是流式收到了块，
+		// 还是走了 JSON 回退」就永远查不到，而这两种情况对超时策略的含义完全相反。
+		diag.Transport = transportObservationSummary(llm.lastTransportObservations())
+		if diag.Transport == "" {
+			return stored, nil, nil
+		}
+		return stored, diag.stop(started), nil
 	}
 	// 降级救回/有界截断后成功也必须留下证据，不能当普通成功：否则生产上无法观测
 	// 命中了哪种降级。这里只写枚举与规模（parse_kind 是降级类型，trimmed_items 是截断条数）。
