@@ -48,6 +48,18 @@ type Config struct {
 	OnTextDelta func(string)
 	// OnToolCall 接收当前调用的累计参数快照；回调只用于临时预览，不提前执行工具。
 	OnToolCall func(ToolCall)
+	// OnStreamProgress 仅在流式请求下回调：上报已收到的数据块数与字节数，以及首块耗时。
+	// 它只回答「上游在出结果之前有没有在出字节」，不携带任何正文，调用方也只许记录数字。
+	OnStreamProgress func(StreamProgress)
+}
+
+// StreamProgress 是一次流式请求的累计观测值。
+// Chunks 是已收到的数据块数；Bytes 是这些块的原始字节合计；
+// FirstChunkLatency 只在第一次回调里非零，表示从发出请求到首个数据块的耗时。
+type StreamProgress struct {
+	Chunks            int
+	Bytes             int64
+	FirstChunkLatency time.Duration
 }
 
 // OutputSchema 是模型输出的 JSON Schema 契约，与工具参数 Schema 独立。
@@ -937,6 +949,7 @@ func (c *Client) Complete(
 			request.Header.Set("Authorization", "Bearer "+config.APIKey)
 		}
 
+		requestStartedAt := time.Now()
 		response, err := c.httpClient.Do(request)
 		if err != nil {
 			return Completion{}, fmt.Errorf("model request: %w", err)
@@ -945,7 +958,18 @@ func (c *Client) Complete(
 		if stream &&
 			response.StatusCode >= 200 && response.StatusCode < 300 &&
 			strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
-			completion, streamErr := readChatStream(response.Body, config.OnTextDelta, config.OnToolCall)
+			// 首块耗时按「从发出请求算起」上报：等响应头的时间也是真实等待的一部分。
+			var onProgress func(StreamProgress)
+			if config.OnStreamProgress != nil {
+				report := config.OnStreamProgress
+				onProgress = func(progress StreamProgress) {
+					if progress.Chunks == 1 {
+						progress.FirstChunkLatency = time.Since(requestStartedAt)
+					}
+					report(progress)
+				}
+			}
+			completion, streamErr := readChatStream(response.Body, config.OnTextDelta, config.OnToolCall, onProgress)
 			response.Body.Close()
 			return completion, streamErr
 		}

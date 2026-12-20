@@ -7,6 +7,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"time"
 )
 
 type chatStreamDelta struct {
@@ -35,7 +36,13 @@ type chatStreamDelta struct {
 
 // Chat Completions tool call arguments arrive in fragments, indexed by call.
 // We assemble them only inside the current Run; raw fragments are never durable.
-func readChatStream(reader io.Reader, onDelta func(string), onToolCall func(ToolCall)) (Completion, error) {
+func readChatStream(
+	reader io.Reader,
+	onDelta func(string),
+	onToolCall func(ToolCall),
+	onProgress func(StreamProgress),
+) (Completion, error) {
+	startedAt := time.Now()
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 64<<10), int(maxResponseBytes))
 	var bytesRead int64
@@ -46,6 +53,9 @@ func readChatStream(reader io.Reader, onDelta func(string), onToolCall func(Tool
 	calls := make(map[int]*ToolCall)
 	var usage *TokenUsage
 	var responseModel string
+	// chunks/bytes 只用于观测「上游在出结果之前到底有没有字节」，不含任何正文内容。
+	var chunks int
+	var chunkBytes int64
 	var finishReason string
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -67,6 +77,15 @@ func readChatStream(reader io.Reader, onDelta func(string), onToolCall func(Tool
 		var packet chatStreamDelta
 		if err := json.Unmarshal([]byte(data), &packet); err != nil {
 			return Completion{}, fmt.Errorf("%w: chat stream data: %v", ErrMalformedResponse, err)
+		}
+		if onProgress != nil {
+			chunks++
+			chunkBytes += int64(len(data))
+			progress := StreamProgress{Chunks: chunks, Bytes: chunkBytes}
+			if chunks == 1 {
+				progress.FirstChunkLatency = time.Since(startedAt)
+			}
+			onProgress(progress)
 		}
 		if modelName := strings.TrimSpace(packet.Model); modelName != "" {
 			responseModel = modelName

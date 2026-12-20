@@ -118,6 +118,12 @@ type overviewFailureDiagnostics struct {
 	// TrimmedItems 是 items 改写清单超过上限被截断的条数（仅降级成功路径有值）。
 	TrimmedItems int
 	Routes       string
+	// StreamAttempted 表示这次失败确实发生在一次流式请求里；StreamChunks 是收到的数据块数。
+	// 「流式下收到 0 块」是一个关键事实：说明上游在出结果之前完全没有字节，
+	// 那就不能用「静默多久」来区分「还在算」与「已经死了」，只能继续用总时长上限。
+	StreamAttempted    bool
+	StreamChunks       int
+	StreamFirstChunkMS int
 }
 
 // logArgs 把诊断摊成 slog 的键值对；nil 诊断返回空，调用方可以无条件拼接。
@@ -149,6 +155,9 @@ func (d *overviewFailureDiagnostics) logArgs() []any {
 	}
 	if d.ProviderParam != "" {
 		args = append(args, "provider_param", d.ProviderParam)
+	}
+	if d.StreamAttempted {
+		args = append(args, "stream_chunks", d.StreamChunks, "stream_first_chunk_ms", d.StreamFirstChunkMS)
 	}
 	if d.TimeoutSurface != "" {
 		args = append(args, "timeout_surface", d.TimeoutSurface)
@@ -613,6 +622,9 @@ func (d *Dispatcher) generateOverviewSummary(
 	// 后台生成不能沿用「回复」策略（单路由 120s + 同路由重试 2 次）；
 	// 单条路由一个远小于总预算的请求上限、且不重试，才留得下 failover 的余量。
 	llm = llm.withSingleAttemptProfile(d.overviewRouteBudget())
+	// 后台生成改走流式：只为能观测「上游在出结果之前有没有在出字节」。
+	// 增量不转发给任何人，正文仍按聚合结果做同一套严格校验。
+	llm = llm.withStreamingBackground()
 	request := &model.LLMRequest{
 		Config: &genai.GenerateContentConfig{
 			ResponseMIMEType:   "application/json",
@@ -654,6 +666,13 @@ func (d *Dispatcher) generateOverviewSummary(
 				diag.Reason = overviewReasonStreamCut
 			case overviewKindConnection:
 				diag.Reason = overviewReasonConnection
+			}
+			// 流式观测：走到这里说明这次尝试确实发过流式请求。
+			// 只有数字，不含任何正文；用来判断能否把超时从总时长改成静默超时。
+			if progress, ok := llm.lastStreamProgress(); ok {
+				diag.StreamAttempted = true
+				diag.StreamChunks = progress.Chunks
+				diag.StreamFirstChunkMS = int(progress.FirstChunkLatency / time.Millisecond)
 			}
 			// 多路由失败链里每条路由的模型与 provider 都要落到日志，才能定位是哪个上游出的问题。
 			diag.Routes = overviewRouteFailureChain(err)

@@ -156,6 +156,14 @@ type adkRouteModel struct {
 	routeRejectionsFailover bool
 	sharedActiveIndex       *atomic.Int32
 	ownActiveIndexSlot      atomic.Int32
+	// backgroundStream 让后台生成（概要与元数据）改走流式请求：请求体带 stream=true，
+	// 但增量一律不转发给任何人，只为能观测「上游在出结果之前有没有在出字节」。
+	// 回复链路不开启：那里需要增量去做实时渲染。
+	backgroundStream bool
+	// streamProgress 记录最近一次后台流式调用的累计观测（只有数字，不含正文）。
+	streamProgressMu sync.Mutex
+	streamProgress   modelclient.StreamProgress
+	streamProgressOK bool
 
 	mu                    sync.Mutex
 	modelCalls            int
@@ -353,6 +361,60 @@ func (m *adkRouteModel) withSingleAttemptProfile(timeout time.Duration) *adkRout
 //
 // 只在后台生成策略下、且确实还有没试过的路由时成立。这里不重试原路由：
 // 同一条路由对同一份请求体的拒收是确定性的，重试只会重复失败。
+// withStreamingBackground 让这条模型实例的后台生成改走流式请求。
+//
+// 目的是拿事实，不是改语义：概要请求目前是非流式的，完成前一个字节都没有，
+// 于是单路由超时只能按「总时长」定，分不清「还在算」与「已经死了」。
+// 走流式后，只要上游出字节我们就能观测到；但增量本身不进任何前端事件、
+// 也不改变最终正文的聚合结果，所以这个开关只影响请求形态与可观测性。
+func (m *adkRouteModel) withStreamingBackground() *adkRouteModel {
+	if m == nil {
+		return nil
+	}
+	m.backgroundStream = true
+	return m
+}
+
+// recordStreamProgress 接收模型客户端上报的流式观测。
+// 块数与字节数取最后一次累计值，首块耗时只在第一次回调里取值并保留下来：
+// 它回答的是「等了多久才等到第一个字节」，后续回调不该把它清零。
+func (m *adkRouteModel) recordStreamProgress(progress modelclient.StreamProgress) {
+	if m == nil {
+		return
+	}
+	m.streamProgressMu.Lock()
+	if !m.streamProgressOK {
+		m.streamProgress = progress
+	} else {
+		m.streamProgress.Chunks = progress.Chunks
+		m.streamProgress.Bytes = progress.Bytes
+	}
+	m.streamProgressOK = true
+	m.streamProgressMu.Unlock()
+}
+
+// lastStreamProgress 返回最近一次后台流式调用的观测；第二个返回值表示确实发生过流式调用。
+// 「流式调用发生了但一块数据都没收到」是最关键的一种事实，必须能表达，所以单独返回 bool。
+func (m *adkRouteModel) lastStreamProgress() (modelclient.StreamProgress, bool) {
+	if m == nil {
+		return modelclient.StreamProgress{}, false
+	}
+	m.streamProgressMu.Lock()
+	defer m.streamProgressMu.Unlock()
+	return m.streamProgress, m.streamProgressOK
+}
+
+// resetStreamProgress 在每次路由尝试前清零，避免把上一条路由的观测算到下一条头上。
+func (m *adkRouteModel) resetStreamProgress() {
+	if m == nil {
+		return
+	}
+	m.streamProgressMu.Lock()
+	m.streamProgress = modelclient.StreamProgress{}
+	m.streamProgressOK = false
+	m.streamProgressMu.Unlock()
+}
+
 func (m *adkRouteModel) canFailOverRejectedRoute(step, routeCount int) bool {
 	return m != nil && m.routeRejectionsFailover && step+1 < routeCount
 }
@@ -531,6 +593,13 @@ func (m *adkRouteModel) GenerateContent(
 			var routeErr error
 			for requestAttempt := 0; requestAttempt < m.requestAttempts(); requestAttempt++ {
 				config.OutputSchema = outputSchema
+				if m.backgroundStream {
+					// 空回调只用于打开流式：没有它请求体就是 stream=false，
+					// 上游完成前不会给我们任何字节，也就无从判断「在算」还是「挂了」。
+					m.resetStreamProgress()
+					config.OnTextDelta = func(string) {}
+					config.OnStreamProgress = m.recordStreamProgress
+				}
 
 				requestCtx, cancel := context.WithCancel(ctx)
 				stopped := false
