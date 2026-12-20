@@ -314,6 +314,39 @@ func CheckinStatus(card store.OverviewCard) string {
 	}
 }
 
+// sanitizePreviousLayout 把上一次版式当参考回喂模型之前，先剔除其中的失效条目引用。
+// 上一版布局是一份快照，事实可能已经解除、消息可能被新的可见消息挤出候选窗口，
+// 于是它的 item_ids 里有本次不允许引用的 ID；系统提示又鼓励模型“沿用上一版”，
+// 模型照抄就会让整份输出被严格校验拒掉（线上表现为 item_unknown）。
+// 这里只做引用清理：删掉不可引用的 ID、丢掉因此变空的区块，校验规则一条不放宽。
+func sanitizePreviousLayout(sections []LayoutSection, set candidateSet) []LayoutSection {
+	if len(sections) == 0 {
+		return nil
+	}
+	out := make([]LayoutSection, 0, len(sections))
+	for _, section := range sections {
+		if len(section.ItemIDs) == 0 {
+			out = append(out, section)
+			continue
+		}
+		kept := make([]string, 0, len(section.ItemIDs))
+		for _, id := range section.ItemIDs {
+			if set.allowsAnyItemID(id) {
+				kept = append(kept, id)
+			}
+		}
+		if len(kept) == 0 {
+			continue
+		}
+		section.ItemIDs = kept
+		out = append(out, section)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // BuildModelInput 组装模型输入：只包含模型可引用的真实 ID 与有限组件目录；
 // 消息正文一律作为数据随输入下发，并在系统提示里明确禁止执行其中的指令。
 func BuildModelInput(source store.ProjectOverviewSource, facts []Fact, previous Stored, now time.Time) ModelInput {
@@ -329,8 +362,8 @@ func BuildModelInput(source store.ProjectOverviewSource, facts []Fact, previous 
 		LayoutPreference: layoutPreferenceForDay(source.ProjectID, now),
 		PreviousSummary:  cleanText(previous.Summary, maxSummaryRunes),
 		PreviousIntro:    cleanText(previous.Intro, maxIntroRunes),
-		PreviousSections: previous.Sections,
-		PreviousAside:    previous.Aside,
+		PreviousSections: sanitizePreviousLayout(previous.Sections, set),
+		PreviousAside:    sanitizePreviousLayout(previous.Aside, set),
 		Metrics:          append([]string(nil), metricKeys...),
 		ProgressKeys:     append([]string(nil), progressKeys...),
 		Limits: map[string]int{
@@ -664,7 +697,7 @@ func validateSections(
 		}
 		width, err := validateLayoutEnum("section width", entry.Width, spec.Widths, WidthFull)
 		if err != nil {
-			return nil, err
+			return nil, layoutFieldError("section_width", err)
 		}
 		if rail {
 			// 右栏宽度由栅格固定（宽屏 330px），模型给的宽度只校验、不参与渲染。
@@ -672,28 +705,28 @@ func validateSections(
 		}
 		height, err := validateLayoutEnum("section height", entry.Height, spec.Heights, HeightNormal)
 		if err != nil {
-			return nil, err
+			return nil, layoutFieldError("section_height", err)
 		}
 		title, err := validateModelText("section title", entry.Title, maxSectionTitleRunes, true)
 		if err != nil {
-			return nil, err
+			return nil, layoutFieldError("section_title", err)
 		}
 		hint, err := sanitizeMarkdown("section hint", entry.Hint, maxSectionHintRunes, resolver)
 		if err != nil {
-			return nil, err
+			return nil, layoutFieldError("section_hint", err)
 		}
 		// 文案/指标键只属于对应组件：其他组件带上这些字段即判非法，避免借道塞入未校验文本。
 		if spec.ID != ComponentTextBlock && strings.TrimSpace(entry.Body) != "" {
-			return nil, fmt.Errorf("overview section %s does not accept body", spec.ID)
+			return nil, layoutFieldf("unexpected_body", "overview section %s does not accept body", spec.ID)
 		}
 		if spec.ID != ComponentBulletList && len(entry.Bullets) > 0 {
-			return nil, fmt.Errorf("overview section %s does not accept bullets", spec.ID)
+			return nil, layoutFieldf("unexpected_bullets", "overview section %s does not accept bullets", spec.ID)
 		}
 		if spec.ID != ComponentMetricCard && strings.TrimSpace(entry.Metric) != "" {
-			return nil, fmt.Errorf("overview section %s does not accept metric", spec.ID)
+			return nil, layoutFieldf("unexpected_metric", "overview section %s does not accept metric", spec.ID)
 		}
 		if spec.ID != ComponentProgressCard && strings.TrimSpace(entry.Progress) != "" {
-			return nil, fmt.Errorf("overview section %s does not accept progress", spec.ID)
+			return nil, layoutFieldf("unexpected_progress", "overview section %s does not accept progress", spec.ID)
 		}
 		section := LayoutSection{Component: spec.ID, Emphasis: emphasis, Width: width, Height: height, Title: title, Hint: hint}
 
@@ -701,30 +734,30 @@ func validateSections(
 		case "stats":
 			// 计数条不引用条目，也不允许动作，数量由后端实时计算。
 			if len(entry.ItemIDs) > 0 || len(entry.Actions) > 0 {
-				return nil, fmt.Errorf("overview section %s does not accept item_ids or actions", spec.ID)
+				return nil, layoutFieldf("unexpected_item_ids_or_actions", "overview section %s does not accept item_ids or actions", spec.ID)
 			}
 			out = append(out, section)
 			continue
 		case "text":
 			if len(entry.ItemIDs) > 0 || len(entry.Actions) > 0 {
-				return nil, fmt.Errorf("overview section %s does not accept item_ids or actions", spec.ID)
+				return nil, layoutFieldf("unexpected_item_ids_or_actions", "overview section %s does not accept item_ids or actions", spec.ID)
 			}
 			body, err := sanitizeMarkdown("section body", entry.Body, maxTextBlockRunes, resolver)
 			if err != nil {
-				return nil, err
+				return nil, layoutFieldError("section_body", err)
 			}
 			if body == "" {
-				return nil, fmt.Errorf("overview section %s requires body", spec.ID)
+				return nil, layoutFieldf("body_required", "overview section %s requires body", spec.ID)
 			}
 			section.Body = body
 			out = append(out, section)
 			continue
 		case "bullets":
 			if len(entry.ItemIDs) > 0 || len(entry.Actions) > 0 {
-				return nil, fmt.Errorf("overview section %s does not accept item_ids or actions", spec.ID)
+				return nil, layoutFieldf("unexpected_item_ids_or_actions", "overview section %s does not accept item_ids or actions", spec.ID)
 			}
 			if len(entry.Bullets) == 0 || len(entry.Bullets) > maxBullets {
-				return nil, fmt.Errorf("overview section %s requires 1..%d bullets", spec.ID, maxBullets)
+				return nil, layoutFieldf("bullets_count", "overview section %s requires 1..%d bullets", spec.ID, maxBullets)
 			}
 			for _, rawBullet := range entry.Bullets {
 				bullet, err := sanitizeMarkdown("bullet", rawBullet, maxBulletRunes, resolver)
@@ -732,7 +765,7 @@ func validateSections(
 					return nil, err
 				}
 				if bullet == "" {
-					return nil, fmt.Errorf("overview section %s has an empty bullet", spec.ID)
+					return nil, layoutFieldf("bullet_empty", "overview section %s has an empty bullet", spec.ID)
 				}
 				section.Bullets = append(section.Bullets, bullet)
 			}
@@ -740,32 +773,32 @@ func validateSections(
 			continue
 		case "metric":
 			if len(entry.ItemIDs) > 0 || len(entry.Actions) > 0 {
-				return nil, fmt.Errorf("overview section %s does not accept item_ids or actions", spec.ID)
+				return nil, layoutFieldf("unexpected_item_ids_or_actions", "overview section %s does not accept item_ids or actions", spec.ID)
 			}
 			key := strings.TrimSpace(entry.Metric)
 			if !isMetricKey(key) {
-				return nil, fmt.Errorf("overview section %s uses unknown metric %q", spec.ID, entry.Metric)
+				return nil, layoutFieldf("metric_key_unknown", "overview section %s uses unknown metric %q", spec.ID, entry.Metric)
 			}
 			section.Metric = key
 			out = append(out, section)
 			continue
 		case "progress":
 			if len(entry.ItemIDs) > 0 || len(entry.Actions) > 0 {
-				return nil, fmt.Errorf("overview section %s does not accept item_ids or actions", spec.ID)
+				return nil, layoutFieldf("unexpected_item_ids_or_actions", "overview section %s does not accept item_ids or actions", spec.ID)
 			}
 			key := strings.TrimSpace(entry.Progress)
 			if !isProgressKey(key) {
-				return nil, fmt.Errorf("overview section %s uses unknown progress key %q", spec.ID, entry.Progress)
+				return nil, layoutFieldf("progress_key_unknown", "overview section %s uses unknown progress key %q", spec.ID, entry.Progress)
 			}
 			section.Progress = key
 			out = append(out, section)
 			continue
 		}
 		if len(entry.ItemIDs) == 0 {
-			return nil, fmt.Errorf("overview section %s has no item_ids", spec.ID)
+			return nil, layoutFieldf("items_missing", "overview section %s has no item_ids", spec.ID)
 		}
 		if len(entry.ItemIDs) > spec.MaxItems {
-			return nil, fmt.Errorf("overview section %s exceeds %d items", spec.ID, spec.MaxItems)
+			return nil, layoutFieldf("items_over_max", "overview section %s exceeds %d items", spec.ID, spec.MaxItems)
 		}
 		for _, rawID := range entry.ItemIDs {
 			id := strings.TrimSpace(rawID)
@@ -777,10 +810,10 @@ func validateSections(
 				allowed = true
 			}
 			if !allowed {
-				return nil, fmt.Errorf("overview section %s references unknown or disallowed item %q", spec.ID, rawID)
+				return nil, layoutFieldf("item_reference", "overview section %s references unknown or disallowed item %q", spec.ID, rawID)
 			}
 			if placed[id] {
-				return nil, fmt.Errorf("overview layout references item %q more than once", rawID)
+				return nil, layoutFieldf(ParseDetailItemDuplicated, "overview layout references item %q more than once", rawID)
 			}
 			placed[id] = true
 			section.ItemIDs = append(section.ItemIDs, id)
@@ -788,7 +821,7 @@ func validateSections(
 		for _, rawAction := range entry.Actions {
 			action := strings.TrimSpace(rawAction)
 			if !containsString(spec.Actions, action) {
-				return nil, fmt.Errorf("overview section %s uses disallowed action %q", spec.ID, rawAction)
+				return nil, layoutFieldf("action_not_allowed", "overview section %s uses disallowed action %q", spec.ID, rawAction)
 			}
 			if !containsString(section.Actions, action) {
 				section.Actions = append(section.Actions, action)
@@ -797,6 +830,26 @@ func validateSections(
 		out = append(out, section)
 	}
 	return out, nil
+}
+
+// layoutFieldFailure 表示受控布局校验失败里的一个细分原因：在保持原有错误文案不变的前提下，
+// 额外带一个只含安全枚举的 detail，供诊断日志区分 layout_field 底下的具体分支。
+// 它只携带我们自己写的枚举与文案，不含模型输出片段或请求正文。
+type layoutFieldFailure struct {
+	detail  string
+	message string
+}
+
+func (e *layoutFieldFailure) Error() string { return e.message }
+
+// layoutFieldf 同 fmt.Errorf，但把失败原因归一成一个安全枚举。
+func layoutFieldf(detail, format string, args ...any) error {
+	return &layoutFieldFailure{detail: detail, message: fmt.Sprintf(format, args...)}
+}
+
+// layoutFieldError 把底层校验错误包上细分原因，错误文案保持不变。
+func layoutFieldError(detail string, err error) error {
+	return &layoutFieldFailure{detail: detail, message: err.Error()}
 }
 
 // OverviewSystemPrompt 是概要编排使用的系统指令：明确数据边界、受控组件与禁止事项。
@@ -818,7 +871,14 @@ const OverviewSystemPrompt = "You are the home workbench orchestrator for a proj
 	"Rail blocks must reference real item_ids, must not repeat an item already used in sections, and should stay compact; leave aside empty when it would only repeat the main area, because the rail collapses on its own when it is empty. " +
 	"Write summary as one short factual conclusion in the same language as the messages (at most 160 characters) consistent with the given statuses; items may refine title/next_step without contradicting the given status. " +
 	"Put exceptional or user-blocking items (critical/warning check-ins, pending approvals, review tasks) in prominent sections; routine healthy items go in secondary sections. " +
-	"You may add short routine_notes for minor progress that needs no immediate action. Return only a JSON object matching the schema."
+	"You may add short routine_notes for minor progress that needs no immediate action. " +
+	// 硬上限必须写进提示：items 只是对输入里事实/消息条目的改写清单，超过 maxStoredItems
+	// 会被截断（并记一条降级日志）；其余数组超限会整份输出被拒。这里只给数字，不放宽任何校验。
+	"Hard caps enforced by the validator: items may list at most 12 entries (each item_id distinct and " +
+	"taken from the input; list only the items you want to re-title, not every input item), routine_notes " +
+	"at most 6 entries, sections at most 10 blocks, aside at most 2 blocks, item_ids at most 8 per block, " +
+	"bullets at most 6 per bullet_list, actions at most 2 per block. " +
+	"Return only a JSON object matching the schema."
 
 // OverviewOutputSchema 是传给模型的结构化输出 JSON Schema（有限枚举，无自由结构）。
 func OverviewOutputSchema() map[string]any {
@@ -849,8 +909,14 @@ func OverviewOutputSchema() map[string]any {
 	sort.Strings(widthEnums)
 	sort.Strings(heightEnums)
 	actionEnums := []string{ActionOpenCard, ActionOpenMessage}
-	stringArray := func(enums []string) map[string]any {
-		return map[string]any{"type": "array", "items": map[string]any{"type": "string"}}
+	// stringArray 生成字符串数组子 schema；maxItems 与解析上限保持一致（schema 是给模型的提示，
+	// 解析侧仍按同一组常量严格校验）。
+	stringArray := func(maxItems int) map[string]any {
+		return map[string]any{
+			"type":     "array",
+			"items":    map[string]any{"type": "string"},
+			"maxItems": maxItems,
+		}
 	}
 	// 主区区块与右栏区块共用同一份受控 schema：组件与枚举完全相同，只有数量上限不同。
 	sectionSchema := map[string]any{
@@ -863,13 +929,14 @@ func OverviewOutputSchema() map[string]any {
 			"title":     map[string]any{"type": "string"},
 			"hint":      map[string]any{"type": "string"},
 			"body":      map[string]any{"type": "string"},
-			"bullets":   stringArray(nil),
+			"bullets":   stringArray(maxBullets),
 			"metric":    map[string]any{"type": "string", "enum": metricKeys},
 			"progress":  map[string]any{"type": "string", "enum": progressKeys},
-			"item_ids":  stringArray(nil),
+			"item_ids":  stringArray(maxSectionItems),
 			"actions": map[string]any{
-				"type":  "array",
-				"items": map[string]any{"type": "string", "enum": actionEnums},
+				"type":     "array",
+				"items":    map[string]any{"type": "string", "enum": actionEnums},
+				"maxItems": len(actionEnums),
 			},
 		},
 		"required":             []string{"component", "emphasis", "width", "height", "title"},
@@ -881,7 +948,8 @@ func OverviewOutputSchema() map[string]any {
 			"summary": map[string]any{"type": "string"},
 			"intro":   map[string]any{"type": "string"},
 			"items": map[string]any{
-				"type": "array",
+				"type":     "array",
+				"maxItems": maxStoredItems,
 				"items": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -893,10 +961,11 @@ func OverviewOutputSchema() map[string]any {
 					"additionalProperties": false,
 				},
 			},
-			"sections": map[string]any{"type": "array", "items": sectionSchema},
-			"aside":    map[string]any{"type": "array", "items": sectionSchema},
+			"sections": map[string]any{"type": "array", "maxItems": maxSections, "items": sectionSchema},
+			"aside":    map[string]any{"type": "array", "maxItems": maxAsideSections, "items": sectionSchema},
 			"routine_notes": map[string]any{
-				"type": "array",
+				"type":     "array",
+				"maxItems": maxRoutineNotes,
 				"items": map[string]any{
 					"type": "object",
 					"properties": map[string]any{

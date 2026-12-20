@@ -909,3 +909,95 @@ func TestBuildModelInputBoundariesAndPromptInjectionContainment(t *testing.T) {
 		t.Fatalf("schema must not expose html/url fields: %s", encoded)
 	}
 }
+
+// 上一版版式是快照：事实解除、卡片重开、消息条目被事实条目取代之后，
+// 里面的 item_ids 可能已经不在本次候选集合内。模型会被提示“沿用上一版”，
+// 照抄失效 ID 就会让整份输出被严格校验拒掉（线上表现是 item_unknown，整次生成白跑）。
+// 这里锁定两点：回喂给模型的参考只含本次可引用的 ID；解析校验一条都不放宽。
+func TestBuildModelInputSanitizesStalePreviousLayoutReferences(t *testing.T) {
+	now := time.Date(2026, 12, 20, 2, 40, 0, 0, time.UTC)
+	alert := newCard("ongoing", "active", "磁盘巡检")
+	alert.Health = "critical"
+	alert.LastCheckinAt = now.Add(-time.Hour)
+	discussion := newCard("discussion", "active", "首页方案讨论")
+	discussion.Messages = []store.OverviewMessage{{
+		EventID: uuid.New(), Sequence: 3, AuthorKind: "human", AuthorName: "人", Content: "什么时候上线？",
+	}}
+	source := newSource(alert, discussion)
+	facts := BuildFacts(source)
+
+	base := BuildModelInput(source, facts, Stored{}, now)
+	if len(base.Items) < 2 {
+		t.Fatalf("expected factual candidates, got %+v", base.Items)
+	}
+	validA, validB := base.Items[0].ItemID, base.Items[1].ItemID
+	staleMessage := idPrefixMessage + uuid.New().String()
+	staleCheckin := idPrefixCheckin + uuid.New().String()
+
+	previous := Stored{
+		Summary: "上次结论",
+		Intro:   "上次导语",
+		Sections: []LayoutSection{
+			{Component: "attention_list", Title: "先处理这些", ItemIDs: []string{staleMessage, validA}},
+			{Component: "running_list", Title: "正在执行", ItemIDs: []string{staleCheckin}},
+			{Component: "stat_strip", Title: "实时计数"},
+			{Component: "timeline", Title: "今天的进展", ItemIDs: []string{validB}},
+		},
+		Aside: []LayoutSection{{Component: "aside_note", Title: "右栏提示", ItemIDs: []string{staleMessage}}},
+	}
+
+	input := BuildModelInput(source, facts, previous, now)
+	if len(input.PreviousSections) != 3 {
+		t.Fatalf("expected 3 surviving previous sections, got %+v", input.PreviousSections)
+	}
+	if ids := input.PreviousSections[0].ItemIDs; len(ids) != 1 || ids[0] != validA {
+		t.Fatalf("stale message reference must be dropped, kept: %+v", ids)
+	}
+	if input.PreviousSections[1].Component != "stat_strip" || len(input.PreviousSections[1].ItemIDs) != 0 {
+		t.Fatalf("block whose items all went stale must be dropped: %+v", input.PreviousSections[1])
+	}
+	if input.PreviousAside != nil {
+		t.Fatalf("aside referencing only stale ids must be dropped: %+v", input.PreviousAside)
+	}
+	// 参考上下文里再也不该出现失效 ID。
+	encoded := mustJSONNoT(input)
+	if strings.Contains(encoded, staleMessage) || strings.Contains(encoded, staleCheckin) {
+		t.Fatalf("stale references leaked into model input: %s", encoded)
+	}
+	// 原始快照不被就地改写（下一步还要用它判断指纹与展示）。
+	if len(previous.Sections[0].ItemIDs) != 2 || previous.Aside[0].ItemIDs[0] != staleMessage {
+		t.Fatalf("previous stored layout must not be mutated: %+v", previous)
+	}
+
+	// 校验不放宽，且两类失败点仍分得开：
+	// 区块引用失效 ID → layout_field；items 里改写失效 ID → item_unknown（线上 20:41 就是后者）。
+	rawSection := mustJSON(t, map[string]any{
+		"summary":       "概览",
+		"items":         []any{},
+		"routine_notes": []any{},
+		"sections": []any{
+			map[string]any{"component": "attention_list", "title": "先处理这些", "emphasis": "primary", "item_ids": []string{staleMessage}},
+		},
+	})
+	if _, err := ParseModelOutput(rawSection, source, facts); err == nil || ParseFailureKindOf(err) != ParseFailureLayoutField {
+		t.Fatalf("stale section reference must be rejected as layout_field, got %v", err)
+	}
+	rawItems := mustJSON(t, map[string]any{
+		"summary": "概览",
+		"items": []any{
+			map[string]any{"item_id": staleMessage, "title": "旧消息改写", "next_step": "等下一条消息"},
+		},
+		"routine_notes": []any{},
+		"sections": []any{
+			map[string]any{"component": "stat_strip", "title": "实时计数"},
+		},
+	})
+	if _, err := ParseModelOutput(rawItems, source, facts); err == nil || ParseFailureKindOf(err) != ParseFailureItemUnknown {
+		t.Fatalf("stale item rewrite must be rejected as item_unknown, got %v", err)
+	}
+
+	again := BuildModelInput(source, facts, previous, now)
+	if !reflect.DeepEqual(input, again) {
+		t.Fatalf("sanitized previous context must be stable across builds")
+	}
+}

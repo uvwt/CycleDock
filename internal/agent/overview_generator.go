@@ -14,6 +14,7 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/uvwt/CycleDock/internal/domain"
+	"github.com/uvwt/CycleDock/internal/modelauth"
 	"github.com/uvwt/CycleDock/internal/modelclient"
 	"github.com/uvwt/CycleDock/internal/overview"
 	"github.com/uvwt/CycleDock/internal/store"
@@ -24,18 +25,28 @@ const defaultOverviewRefreshEvery = 60 * time.Second
 
 // overviewRouteTimeout 是单条模型路由在概要生成里的请求上限。
 //
-// 生产 19:07:40Z 那次超时的直接原因就是这里曾经沿用「回复」策略：单路由 120s、
-// 同一路由还允许重试 2 次，合计 240s，比 130s 的生成预算还长。第一条路由一挂起，
-// 第一次超时后的同路由重试就把剩余预算吃光，备用路由的 failover 一次都没得到时间，
-// 最终表现为 duration_ms 正好等于预算、output_bytes=0、error_code=timeout。
+// 历史：曾沿用「回复」策略（单路由 120s + 同路由重试 2 次，合计 240s > 130s 预算），
+// 第一条路由一挂起就把预算吃光，failover 一次都轮不到，表现为 duration_ms 正好等于
+// 预算、output_bytes=0。改成 45s 后 failover 拿得到时间了，但 2026-12-20 又暴露出
+// 相反的问题：45s 上限比首选路由的真实耗时还短，每条路由都必然被切断。
 //
-// 45s 取值依据：预算 130s 内至少要能试到两条路由（2×45s），并留给第二条路由
-// 与落库一部分余量；结构化概要的输入已由 overview.MaxModelInputBytes 限制体积。
-const overviewRouteTimeout = 45 * time.Second
+// 取值依据（实测，2026-12-20）：默认项目首选路由 deepseek-v4.1-flash(high) 在
+// 与线上同规模的结构化输入（66 条 / 8 条上下文消息 / 约 32.6 KiB）下，给出的时间是
+// 建连 376ms → 响应头 90.05s → 首字节 90.085s → 完成 90.086s，即「首个字节之前就要
+// 90 秒」。而概要请求是非流式的：在完成之前看不到任何字节，所以不能用「有没有输出」
+// 判断路由是否还活着，只能给足单条路由完成所需的时间。其余路由在 45s 内同样超时，
+// 说明上限整体偏短而不是某条路由异常。
+//
+// 因此把单路由上限抬到 100s：覆盖 90.05s 的实测首字节并留约 10s 余量，避免一条挂起的
+// 路由吃掉整份预算。注意这里没有外部天花板：回复链路的 DefaultModelRequestTimeout
+// (120s) 只约束回复请求，概要生成不走它，单路由上限可以独立取值。
+// 输入体积已由 overview.MaxModelInputBytes 限制。
+const overviewRouteTimeout = 100 * time.Second
 
 // overviewGenerationTimeout 是单次概要生成的总预算。
 // 它必须大于「单路由超时 × 至少两条候选路由」，否则 failover 拿不到时间；
 // 单请求上限（回复级的 120s）在这里不再决定预算大小。
+// 取 2×100s + 40s = 240s：两次整段路由尝试之后仍留得下第三条路由的传输与落库余量。
 const overviewGenerationTimeout = 2*overviewRouteTimeout + 40*time.Second
 
 // 概要生成失败的错误码，落到快照表用于前端区分失败原因与退避。
@@ -84,10 +95,17 @@ type overviewFailureDiagnostics struct {
 	Reason         string
 	ErrorKind      string
 	HTTPStatus     int
+	ProviderReason string
+	ProviderParam  string
 	TimeoutSurface string
 	ParseKind      string
-	DurationMS     int
-	BudgetMS       int
+	// ParseDetail 是 layout_field 底下的安全细分枚举，只在布局字段被拒时有值。
+	ParseDetail string
+	DurationMS  int
+	BudgetMS    int
+	// RouteBudgetMS 是单条路由这一次的上限：超时归因要能看出是「单路由上限切了」
+	// 还是「总预算耗尽了」，也要能在调参后用日志核对新上限是否生效。
+	RouteBudgetMS  int
 	InputBytes     int
 	InputTrim      string
 	InputItems     int
@@ -97,7 +115,9 @@ type overviewFailureDiagnostics struct {
 	OutputBytes    int
 	FinishReason   string
 	ParseRecovered bool
-	Routes         string
+	// TrimmedItems 是 items 改写清单超过上限被截断的条数（仅降级成功路径有值）。
+	TrimmedItems int
+	Routes       string
 }
 
 // logArgs 把诊断摊成 slog 的键值对；nil 诊断返回空，调用方可以无条件拼接。
@@ -110,6 +130,7 @@ func (d *overviewFailureDiagnostics) logArgs() []any {
 		"reason", d.Reason,
 		"duration_ms", d.DurationMS,
 		"budget_ms", d.BudgetMS,
+		"route_budget_ms", d.RouteBudgetMS,
 		"input_bytes", d.InputBytes,
 		"input_items", d.InputItems,
 		"input_checkins", d.InputCheckins,
@@ -123,6 +144,12 @@ func (d *overviewFailureDiagnostics) logArgs() []any {
 	if d.HTTPStatus > 0 {
 		args = append(args, "http_status", d.HTTPStatus)
 	}
+	if d.ProviderReason != "" {
+		args = append(args, "provider_reason", d.ProviderReason)
+	}
+	if d.ProviderParam != "" {
+		args = append(args, "provider_param", d.ProviderParam)
+	}
 	if d.TimeoutSurface != "" {
 		args = append(args, "timeout_surface", d.TimeoutSurface)
 	}
@@ -132,11 +159,17 @@ func (d *overviewFailureDiagnostics) logArgs() []any {
 	if d.ParseKind != "" {
 		args = append(args, "parse_kind", d.ParseKind)
 	}
+	if d.ParseDetail != "" {
+		args = append(args, "parse_detail", d.ParseDetail)
+	}
 	if d.FinishReason != "" {
 		args = append(args, "finish_reason", d.FinishReason)
 	}
 	if d.ParseRecovered {
 		args = append(args, "parse_recovered", true)
+	}
+	if d.TrimmedItems > 0 {
+		args = append(args, "trimmed_items", d.TrimmedItems)
 	}
 	if d.Routes != "" {
 		args = append(args, "routes", d.Routes)
@@ -194,6 +227,12 @@ const (
 	overviewKindProviderErr = "provider_error"
 	overviewKindRouteWarn   = "route_unavailable"
 	overviewKindStorage     = "storage"
+	// overviewKindRouteCapacity 表示这条路由因上下文容量被跳过或判超限（发请求前拒绝，或上游
+	// 明确报上下文过长）。它和超时、HTTP 400 拒收是不同性质，不能再混进 unknown。
+	overviewKindRouteCapacity = "route_capacity"
+	// overviewKindRouteCredential 表示这条路由的模型订阅凭据不可用（未连接/需重新连接/刷新失败），
+	// 请求根本没发出去；生产上若出现，应去修凭据而不是重试或加预算。
+	overviewKindRouteCredential = "route_credential"
 
 	// 超时口径：error_kind=timeout 只说明「请求阶段没拿到响应」，
 	// 但「单条路由到期后还有预算可切路由」与「总预算已经耗尽、failover 无从下手」
@@ -240,6 +279,13 @@ func overviewProviderErrorKind(err error) (string, int) {
 		return overviewKindHTTPStatus, apiErr.StatusCode
 	}
 	switch {
+	// 容量与凭据失败要单独归类：它们和「上游拒收」「超时」需要完全不同的处理，
+	// 以前都掉进 unknown，生产上无法区分「grok 路由被容量跳过」与真正的未知错误。
+	case errors.Is(err, ErrRouteContextCapacityExceeded), errors.Is(err, ErrRouteContextCapacityUnknown):
+		return overviewKindRouteCapacity, 0
+	case errors.Is(err, modelauth.ErrNotConnected), errors.Is(err, modelauth.ErrReauthRequired),
+		errors.Is(err, modelauth.ErrUnavailable), errors.Is(err, modelauth.ErrCredentialRefresh):
+		return overviewKindRouteCredential, 0
 	case isTimeoutRunError(err):
 		return overviewKindTimeout, 0
 	case errors.Is(err, context.Canceled):
@@ -265,20 +311,34 @@ func overviewRouteFailureChain(err error) string {
 	}
 	parts := make([]string, 0, len(multiRouteErr.Entries))
 	for _, entry := range multiRouteErr.Entries {
-		name := strings.TrimSpace(entry.Model)
-		if name == "" {
-			name = entry.RouteID.String()
-		}
-		kind, status := overviewProviderErrorKind(entry.Err)
-		if status > 0 {
-			parts = append(parts, fmt.Sprintf("route#%d %s (%s): %s=%d",
-				entry.RouteIndex, name, entry.Provider, kind, status))
-			continue
-		}
-		parts = append(parts, fmt.Sprintf("route#%d %s (%s): %s",
-			entry.RouteIndex, name, entry.Provider, kind))
+		parts = append(parts, overviewRouteFailureEntry(entry))
 	}
 	return strings.Join(parts, " | ")
+}
+
+// overviewRouteFailureEntry 把一条路由失败摊成安全枚举。
+//
+// 除了失败种类与状态码，还追加上游给出的归因类别与白名单参数名：
+// 「哪条路由拒收」与「拒收的原因类别」缺一不可——只看状态码无法区分
+// 「这条路由不支持结构化输出」和「上下文超长」。两者都只落枚举。
+func overviewRouteFailureEntry(entry RouteFailureEntry) string {
+	name := strings.TrimSpace(entry.Model)
+	if name == "" {
+		name = entry.RouteID.String()
+	}
+	kind, status := overviewProviderErrorKind(entry.Err)
+	part := fmt.Sprintf("route#%d %s (%s): %s", entry.RouteIndex, name, entry.Provider, kind)
+	if status > 0 {
+		part += fmt.Sprintf("=%d", status)
+	}
+	failure := modelclient.DescribeProviderFailure(entry.Err)
+	if failure.Category != "" {
+		part += ", provider_reason=" + string(failure.Category)
+	}
+	if failure.Param != "" {
+		part += ", provider_param=" + failure.Param
+	}
+	return part
 }
 
 // runOverviewRefresh 周期性扫描所有工作区里事实有变化的项目，增量生成首页概要快照。
@@ -507,7 +567,10 @@ func (d *Dispatcher) generateOverviewSummary(
 	started := time.Now()
 	// 诊断随失败一起返回：失败时把阶段、原因、耗时、输入输出规模与路由摊进日志，替换掉过去
 	// 「只有一句公开摘要、原始 err 被丢弃」的不可归因状态。
-	diag := &overviewFailureDiagnostics{BudgetMS: int(budget / time.Millisecond)}
+	diag := &overviewFailureDiagnostics{
+		BudgetMS:      int(budget / time.Millisecond),
+		RouteBudgetMS: int(d.overviewRouteBudget() / time.Millisecond),
+	}
 
 	input := overview.BuildModelInput(source, facts, previous, time.Now())
 	// 输入体积上界：体积越大，单次结构化生成的耗时越长、越容易跑满整条预算。
@@ -568,6 +631,12 @@ func (d *Dispatcher) generateOverviewSummary(
 			// 失败枚举同时写入 error_kind/http_status：原始异常正文一律不落盘，
 			// 但这两个枚举足以区分超时、断流、连接失败与上游状态码。
 			diag.ErrorKind, diag.HTTPStatus = overviewProviderErrorKind(err)
+			// 状态码之外还要有归因类别：同样是 400，"这条路由不接受这个请求形态"
+			// 与"上下文超长"需要完全不同的处理。类别与参数名都只取白名单枚举。
+			if failure := modelclient.DescribeProviderFailure(err); failure.Category != "" {
+				diag.ProviderReason = string(failure.Category)
+				diag.ProviderParam = failure.Param
+			}
 			switch diag.ErrorKind {
 			case overviewKindTimeout:
 				code = overviewErrorTimeout
@@ -607,12 +676,13 @@ func (d *Dispatcher) generateOverviewSummary(
 	raw := text.String()
 	diag.OutputBytes = len(raw)
 	diag.FinishReason = finishReason
-	// 严格校验失败时只做一种有限兼容降级：上游把合法 JSON 包在代码块或前后加了说明。
-	// 校验强度不变；恢复成功时返回一份只含安全枚举的诊断，由调用方记录该事件。
-	stored, recoveryKind, parseErr := overview.ParseModelOutputFlexible(raw, source, facts)
+	// 严格校验失败时只做有限的、有界的降级（剥代码块/说明包装；items 改写清单超上限截到前 12 条），
+	// 之后仍走同一套严格校验，强度不变；恢复成功时返回一份只含安全枚举的诊断，由调用方记录该事件。
+	stored, recovery, parseErr := overview.ParseModelOutputFlexible(raw, source, facts)
 	if parseErr != nil {
 		diag.Stage = overviewStageParse
 		diag.ParseKind = overview.ParseFailureKindOf(parseErr)
+		diag.ParseDetail = overview.ParseFailureDetail(parseErr)
 		switch {
 		// 归一后的 length 覆盖上游的 length / max_tokens：正文被输出上限截断，
 		// 不是「模型写了不合规内容」，单独记录原因，避免与真正的不合规输出混为一谈。
@@ -632,15 +702,16 @@ func (d *Dispatcher) generateOverviewSummary(
 			diag: diag.stop(started),
 		}
 	}
-	if recoveryKind == "" {
+	if !recovery.Recovered() {
 		// 普通成功不产生任何日志，避免正常路径刷屏。
 		return stored, nil, nil
 	}
-	// 恢复成功也必须留下证据：否则「兼容降级命中过多少次」在生产上无法观测。
-	// 这里只写枚举与规模，parse_kind 是被恢复的那次严格校验的失败点。
+	// 降级救回/有界截断后成功也必须留下证据，不能当普通成功：否则生产上无法观测
+	// 命中了哪种降级。这里只写枚举与规模（parse_kind 是降级类型，trimmed_items 是截断条数）。
 	diag.Stage = overviewStageParse
 	diag.Reason = overviewReasonRecoveredOutput
-	diag.ParseKind = recoveryKind
+	diag.ParseKind = recovery.Kind
+	diag.TrimmedItems = recovery.TrimmedItems
 	diag.ParseRecovered = true
 	return stored, diag.stop(started), nil
 }

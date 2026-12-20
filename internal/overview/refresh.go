@@ -14,7 +14,11 @@ var ErrModelUnavailable = errors.New("overview: 当前工作区没有可用的�
 // AttemptLease 是一次「本次生成已开始」租约的存活上限。
 // 它必须大于单次生成预算（否则还在正常生成就会被当成过期，放行第二次调用），
 // 又要短到能让进程崩溃留下的残值在一个窗口内自动回收。
-const AttemptLease = 3 * time.Minute
+//
+// 2026-12-20：单次生成预算按实测首字节耗时（90.05s）重新标定为 240s（见
+// internal/agent 的 overviewGenerationTimeout），租约随之从 3 分钟抬到 5 分钟，
+// 保持「租约必须盖住整段预算」这条不变式，留 60s 余量。
+const AttemptLease = 5 * time.Minute
 
 // 最近一次生成尝试的结果枚举；成功会清空 error_code，失败则写入具体错误码。
 const (
