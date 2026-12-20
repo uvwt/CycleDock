@@ -510,3 +510,232 @@ func TestOverviewRefresh_BackgroundPipelineAndFallbacks(t *testing.T) {
 		t.Fatalf("other workspace project counts or summary leaked: %+v", otherView)
 	}
 }
+
+// 真实链路验收：生成 → 校验 → 保存 → 重新打开读到新概要。
+// 每次渲染都重新连库读取事实与快照（不复用内存对象），因此能验证"关掉页面再打开"看到的到底是什么。
+// 三种展示状态分开断言：
+//  1. 程序兜底：没有可用 AI 快照时（生成中/失败），摘要与布局全部来自程序事实；
+//  2. 真实 AI：生成成功并落库后重开，读到这次生成的时间与模型文案，布局来源是 ai；
+//  3. 旧缓存：事实再变之后，库里的旧 AI 记录仍可查到（=最近一次成功可识别），但页面不再展示它。
+func TestOverviewRefresh_ReloadAfterSaveSeparatesAIStaleCacheAndProgramFallback(t *testing.T) {
+	dataStore, pool := newAgentIntegrationStore(t)
+	ctx := context.Background()
+
+	workspace, err := dataStore.CreateWorkspace(ctx, "Overview Reload WS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	human, err := dataStore.CreateSource(ctx, workspace.ID, domain.SourceKindHuman, "Human")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentSource, err := dataStore.CreateSource(ctx, workspace.ID, domain.SourceKindCycleAgent, "Cycle Agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := dataStore.CreateProject(ctx, workspace.ID, "重开验证项目", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	probe := &overviewModelProbe{mode: "ok"}
+	modelHTTP := newOverviewModelServer(t, probe)
+	defer modelHTTP.Close()
+	if _, err := dataStore.SaveAgentSettings(ctx, workspace.ID, testRunnerSettings(modelHTTP.URL, "overview-model")); err != nil {
+		t.Fatalf("save agent settings: %v", err)
+	}
+
+	// 一张异常定时卡 + 一张有可见消息的讨论卡。
+	alertCard, err := dataStore.CreateOngoingCard(ctx, workspace.ID, project.ID, human.ID, "磁盘巡检", "检查磁盘", uuid.NullUUID{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertOverviewCheckin(t, pool, workspace.ID, alertCard.ID, agentSource.ID, "critical")
+	discussionCard, err := dataStore.CreateDiscussion(ctx, workspace.ID, project.ID, human.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE cards SET title = $3 WHERE workspace_id = $1 AND id = $2`, workspace.ID, discussionCard.ID, "首页方案讨论"); err != nil {
+		t.Fatalf("title discussion: %v", err)
+	}
+	insertOverviewComment(t, pool, workspace.ID, discussionCard.ID, human.ID, "这个方案什么时候能上线？")
+
+	dispatcher := NewDispatcher(dataStore, modelclient.New(), slog.New(slog.NewTextHandler(io.Discard, nil)), DispatcherConfig{})
+	eventsAfterSetup := countAllEvents(t, pool)
+
+	// 0) 还没有任何成功快照：程序兜底，且不冒充 AI 内容。
+	initial := renderOverviewForTest(t, dataStore, workspace.ID, project.ID)
+	if initial.State != overview.StateGenerating || initial.SummarySource != overview.SummarySourceProgram ||
+		initial.Layout.Source != overview.LayoutSourceProgram || initial.GeneratedAt != nil {
+		t.Fatalf("state before any generation must be program fallback: %+v", initial)
+	}
+
+	// 1) 生成 → 校验 → 保存；随后重新读库，必须读到这次的新概要。
+	dispatcher.refreshOverviews(ctx)
+	if probe.callCount() != 1 {
+		t.Fatalf("expected exactly 1 model call, got %d", probe.callCount())
+	}
+	if after := countAllEvents(t, pool); after != eventsAfterSetup {
+		t.Fatalf("overview generation must not write events, %d -> %d", eventsAfterSetup, after)
+	}
+	reopened := renderOverviewForTest(t, dataStore, workspace.ID, project.ID)
+	if reopened.State != overview.StateReady || reopened.SummarySource != overview.SummarySourceAI ||
+		reopened.Layout.Source != overview.LayoutSourceAI || reopened.GeneratedAt == nil {
+		t.Fatalf("reopened view must be the freshly saved AI overview: %+v", reopened)
+	}
+	if !strings.Contains(reopened.Summary, "AI 概要：") {
+		t.Fatalf("AI summary text must come from the model answer, got %q", reopened.Summary)
+	}
+	if reopened.GeneratedAt.Before(time.Now().Add(-5 * time.Minute)) {
+		t.Fatalf("generated_at must be this run, got %v", reopened.GeneratedAt)
+	}
+	saved, err := dataStore.GetProjectOverviewSnapshot(ctx, workspace.ID, project.ID)
+	if err != nil {
+		t.Fatalf("reload snapshot: %v", err)
+	}
+	if saved.GeneratedAt.IsZero() || !saved.AttemptStartedAt.IsZero() || saved.ErrorCode != "" {
+		t.Fatalf("successful save must leave a finished, error-free snapshot: %+v", saved)
+	}
+	if saved.ComputedFingerprint == "" || saved.Summary == "" || saved.LayoutJSON == "" {
+		t.Fatalf("snapshot must persist fingerprint/summary/layout: %+v", saved)
+	}
+	lastSuccess := saved.GeneratedAt
+
+	// 2) 旧缓存：事实又变了（新消息进来）。旧 AI 记录留在库里可查，但页面退回程序事实。
+	insertOverviewComment(t, pool, workspace.ID, discussionCard.ID, human.ID, "补充一下，明早能上吗？")
+	stale := renderOverviewForTest(t, dataStore, workspace.ID, project.ID)
+	if stale.State != overview.StateOutdated || stale.SummarySource != overview.SummarySourceProgram ||
+		stale.Layout.Source != overview.LayoutSourceProgram || stale.GeneratedAt != nil {
+		t.Fatalf("changed facts must retire the stale AI overview: %+v", stale)
+	}
+	if strings.Contains(stale.Summary, "AI 概要：") || stale.Summary == reopened.Summary {
+		t.Fatalf("stale AI summary must not be displayed as current: %q", stale.Summary)
+	}
+	staleSnapshot, err := dataStore.GetProjectOverviewSnapshot(ctx, workspace.ID, project.ID)
+	if err != nil {
+		t.Fatalf("reload stale snapshot: %v", err)
+	}
+	if !staleSnapshot.GeneratedAt.Equal(lastSuccess) || staleSnapshot.Summary == "" {
+		t.Fatalf("last successful generation must stay readable while facts moved on: %+v", staleSnapshot)
+	}
+
+	// 3) 上游失败：刷新终态入库，页面仍是程序兜底，且不改写"最近一次成功"的记录。
+	eventsBeforeFailure := countAllEvents(t, pool)
+	probe.setMode("error")
+	dispatcher.refreshOverviews(ctx)
+	failed := renderOverviewForTest(t, dataStore, workspace.ID, project.ID)
+	if failed.ErrorCode == "" || failed.SummarySource != overview.SummarySourceProgram ||
+		failed.Layout.Source != overview.LayoutSourceProgram || failed.GeneratedAt != nil {
+		t.Fatalf("failed refresh must report an error code and fall back to program facts: %+v", failed)
+	}
+	// 已有成功记录时，失败只加失败终态，状态仍是"过期"，不是"从未生成"。
+	if failed.State != overview.StateOutdated || failed.Refreshing {
+		t.Fatalf("failed attempt with a prior success must be outdated and not keep retrying: %+v", failed)
+	}
+	failedSnapshot, err := dataStore.GetProjectOverviewSnapshot(ctx, workspace.ID, project.ID)
+	if err != nil {
+		t.Fatalf("reload failed snapshot: %v", err)
+	}
+	if failedSnapshot.ErrorCode == "" || failedSnapshot.FailureCount != 1 || !failedSnapshot.AttemptStartedAt.IsZero() {
+		t.Fatalf("failed attempt must be recorded as a finished failure: %+v", failedSnapshot)
+	}
+	if !failedSnapshot.GeneratedAt.Equal(lastSuccess) {
+		t.Fatalf("failed attempt must not rewrite last success time: %+v", failedSnapshot)
+	}
+	// 失败尝试同样不写业务事件。
+	if after := countAllEvents(t, pool); after != eventsBeforeFailure {
+		t.Fatalf("failed overview refresh must not write events, %d -> %d", eventsBeforeFailure, after)
+	}
+}
+
+// 上一版版式回喂模型的真实链路验证：卡片归档后，上一版布局里的条目引用已经失效。
+// 旧实现会把上一版布局原样下发、还鼓励模型沿用，模型照抄就让整份输出被拒（item_unknown/layout_field）；
+// 现在参考上下文只带本次可引用的 ID，因此在同一场景下第二次刷新仍能成功落库。
+func TestOverviewRefresh_DropsStalePreviousLayoutReferencesBeforeModelCall(t *testing.T) {
+	dataStore, pool := newAgentIntegrationStore(t)
+	ctx := context.Background()
+
+	workspace, err := dataStore.CreateWorkspace(ctx, "Overview Stale Ref WS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	human, err := dataStore.CreateSource(ctx, workspace.ID, domain.SourceKindHuman, "Human")
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := dataStore.CreateProject(ctx, workspace.ID, "引用清理项目", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	probe := &overviewModelProbe{mode: "ok"}
+	modelHTTP := newOverviewModelServer(t, probe)
+	defer modelHTTP.Close()
+	if _, err := dataStore.SaveAgentSettings(ctx, workspace.ID, testRunnerSettings(modelHTTP.URL, "overview-model")); err != nil {
+		t.Fatalf("save agent settings: %v", err)
+	}
+
+	discussionCard, err := dataStore.CreateDiscussion(ctx, workspace.ID, project.ID, human.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertOverviewComment(t, pool, workspace.ID, discussionCard.ID, human.ID, "这个方案什么时候能上线？")
+
+	dispatcher := NewDispatcher(dataStore, modelclient.New(), slog.New(slog.NewTextHandler(io.Discard, nil)), DispatcherConfig{})
+
+	// 第一次生成：讨论消息作为候选条目，模型把它写进布局。
+	dispatcher.refreshOverviews(ctx)
+	if probe.callCount() != 1 {
+		t.Fatalf("expected 1 model call, got %d", probe.callCount())
+	}
+	first := renderOverviewForTest(t, dataStore, workspace.ID, project.ID)
+	if first.State != overview.StateReady || first.Layout.Source != overview.LayoutSourceAI {
+		t.Fatalf("first generation must succeed as AI layout: %+v", first)
+	}
+	messageItemID := "message:" + discussionCard.ID.String()
+	found := false
+	for _, section := range first.Layout.Sections {
+		for _, item := range section.Items {
+			if item.Key == messageItemID {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("first layout should reference the discussion message item %q: %+v", messageItemID, first.Layout)
+	}
+
+	// 归档这张讨论卡：它整卡退出候选集合，上一版布局里的引用随之失效。
+	if _, err := pool.Exec(ctx, `UPDATE cards SET discussion_state = 'archived' WHERE workspace_id = $1 AND id = $2`, workspace.ID, discussionCard.ID); err != nil {
+		t.Fatalf("archive discussion: %v", err)
+	}
+	dispatcher.refreshOverviews(ctx)
+	if probe.callCount() != 2 {
+		t.Fatalf("expected second model call after fact change, got %d", probe.callCount())
+	}
+	secondInput := probe.inputs[len(probe.inputs)-1]
+	leaked := ""
+	for _, section := range append(append([]overview.LayoutSection{}, secondInput.PreviousSections...), secondInput.PreviousAside...) {
+		for _, id := range section.ItemIDs {
+			if id == messageItemID {
+				leaked = id
+			}
+		}
+	}
+	if leaked != "" {
+		t.Fatalf("stale previous layout reference %q must not reach the model: %+v", leaked, secondInput.PreviousSections)
+	}
+	// 参考上下文被清理之后，这次生成照常成功落库。
+	second := renderOverviewForTest(t, dataStore, workspace.ID, project.ID)
+	if second.State != overview.StateReady || second.SummarySource != overview.SummarySourceAI ||
+		second.Layout.Source != overview.LayoutSourceAI || second.GeneratedAt == nil {
+		t.Fatalf("refresh after archiving must still land a fresh AI overview: %+v", second)
+	}
+	for _, section := range second.Layout.Sections {
+		for _, item := range section.Items {
+			if item.CardID == discussionCard.ID.String() {
+				t.Fatalf("archived card must not appear in the new overview: %+v", item)
+			}
+		}
+	}
+}

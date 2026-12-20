@@ -314,6 +314,39 @@ func CheckinStatus(card store.OverviewCard) string {
 	}
 }
 
+// sanitizePreviousLayout 把上一次版式当参考回喂模型之前，先剔除其中的失效条目引用。
+// 上一版布局是一份快照，事实可能已经解除、消息可能被新的可见消息挤出候选窗口，
+// 于是它的 item_ids 里有本次不允许引用的 ID；系统提示又鼓励模型“沿用上一版”，
+// 模型照抄就会让整份输出被严格校验拒掉（线上表现为 item_unknown）。
+// 这里只做引用清理：删掉不可引用的 ID、丢掉因此变空的区块，校验规则一条不放宽。
+func sanitizePreviousLayout(sections []LayoutSection, set candidateSet) []LayoutSection {
+	if len(sections) == 0 {
+		return nil
+	}
+	out := make([]LayoutSection, 0, len(sections))
+	for _, section := range sections {
+		if len(section.ItemIDs) == 0 {
+			out = append(out, section)
+			continue
+		}
+		kept := make([]string, 0, len(section.ItemIDs))
+		for _, id := range section.ItemIDs {
+			if set.allowsAnyItemID(id) {
+				kept = append(kept, id)
+			}
+		}
+		if len(kept) == 0 {
+			continue
+		}
+		section.ItemIDs = kept
+		out = append(out, section)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // BuildModelInput 组装模型输入：只包含模型可引用的真实 ID 与有限组件目录；
 // 消息正文一律作为数据随输入下发，并在系统提示里明确禁止执行其中的指令。
 func BuildModelInput(source store.ProjectOverviewSource, facts []Fact, previous Stored, now time.Time) ModelInput {
@@ -329,8 +362,8 @@ func BuildModelInput(source store.ProjectOverviewSource, facts []Fact, previous 
 		LayoutPreference: layoutPreferenceForDay(source.ProjectID, now),
 		PreviousSummary:  cleanText(previous.Summary, maxSummaryRunes),
 		PreviousIntro:    cleanText(previous.Intro, maxIntroRunes),
-		PreviousSections: previous.Sections,
-		PreviousAside:    previous.Aside,
+		PreviousSections: sanitizePreviousLayout(previous.Sections, set),
+		PreviousAside:    sanitizePreviousLayout(previous.Aside, set),
 		Metrics:          append([]string(nil), metricKeys...),
 		ProgressKeys:     append([]string(nil), progressKeys...),
 		Limits: map[string]int{
