@@ -1,6 +1,7 @@
 package overview
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -73,33 +74,102 @@ func ClassifyParseFailure(err error) string {
 	return ParseFailureUnknown
 }
 
-// ParseModelOutputFlexible 在严格解析失败时做一次有限的兼容降级：
-// 只处理「上游把合法 JSON 包在代码块或前后加了一段说明」这一种情况，
-// 精确地取出成对的顶层 JSON 对象重新走同一套严格校验。
-// 它不会放宽字段、ID 引用或布局校验，也不会猜测缺失内容。
+// ParseRecovery 描述一次「严格解析本会失败、经有界降级后接受」的结果。
+// 零值表示严格解析一次通过、没有发生任何降级。
+// Kind 只取闭集枚举：
+//   - ParseFailureJSONInvalid：剥掉了代码块/说明文字包装后严格校验通过；
+//   - ParseRecoveryItemsTrimmed：items 条数超过 maxStoredItems，截到前 maxStoredItems 条后严格校验通过。
 //
-// 第二个返回值是被救回那次的严格校验失败枚举：非空即表示走了兼容路径，
-// 由调用方记一条安全日志；没有恢复时为 ""（成功但无需记录）。
-func ParseModelOutputFlexible(raw string, source store.ProjectOverviewSource, facts []Fact) (Stored, string, error) {
+// TrimmedItems 是这次被截掉的条目改写条数（不含被拒绝的非法条目）。
+type ParseRecovery struct {
+	Kind         string
+	TrimmedItems int
+}
+
+// ParseRecoveryItemsTrimmed 是「条目改写清单超上限被有界截断」这一降级的枚举。
+const ParseRecoveryItemsTrimmed = "items_trimmed"
+
+// Recovered 表示这次成功确实经过了降级：上层据此记录一条只含枚举的异常成功日志。
+// 它不用于放宽任何校验，也不能被当作「普通成功」。
+func (r ParseRecovery) Recovered() bool { return r.Kind != "" || r.TrimmedItems > 0 }
+
+// trimExcessItems 把 items 截到前 limit 条后重新序列化，交给 ParseModelOutput 重新走完整校验。
+//
+// 为什么可以截：items 只是模型对已有事实/消息条目的「改写清单」（title / next_step 覆盖），
+// 页面上的条目本身来自程序事实，sections 的 item_ids 也只按候选集校验、不依赖这份清单。
+// 因此超出上限的部分丢掉不会少展示任何真实事项，也不会放宽任何引用/权限校验。
+//
+// 为什么只截这个：清单里被保留的每一条、以及整份布局，仍会经过原来的逐项严格校验；
+// 未知/越权 ID、重复条目、不安全文本、非法组件仍会被拒绝。其余数组（routine_notes、
+// sections、aside、每块 item_ids、bullets）都是不可替代的内容，保持整体拒绝不变。
+func trimExcessItems(raw string, limit int) (string, int, bool) {
+	var output modelOutput
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&output); err != nil {
+		return "", 0, false
+	}
+	if len(output.Items) <= limit {
+		return "", 0, false
+	}
+	trimmed := len(output.Items) - limit
+	output.Items = output.Items[:limit]
+	encoded, err := json.Marshal(output)
+	if err != nil {
+		return "", 0, false
+	}
+	return string(encoded), trimmed, true
+}
+
+// ParseModelOutputFlexible 在严格解析失败时做有限的、有界的降级，再走同一套严格校验：
+//
+//  1. 只处理「上游把合法 JSON 包在代码块或前后加了一段说明」：精确取出成对的顶层 JSON 对象；
+//  2. 只处理「items 改写清单超过 maxStoredItems 条」：截到前 maxStoredItems 条后重新校验。
+//
+// 它不会放宽字段、ID 引用、权限、布局或文本校验，也不会猜测缺失内容；
+// 未知/越权 ID、重复条目、非法组件、routine_notes 或布局超限等仍然整体拒绝。
+//
+// 第二个返回值是 ParseRecovery：零值表示严格解析一次通过；非零值表示这次成功经过了降级，
+// 由调用方记一条只含安全枚举的日志。没有恢复时返回零值和原始错误。
+func ParseModelOutputFlexible(raw string, source store.ProjectOverviewSource, facts []Fact) (Stored, ParseRecovery, error) {
 	stored, err := ParseModelOutput(raw, source, facts)
 	if err == nil {
-		return stored, "", nil
+		return stored, ParseRecovery{}, nil
 	}
 	originalKind := ClassifyParseFailure(err)
-	if originalKind != ParseFailureJSONInvalid {
-		return Stored{}, "", err
-	}
-	candidate, ok := extractTopLevelJSONObject(raw)
-	if !ok {
-		return Stored{}, "", err
-	}
-	stored, retryErr := ParseModelOutput(candidate, source, facts)
-	if retryErr != nil {
-		// 剥离包装后再校验仍然失败时，返回这次校验的错误：它指出的是具体失败点
+	switch originalKind {
+	case ParseFailureItemsLimit:
+		if trimmedRaw, trimmedCount, ok := trimExcessItems(raw, maxStoredItems); ok {
+			trimmedStored, trimErr := ParseModelOutput(trimmedRaw, source, facts)
+			if trimErr == nil {
+				return trimmedStored, ParseRecovery{Kind: ParseRecoveryItemsTrimmed, TrimmedItems: trimmedCount}, nil
+			}
+			// 截断后仍被拒：返回这次更具体的失败点（例如未知组件），不掩盖真正的问题。
+			return Stored{}, ParseRecovery{}, trimErr
+		}
+		return Stored{}, ParseRecovery{}, err
+	case ParseFailureJSONInvalid:
+		candidate, ok := extractTopLevelJSONObject(raw)
+		if !ok {
+			return Stored{}, ParseRecovery{}, err
+		}
+		stored, retryErr := ParseModelOutput(candidate, source, facts)
+		if retryErr == nil {
+			return stored, ParseRecovery{Kind: originalKind}, nil
+		}
+		// 剥离包装后仍失败时，返回这次校验的错误：它指出的是具体失败点
 		// （未知组件、未知条目引用等），比「开头有反引号」可归因得多。
-		return Stored{}, "", retryErr
+		if ClassifyParseFailure(retryErr) == ParseFailureItemsLimit {
+			if trimmedRaw, trimmedCount, ok := trimExcessItems(candidate, maxStoredItems); ok {
+				if trimmedStored, trimErr := ParseModelOutput(trimmedRaw, source, facts); trimErr == nil {
+					return trimmedStored, ParseRecovery{Kind: originalKind, TrimmedItems: trimmedCount}, nil
+				}
+			}
+		}
+		return Stored{}, ParseRecovery{}, retryErr
+	default:
+		return Stored{}, ParseRecovery{}, err
 	}
-	return stored, originalKind, nil
 }
 
 // extractTopLevelJSONObject 从文本里取出第一个成对的顶层 JSON 对象。

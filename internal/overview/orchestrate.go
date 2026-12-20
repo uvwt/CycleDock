@@ -818,7 +818,14 @@ const OverviewSystemPrompt = "You are the home workbench orchestrator for a proj
 	"Rail blocks must reference real item_ids, must not repeat an item already used in sections, and should stay compact; leave aside empty when it would only repeat the main area, because the rail collapses on its own when it is empty. " +
 	"Write summary as one short factual conclusion in the same language as the messages (at most 160 characters) consistent with the given statuses; items may refine title/next_step without contradicting the given status. " +
 	"Put exceptional or user-blocking items (critical/warning check-ins, pending approvals, review tasks) in prominent sections; routine healthy items go in secondary sections. " +
-	"You may add short routine_notes for minor progress that needs no immediate action. Return only a JSON object matching the schema."
+	"You may add short routine_notes for minor progress that needs no immediate action. " +
+	// 硬上限必须写进提示：items 只是对输入里事实/消息条目的改写清单，超过 maxStoredItems
+	// 会被截断（并记一条降级日志）；其余数组超限会整份输出被拒。这里只给数字，不放宽任何校验。
+	"Hard caps enforced by the validator: items may list at most 12 entries (each item_id distinct and " +
+	"taken from the input; list only the items you want to re-title, not every input item), routine_notes " +
+	"at most 6 entries, sections at most 10 blocks, aside at most 2 blocks, item_ids at most 8 per block, " +
+	"bullets at most 6 per bullet_list, actions at most 2 per block. " +
+	"Return only a JSON object matching the schema."
 
 // OverviewOutputSchema 是传给模型的结构化输出 JSON Schema（有限枚举，无自由结构）。
 func OverviewOutputSchema() map[string]any {
@@ -849,8 +856,14 @@ func OverviewOutputSchema() map[string]any {
 	sort.Strings(widthEnums)
 	sort.Strings(heightEnums)
 	actionEnums := []string{ActionOpenCard, ActionOpenMessage}
-	stringArray := func(enums []string) map[string]any {
-		return map[string]any{"type": "array", "items": map[string]any{"type": "string"}}
+	// stringArray 生成字符串数组子 schema；maxItems 与解析上限保持一致（schema 是给模型的提示，
+	// 解析侧仍按同一组常量严格校验）。
+	stringArray := func(maxItems int) map[string]any {
+		return map[string]any{
+			"type":     "array",
+			"items":    map[string]any{"type": "string"},
+			"maxItems": maxItems,
+		}
 	}
 	// 主区区块与右栏区块共用同一份受控 schema：组件与枚举完全相同，只有数量上限不同。
 	sectionSchema := map[string]any{
@@ -863,13 +876,14 @@ func OverviewOutputSchema() map[string]any {
 			"title":     map[string]any{"type": "string"},
 			"hint":      map[string]any{"type": "string"},
 			"body":      map[string]any{"type": "string"},
-			"bullets":   stringArray(nil),
+			"bullets":   stringArray(maxBullets),
 			"metric":    map[string]any{"type": "string", "enum": metricKeys},
 			"progress":  map[string]any{"type": "string", "enum": progressKeys},
-			"item_ids":  stringArray(nil),
+			"item_ids":  stringArray(maxSectionItems),
 			"actions": map[string]any{
-				"type":  "array",
-				"items": map[string]any{"type": "string", "enum": actionEnums},
+				"type":     "array",
+				"items":    map[string]any{"type": "string", "enum": actionEnums},
+				"maxItems": len(actionEnums),
 			},
 		},
 		"required":             []string{"component", "emphasis", "width", "height", "title"},
@@ -881,7 +895,8 @@ func OverviewOutputSchema() map[string]any {
 			"summary": map[string]any{"type": "string"},
 			"intro":   map[string]any{"type": "string"},
 			"items": map[string]any{
-				"type": "array",
+				"type":     "array",
+				"maxItems": maxStoredItems,
 				"items": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -893,10 +908,11 @@ func OverviewOutputSchema() map[string]any {
 					"additionalProperties": false,
 				},
 			},
-			"sections": map[string]any{"type": "array", "items": sectionSchema},
-			"aside":    map[string]any{"type": "array", "items": sectionSchema},
+			"sections": map[string]any{"type": "array", "maxItems": maxSections, "items": sectionSchema},
+			"aside":    map[string]any{"type": "array", "maxItems": maxAsideSections, "items": sectionSchema},
 			"routine_notes": map[string]any{
-				"type": "array",
+				"type":     "array",
+				"maxItems": maxRoutineNotes,
 				"items": map[string]any{
 					"type": "object",
 					"properties": map[string]any{

@@ -14,6 +14,7 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/uvwt/CycleDock/internal/domain"
+	"github.com/uvwt/CycleDock/internal/modelauth"
 	"github.com/uvwt/CycleDock/internal/modelclient"
 	"github.com/uvwt/CycleDock/internal/overview"
 	"github.com/uvwt/CycleDock/internal/store"
@@ -99,7 +100,9 @@ type overviewFailureDiagnostics struct {
 	OutputBytes    int
 	FinishReason   string
 	ParseRecovered bool
-	Routes         string
+	// TrimmedItems 是 items 改写清单超过上限被截断的条数（仅降级成功路径有值）。
+	TrimmedItems int
+	Routes       string
 }
 
 // logArgs 把诊断摊成 slog 的键值对；nil 诊断返回空，调用方可以无条件拼接。
@@ -145,6 +148,9 @@ func (d *overviewFailureDiagnostics) logArgs() []any {
 	}
 	if d.ParseRecovered {
 		args = append(args, "parse_recovered", true)
+	}
+	if d.TrimmedItems > 0 {
+		args = append(args, "trimmed_items", d.TrimmedItems)
 	}
 	if d.Routes != "" {
 		args = append(args, "routes", d.Routes)
@@ -202,6 +208,12 @@ const (
 	overviewKindProviderErr = "provider_error"
 	overviewKindRouteWarn   = "route_unavailable"
 	overviewKindStorage     = "storage"
+	// overviewKindRouteCapacity 表示这条路由因上下文容量被跳过或判超限（发请求前拒绝，或上游
+	// 明确报上下文过长）。它和超时、HTTP 400 拒收是不同性质，不能再混进 unknown。
+	overviewKindRouteCapacity = "route_capacity"
+	// overviewKindRouteCredential 表示这条路由的模型订阅凭据不可用（未连接/需重新连接/刷新失败），
+	// 请求根本没发出去；生产上若出现，应去修凭据而不是重试或加预算。
+	overviewKindRouteCredential = "route_credential"
 
 	// 超时口径：error_kind=timeout 只说明「请求阶段没拿到响应」，
 	// 但「单条路由到期后还有预算可切路由」与「总预算已经耗尽、failover 无从下手」
@@ -248,6 +260,13 @@ func overviewProviderErrorKind(err error) (string, int) {
 		return overviewKindHTTPStatus, apiErr.StatusCode
 	}
 	switch {
+	// 容量与凭据失败要单独归类：它们和「上游拒收」「超时」需要完全不同的处理，
+	// 以前都掉进 unknown，生产上无法区分「grok 路由被容量跳过」与真正的未知错误。
+	case errors.Is(err, ErrRouteContextCapacityExceeded), errors.Is(err, ErrRouteContextCapacityUnknown):
+		return overviewKindRouteCapacity, 0
+	case errors.Is(err, modelauth.ErrNotConnected), errors.Is(err, modelauth.ErrReauthRequired),
+		errors.Is(err, modelauth.ErrUnavailable), errors.Is(err, modelauth.ErrCredentialRefresh):
+		return overviewKindRouteCredential, 0
 	case isTimeoutRunError(err):
 		return overviewKindTimeout, 0
 	case errors.Is(err, context.Canceled):
@@ -635,9 +654,9 @@ func (d *Dispatcher) generateOverviewSummary(
 	raw := text.String()
 	diag.OutputBytes = len(raw)
 	diag.FinishReason = finishReason
-	// 严格校验失败时只做一种有限兼容降级：上游把合法 JSON 包在代码块或前后加了说明。
-	// 校验强度不变；恢复成功时返回一份只含安全枚举的诊断，由调用方记录该事件。
-	stored, recoveryKind, parseErr := overview.ParseModelOutputFlexible(raw, source, facts)
+	// 严格校验失败时只做有限的、有界的降级（剥代码块/说明包装；items 改写清单超上限截到前 12 条），
+	// 之后仍走同一套严格校验，强度不变；恢复成功时返回一份只含安全枚举的诊断，由调用方记录该事件。
+	stored, recovery, parseErr := overview.ParseModelOutputFlexible(raw, source, facts)
 	if parseErr != nil {
 		diag.Stage = overviewStageParse
 		diag.ParseKind = overview.ParseFailureKindOf(parseErr)
@@ -660,15 +679,16 @@ func (d *Dispatcher) generateOverviewSummary(
 			diag: diag.stop(started),
 		}
 	}
-	if recoveryKind == "" {
+	if !recovery.Recovered() {
 		// 普通成功不产生任何日志，避免正常路径刷屏。
 		return stored, nil, nil
 	}
-	// 恢复成功也必须留下证据：否则「兼容降级命中过多少次」在生产上无法观测。
-	// 这里只写枚举与规模，parse_kind 是被恢复的那次严格校验的失败点。
+	// 降级救回/有界截断后成功也必须留下证据，不能当普通成功：否则生产上无法观测
+	// 命中了哪种降级。这里只写枚举与规模（parse_kind 是降级类型，trimmed_items 是截断条数）。
 	diag.Stage = overviewStageParse
 	diag.Reason = overviewReasonRecoveredOutput
-	diag.ParseKind = recoveryKind
+	diag.ParseKind = recovery.Kind
+	diag.TrimmedItems = recovery.TrimmedItems
 	diag.ParseRecovered = true
 	return stored, diag.stop(started), nil
 }
