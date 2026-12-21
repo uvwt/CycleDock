@@ -1028,8 +1028,8 @@ const en = {
   静默未读: "Muted unread",
   全部已读: "Mark all read",
   "一键已读 ({{count}})": "Mark all read ({{count}})",
-  "一键已读当前列表的 {{count}} 张未读卡片":
-    "Mark the {{count}} unread cards in this list as read",
+  "一键已读待验收的 {{count}} 张未读卡片":
+    "Mark the {{count}} unread cards awaiting review as read",
   "已标为已读 ({{count}})": "Marked as read ({{count}})",
   "当前列表没有需要标为已读的卡片":
     "This list has no unread cards to mark",

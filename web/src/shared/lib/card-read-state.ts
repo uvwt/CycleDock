@@ -35,6 +35,32 @@ export function getUnreadCardIDs(
 }
 
 /**
+ * 判断当前 Tab 是否允许出现「一键已读」入口。
+ *
+ * 用户明确要求批量已读只落在「待验收」分组，不要在焦点、最近、讨论、定时任务、
+ * 待办、进行中、已完成等其他 Tab 暴露，避免一键清掉范围外的未读状态。
+ */
+export function isSwitcherBatchReadTab(tab: string): boolean {
+  return tab === "review";
+}
+
+/**
+ * 快速切卡面板「一键已读」的候选集：只在「待验收」Tab 下生效。
+ *
+ * 传入的 `reviewList` 应是待验收分组经搜索过滤后的当前列表；口径仍走 `getUnreadCardIDs`，
+ * 与列表未读徽标和分组未读计数保持一致。其他 Tab 一律返回空集合，
+ * 即使调用方传了非空列表也不会提交任何卡片。
+ */
+export function getReviewTabUnreadIDs(
+  activeTab: string,
+  reviewList: readonly Pick<Card, "id" | "unread" | "marked_unread">[],
+  activeCardID?: string,
+): string[] {
+  if (!isSwitcherBatchReadTab(activeTab)) return [];
+  return getUnreadCardIDs(reviewList, activeCardID);
+}
+
+/**
  * 追踪当前已打开卡片被用户手动「标为未读」时的自动已读抑制状态。
  *
  * 规则：
