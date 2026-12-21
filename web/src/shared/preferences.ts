@@ -1027,10 +1027,17 @@ const en = {
   免打扰未读: "Muted unread",
   静默未读: "Muted unread",
   全部已读: "Mark all read",
-  "已全部标为已读 ({{count}})": "Marked all as read ({{count}})",
-  "已标为已读 {{succeeded}} 条，{{failed}} 条失败":
-    "Marked {{succeeded}} as read, {{failed}} failed",
+  "一键已读 ({{count}})": "Mark all read ({{count}})",
+  "一键已读待验收的 {{count}} 张未读卡片":
+    "Mark the {{count}} unread cards awaiting review as read",
+  "已标为已读 ({{count}})": "Marked as read ({{count}})",
+  "当前列表没有需要标为已读的卡片":
+    "This list has no unread cards to mark",
   批量标为已读失败: "Failed to mark all as read",
+  "已标为已读 {{done}} 张，{{failed}} 张失败":
+    "Marked {{done}} as read, {{failed}} failed",
+  "已标为已读 {{done}} 张，{{failed}} 张失败，{{pending}} 张未处理":
+    "Marked {{done}} as read, {{failed}} failed, {{pending}} not attempted",
   "已暂停 / 已归档": "Paused / Archived",
   总览: "Overview",
   查看定时任务总览: "View scheduled tasks overview",

@@ -32,6 +32,7 @@ func (api *API) mountHumanRoutes(r chi.Router) {
 	r.Patch("/projects/{projectID}", api.updateProject)
 	r.Get("/projects/{projectID}/cards", api.listProjectCards)
 	r.Get("/projects/{projectID}/cards/done", api.listProjectDoneCards)
+	r.Post("/projects/{projectID}/cards/read", api.markCardsRead)
 	r.Get("/projects/{projectID}/recent-chats", api.listProjectRecentChats)
 	r.Get("/projects/{projectID}/schedules", api.listProjectSchedules)
 	r.Get("/projects/{projectID}/overview", api.getProjectOverview)
@@ -243,6 +244,19 @@ type cardReadResponse struct {
 	LastReadMessageSequence int64 `json:"last_read_message_sequence"`
 	Unread                  bool  `json:"unread"`
 	MarkedUnread            bool  `json:"marked_unread"`
+}
+
+// maxBulkMarkReadCards 限制一次批量标已读的卡片上限。前端按当前列表的未读数提交，
+// 正常情况下远低于该值；超限说明请求异常，直接拒绝，不做静默截断。
+const maxBulkMarkReadCards = 200
+
+type bulkMarkCardsReadRequest struct {
+	CardIDs []string `json:"card_ids"`
+}
+
+type bulkMarkCardsReadResponse struct {
+	UpdatedCount   int      `json:"updated_count"`
+	UpdatedCardIDs []string `json:"updated_card_ids"`
 }
 
 type attemptResponse struct {
@@ -688,6 +702,72 @@ func (api *API) markCardUnread(w http.ResponseWriter, r *http.Request) {
 		Unread:                  true,
 		MarkedUnread:            true,
 	})
+}
+
+// markCardsRead 用一次请求把同一项目内多张卡片标为已读，替代前端逐卡发请求。
+//
+// 参数校验先于任何写入：ID 非法、集合为空或超过上限都整批拒绝，所以失败时一张卡都不会变。
+// 项目按当前认证身份所在 Workspace 校验，跨 Workspace 的项目直接 404，不会变成静默成功。
+// 项目内已经失效或不属于该项目的卡片 ID 由存储层忽略，返回的 updated_count 是真正发生变化的数量，
+// 重复点击（已经全部已读）时返回 0。
+func (api *API) markCardsRead(w http.ResponseWriter, r *http.Request) {
+	projectID, ok := parseUUIDParam(w, r, "projectID")
+	if !ok {
+		return
+	}
+	var request bulkMarkCardsReadRequest
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+	identity := identityFromRequest(r)
+	if _, err := api.store.GetProject(r.Context(), identity.WorkspaceID, projectID); err != nil {
+		api.handleError(w, err)
+		return
+	}
+
+	// 同一批里重复的 ID 只算一次，避免前端重复选择把计数和上限判断带偏。
+	cardIDs := make([]uuid.UUID, 0, len(request.CardIDs))
+	seen := make(map[uuid.UUID]struct{}, len(request.CardIDs))
+	for _, raw := range request.CardIDs {
+		cardID, err := uuid.Parse(raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_card_id", "card_ids must contain valid card ids")
+			return
+		}
+		if _, duplicate := seen[cardID]; duplicate {
+			continue
+		}
+		seen[cardID] = struct{}{}
+		cardIDs = append(cardIDs, cardID)
+	}
+	if len(cardIDs) == 0 {
+		writeError(w, http.StatusBadRequest, "empty_card_ids", "card_ids must not be empty")
+		return
+	}
+	if len(cardIDs) > maxBulkMarkReadCards {
+		writeError(w, http.StatusBadRequest, "too_many_card_ids",
+			fmt.Sprintf("card_ids must not exceed %d cards", maxBulkMarkReadCards))
+		return
+	}
+
+	updated, err := api.store.MarkCardsRead(
+		r.Context(), identity.WorkspaceID, projectID, identity.SourceID, cardIDs,
+	)
+	if err != nil {
+		api.handleError(w, err)
+		return
+	}
+	if len(updated) > 0 && api.live != nil {
+		api.live.NotifyWorkspaceSSE(identity.WorkspaceID)
+	}
+	response := bulkMarkCardsReadResponse{
+		UpdatedCount:   len(updated),
+		UpdatedCardIDs: make([]string, 0, len(updated)),
+	}
+	for _, cardID := range updated {
+		response.UpdatedCardIDs = append(response.UpdatedCardIDs, cardID.String())
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (api *API) listProjectSchedules(w http.ResponseWriter, r *http.Request) {
