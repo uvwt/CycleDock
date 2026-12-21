@@ -636,14 +636,10 @@ func (d *Dispatcher) generateOverviewSummary(
 	// 后台生成改走流式：只为能观测「上游在出结果之前有没有在出字节」。
 	// 增量不转发给任何人，正文仍按聚合结果做同一套严格校验。
 	llm = llm.withStreamingBackground()
-	request := &model.LLMRequest{
-		Config: &genai.GenerateContentConfig{
-			ResponseMIMEType:   "application/json",
-			ResponseJsonSchema: overview.OverviewOutputSchema(),
-			SystemInstruction:  genai.NewContentFromText(overview.OverviewSystemPrompt, genai.RoleUser),
-		},
-		Contents: []*genai.Content{genai.NewContentFromText(string(payload), genai.RoleUser)},
-	}
+	// 输出 schema 带上本轮真实条目 id 的枚举：把「只有真实 id 才可引用」和「items 改写清单
+	// 只收事实/消息条目」这两条校验规则投影到模型被强约束的契约上（提示词只是建议）。
+	outputSchema := overview.OverviewOutputSchemaForInput(input)
+	request := overviewCompletionRequest(payload, outputSchema, overview.OverviewSystemPrompt)
 	raw, finishReason, streamErr := consumeOverviewCompletion(ctx, llm, request, diag, started)
 	if streamErr != nil {
 		return overview.Stored{}, nil, streamErr
@@ -658,7 +654,7 @@ func (d *Dispatcher) generateOverviewSummary(
 	stored, recovery, parseErr := overview.ParseModelOutputFlexible(raw, source, facts)
 	if parseErr != nil && overview.ShouldRetryAfterLayoutRejection(parseErr) && overviewRetryBudgetAllows(ctx) {
 		diag.ParseRetry = overview.ParseDetailItemsMissing
-		retriedRaw, retriedFinish, retryErr := consumeOverviewCompletion(ctx, llm, overviewRetryRequest(request), diag, started)
+		retriedRaw, retriedFinish, retryErr := consumeOverviewCompletion(ctx, llm, overviewRetryRequest(request, outputSchema), diag, started)
 		if retryErr != nil {
 			diag.ParseRetry = overview.ParseDetailItemsMissing + ",retry_failed"
 			return overview.Stored{}, nil, retryErr
@@ -801,20 +797,32 @@ func overviewRetryBudgetAllows(ctx context.Context) bool {
 	return time.Until(deadline) >= overviewRetryMinRemaining
 }
 
+// overviewCompletionRequest 构造一次概要生成请求：正文输入 + 输出契约 + 系统提示。
+// 主请求与有界重试共用同一份 schema（它带着本轮真实条目 id 的枚举），只有系统提示不同；
+// 抽成函数是为了让「发给模型的契约」可以被用例直接断言，而不是埋在生成流程里。
+func overviewCompletionRequest(payload []byte, outputSchema map[string]any, systemPrompt string) *model.LLMRequest {
+	return &model.LLMRequest{
+		Config: &genai.GenerateContentConfig{
+			ResponseMIMEType:   "application/json",
+			ResponseJsonSchema: outputSchema,
+			SystemInstruction:  genai.NewContentFromText(systemPrompt, genai.RoleUser),
+		},
+		Contents: []*genai.Content{genai.NewContentFromText(string(payload), genai.RoleUser)},
+	}
+}
+
 // overviewRetryRequest 构造一次有界重试的请求：正文输入、输出 schema 与主区/右栏上限
-// 完全不变，只在系统提示后追加一段纠正说明。刻意不把上一版不合规输出回喂模型：
-// 那会把不合规内容再带进上下文，还可能诱导照抄。
-func overviewRetryRequest(base *model.LLMRequest) *model.LLMRequest {
+// 完全不变（schema 沿用主请求那份收窄过 item id 枚举的版本），只在系统提示后追加一段纠正说明。
+// 刻意不把上一版不合规输出回喂模型：那会把不合规内容再带进上下文，还可能诱导照抄。
+func overviewRetryRequest(base *model.LLMRequest, outputSchema map[string]any) *model.LLMRequest {
 	if base == nil {
 		return nil
 	}
-	request := &model.LLMRequest{
-		Config: &genai.GenerateContentConfig{
-			ResponseMIMEType:   "application/json",
-			ResponseJsonSchema: overview.OverviewOutputSchema(),
-			SystemInstruction:  genai.NewContentFromText(overview.OverviewSystemPrompt+" "+overview.OverviewRetryInstruction, genai.RoleUser),
-		},
+	if outputSchema == nil {
+		outputSchema = overview.OverviewOutputSchema()
 	}
+	request := overviewCompletionRequest(nil, outputSchema, overview.OverviewSystemPrompt+" "+overview.OverviewRetryInstruction)
+	request.Contents = nil
 	if base.Contents != nil {
 		request.Contents = append([]*genai.Content(nil), base.Contents...)
 	}
