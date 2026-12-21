@@ -905,7 +905,8 @@ const OverviewSystemPrompt = "You are the home workbench orchestrator for a proj
 	// 硬上限必须写进提示：items 只是对输入里事实/消息条目的改写清单，超过 maxStoredItems
 	// 会被截断（并记一条降级日志）；其余数组超限会整份输出被拒。这里只给数字，不放宽任何校验。
 	"Hard caps enforced by the validator: items may list at most 12 entries (each item_id distinct and " +
-	"taken from the input; list only the items you want to re-title, not every input item), routine_notes " +
+	"copied from an input item whose kind is fact or message; never use running, checkin, routine or card ids, " +
+	"and never invent an id; list only the items you want to re-title, not every input item), routine_notes " +
 	"at most 6 entries, sections at most 10 blocks, aside at most 2 blocks, item_ids at most 8 per block, " +
 	"bullets at most 6 per bullet_list, actions at most 2 per block. " +
 	"Return only a JSON object matching the schema."

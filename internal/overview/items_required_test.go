@@ -80,8 +80,55 @@ func TestItemsMissingIsRetryableLayoutRejection(t *testing.T) {
 	})
 	if _, _, err := ParseModelOutputFlexible(staleReference, source, facts); err == nil {
 		t.Fatal("失效引用必须被拒绝")
+	} else if detail := ParseFailureDetail(err); detail != ParseDetailItemReference {
+		t.Fatalf("区块引用失败 detail = %q, want %q", detail, ParseDetailItemReference)
 	} else if ShouldRetryAfterLayoutRejection(err) {
-		t.Fatalf("失效引用不属于可确定性纠正的拒绝，不应重试；错误=%v", err)
+		t.Fatalf("item_reference 不属于可确定性纠正的拒绝，不应重试；错误=%v", err)
+	} else if reason := RetryReasonAfterRejection(err); reason != "" {
+		t.Fatalf("item_reference 的重试原因应为空，got %q", reason)
+	}
+
+	// items 改写清单里的非法 item_id（item_unknown）是另一类：JSON 合法、输出不短，
+	// 但它错在改写清单而不是区块引用，允许一次带专属纠正说明的重试。
+	illegalRewrite := itemsOutputJSON(t, ids, func(output map[string]any) {
+		items := output["items"].([]map[string]any)
+		items[0]["item_id"] = "running:not-in-rewrite-set"
+	})
+	_, _, illegalErr := ParseModelOutputFlexible(illegalRewrite, source, facts)
+	if illegalErr == nil {
+		t.Fatal("items 改写清单引用非法 item_id 必须仍被严格拒绝")
+	} else if kind := ClassifyParseFailure(illegalErr); kind != ParseFailureItemUnknown {
+		t.Fatalf("items 非法改写引用应归为 item_unknown，got %q (%v)", kind, illegalErr)
+	} else if reason := RetryReasonAfterRejection(illegalErr); reason != ParseFailureItemUnknown {
+		t.Fatalf("item_unknown 重试原因 = %q, want %q", reason, ParseFailureItemUnknown)
+	} else if !ShouldRetryAfterLayoutRejection(illegalErr) {
+		t.Fatal("item_unknown 应当允许一次有界重试")
+	}
+	if detail := ParseFailureDetail(illegalErr); detail != "" {
+		t.Fatalf("item_unknown 不应被记成 layout_field detail，got %q", detail)
+	}
+
+	// 纠正说明是固定文案，不能回显任何模型输出或具体 id；两类重试原因对应不同说明。
+	if strings.Contains(OverviewItemUnknownRetryInstruction, "running:not-in-rewrite-set") {
+		t.Fatal("item_unknown 纠正说明不得回显模型给出的非法 id")
+	}
+	// message 条目本身允许进入改写清单（kind=message），纠正说明不能把 message: 前缀写成禁令。
+	if strings.Contains(OverviewItemUnknownRetryInstruction, "message: ids") {
+		t.Fatalf("item_unknown 纠正说明不得误禁 message 条目：%s", OverviewItemUnknownRetryInstruction)
+	}
+	for _, want := range []string{"fact or message", "never invent an id", "top-level items"} {
+		if !strings.Contains(OverviewItemUnknownRetryInstruction, want) {
+			t.Fatalf("item_unknown 纠正说明缺少 %q：%s", want, OverviewItemUnknownRetryInstruction)
+		}
+	}
+	if OverviewRetryInstructionFor(ParseFailureItemUnknown) != OverviewItemUnknownRetryInstruction {
+		t.Fatal("item_unknown 必须选用专属纠正说明")
+	}
+	if OverviewRetryInstructionFor(ParseDetailItemsMissing) != OverviewRetryInstruction {
+		t.Fatal("items_missing 必须沿用原纠正说明")
+	}
+	if OverviewRetryInstructionFor(ParseDetailItemReference) != "" {
+		t.Fatal("item_reference 没有重试说明，不应进入重试")
 	}
 
 	// 文本类组件显式带空 item_ids 必须仍然被接受：schema 必填不等于要求非空。

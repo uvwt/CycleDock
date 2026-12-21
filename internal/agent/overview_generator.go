@@ -648,26 +648,33 @@ func (d *Dispatcher) generateOverviewSummary(
 	diag.FinishReason = finishReason
 	// 严格校验失败时只做有限的、有界的恢复，顺序固定：
 	// 1) 先走既有的兼容降级（剥代码块/说明包装；items 改写清单超上限截到前 12 条）；
-	// 2) 仍失败、且失败点恰是「条目区块缺少 item_ids」时，用一次带纠正说明的重试补回来。
-	// 重试只针对这一类可确定性纠正的拒绝，不把上一版原始输出回喂模型，也不放宽任何校验；
+	// 2) 仍失败、且失败点属于闭集可纠正类（条目区块缺 item_ids，或 items 改写清单引用了
+	//    不允许的 item_id）时，用一次带对应纠正说明的重试补回来。
+	// 重试只针对这两类可确定性纠正的拒绝，不把上一版原始输出回喂模型，也不放宽任何校验；
 	// 剩余预算不足一次完整生成就放弃重试，按首次拒绝记失败，绝不追加预算。
 	stored, recovery, parseErr := overview.ParseModelOutputFlexible(raw, source, facts)
-	if parseErr != nil && overview.ShouldRetryAfterLayoutRejection(parseErr) && overviewRetryBudgetAllows(ctx) {
-		diag.ParseRetry = overview.ParseDetailItemsMissing
-		retriedRaw, retriedFinish, retryErr := consumeOverviewCompletion(ctx, llm, overviewRetryRequest(request, outputSchema), diag, started)
-		if retryErr != nil {
-			diag.ParseRetry = overview.ParseDetailItemsMissing + ",retry_failed"
-			return overview.Stored{}, nil, retryErr
-		}
-		raw = retriedRaw
-		finishReason = retriedFinish
-		diag.OutputBytes = len(raw)
-		diag.FinishReason = finishReason
-		stored, recovery, parseErr = overview.ParseModelOutputFlexible(raw, source, facts)
-		if parseErr == nil {
-			diag.ParseRetry = overview.ParseDetailItemsMissing + ",retry_recovered"
-		} else {
-			diag.ParseRetry = overview.ParseDetailItemsMissing + ",retry_rejected"
+	if parseErr != nil {
+		if retryReason := overview.RetryReasonAfterRejection(parseErr); retryReason != "" {
+			if !overviewRetryBudgetAllows(ctx) {
+				diag.ParseRetry = retryReason + ",retry_skipped_budget"
+			} else {
+				diag.ParseRetry = retryReason
+				retriedRaw, retriedFinish, retryErr := consumeOverviewCompletion(ctx, llm, overviewRetryRequest(request, outputSchema, retryReason), diag, started)
+				if retryErr != nil {
+					diag.ParseRetry = retryReason + ",retry_failed"
+					return overview.Stored{}, nil, retryErr
+				}
+				raw = retriedRaw
+				finishReason = retriedFinish
+				diag.OutputBytes = len(raw)
+				diag.FinishReason = finishReason
+				stored, recovery, parseErr = overview.ParseModelOutputFlexible(raw, source, facts)
+				if parseErr == nil {
+					diag.ParseRetry = retryReason + ",retry_recovered"
+				} else {
+					diag.ParseRetry = retryReason + ",retry_rejected"
+				}
+			}
 		}
 	}
 	if parseErr != nil {
@@ -812,16 +819,21 @@ func overviewCompletionRequest(payload []byte, outputSchema map[string]any, syst
 }
 
 // overviewRetryRequest 构造一次有界重试的请求：正文输入、输出 schema 与主区/右栏上限
-// 完全不变（schema 沿用主请求那份收窄过 item id 枚举的版本），只在系统提示后追加一段纠正说明。
+// 完全不变（schema 沿用主请求那份收窄过 item id 枚举的版本），只在系统提示后追加与
+// 拒绝原因对应的那段固定纠正说明。
 // 刻意不把上一版不合规输出回喂模型：那会把不合规内容再带进上下文，还可能诱导照抄。
-func overviewRetryRequest(base *model.LLMRequest, outputSchema map[string]any) *model.LLMRequest {
+func overviewRetryRequest(base *model.LLMRequest, outputSchema map[string]any, retryReason string) *model.LLMRequest {
 	if base == nil {
+		return nil
+	}
+	instruction := overview.OverviewRetryInstructionFor(retryReason)
+	if instruction == "" {
 		return nil
 	}
 	if outputSchema == nil {
 		outputSchema = overview.OverviewOutputSchema()
 	}
-	request := overviewCompletionRequest(nil, outputSchema, overview.OverviewSystemPrompt+" "+overview.OverviewRetryInstruction)
+	request := overviewCompletionRequest(nil, outputSchema, overview.OverviewSystemPrompt+" "+instruction)
 	request.Contents = nil
 	if base.Contents != nil {
 		request.Contents = append([]*genai.Content(nil), base.Contents...)
