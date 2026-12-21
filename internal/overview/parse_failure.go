@@ -119,6 +119,23 @@ func ParseFailureDetail(err error) string {
 	return ""
 }
 
+// ShouldRetryAfterLayoutRejection 判断一次解析失败是否值得一次有界重试。
+//
+// 只重试 items_missing：它是「模型漏写一个必填字段」这一类可确定性纠正的问题，
+// 把 schema 与提示词里已经写死的规则再明确说一遍就能修好。其它拒绝（失效引用、
+// 编造条目、文本越界、JSON 崩坏）重试只会重复花钱，还可能拿到另一份同样不合规的
+// 输出，因此既不重试也不放宽任何校验。
+func ShouldRetryAfterLayoutRejection(err error) bool {
+	return ParseFailureDetail(err) == ParseDetailItemsMissing
+}
+
+// OverviewRetryInstruction 追加在一次有界重试的系统提示后：只重申 item_ids 的必填规则，
+// 不改校验、不改 schema、不向模型暴露上一版原始输出（避免把不合规内容再带进上下文）。
+const OverviewRetryInstruction = "Correction: your previous JSON was rejected by the layout validator because a section that lists items " +
+	"had no item_ids. Every section must include item_ids: components with requires_items=true need 1..8 real item ids " +
+	"taken from the input, and stat_strip, text_block, bullet_list, metric_card and progress_card must send an empty " +
+	"item_ids array. Return the complete JSON object again."
+
 // ParseRecovery 描述一次「严格解析本会失败、经有界降级后接受」的结果。
 // 零值表示严格解析一次通过、没有发生任何降级。
 // Kind 只取闭集枚举：

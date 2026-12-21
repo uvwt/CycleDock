@@ -117,7 +117,10 @@ type overviewFailureDiagnostics struct {
 	ParseRecovered bool
 	// TrimmedItems 是 items 改写清单超过上限被截断的条数（仅降级成功路径有值）。
 	TrimmedItems int
-	Routes       string
+	// ParseRetry 记录一次「严格校验被拒后有界重试」的结果：只写闭集枚举
+	// （触发原因 + 重试结局），不含模型正文。空串表示没有触发重试。
+	ParseRetry string
+	Routes     string
 	// Transport 是本次生成里每次实际请求尝试的传输形态摘要（脱敏：只有路由序号、
 	// 形态枚举与块数/首块耗时这类数字，不含正文、凭证或思考内容）。
 	// 它要能分开四种情况：没拿到响应、上游拒收、JSON 回退（不支持流式）、SSE 零块或有块。
@@ -177,6 +180,9 @@ func (d *overviewFailureDiagnostics) logArgs() []any {
 	}
 	if d.TrimmedItems > 0 {
 		args = append(args, "trimmed_items", d.TrimmedItems)
+	}
+	if d.ParseRetry != "" {
+		args = append(args, "parse_retry", d.ParseRetry)
 	}
 	if d.Routes != "" {
 		args = append(args, "routes", d.Routes)
@@ -638,67 +644,36 @@ func (d *Dispatcher) generateOverviewSummary(
 		},
 		Contents: []*genai.Content{genai.NewContentFromText(string(payload), genai.RoleUser)},
 	}
-	var text strings.Builder
-	var finishReason string
-	for response, err := range llm.GenerateContent(ctx, request, false) {
-		if err != nil {
-			code := overviewErrorModel
-			diag.Stage = overviewStageRequest
-			diag.Reason = overviewReasonProviderError
-			// 失败枚举同时写入 error_kind/http_status：原始异常正文一律不落盘，
-			// 但这两个枚举足以区分超时、断流、连接失败与上游状态码。
-			diag.ErrorKind, diag.HTTPStatus = overviewProviderErrorKind(err)
-			// 状态码之外还要有归因类别：同样是 400，"这条路由不接受这个请求形态"
-			// 与"上下文超长"需要完全不同的处理。类别与参数名都只取白名单枚举。
-			if failure := modelclient.DescribeProviderFailure(err); failure.Category != "" {
-				diag.ProviderReason = string(failure.Category)
-				diag.ProviderParam = failure.Param
-			}
-			switch diag.ErrorKind {
-			case overviewKindTimeout:
-				code = overviewErrorTimeout
-				diag.Reason = overviewReasonDeadline
-				// 区分两种超时口径：外层预算已经到期（路由没机会 failover），
-				// 与单条路由自身到期（预算还有余量）。生产 19:07:40Z 那次是预算耗尽。
-				if ctx.Err() != nil {
-					diag.TimeoutSurface = overviewTimeoutSurfaceBudget
-				} else {
-					diag.TimeoutSurface = overviewTimeoutSurfaceRoute
-				}
-			case overviewKindCancelled:
-				diag.Reason = overviewReasonCancelled
-			case overviewKindStreamCut:
-				diag.Reason = overviewReasonStreamCut
-			case overviewKindConnection:
-				diag.Reason = overviewReasonConnection
-			}
-			// 每次实际尝试的传输形态：包括切路由之前那几路，只取最后一路会把前面「收到过块」
-			// 这个关键证据抹掉。失败路径与成功路径都用同一份摘要。
-			diag.Transport = transportObservationSummary(llm.lastTransportObservations())
-			// 多路由失败链里每条路由的模型与 provider 都要落到日志，才能定位是哪个上游出的问题。
-			diag.Routes = overviewRouteFailureChain(err)
-			return overview.Stored{}, nil, &overviewGenerationError{code: code, err: err, diag: diag.stop(started)}
-		}
-		if response == nil {
-			continue
-		}
-		if reason, ok := response.CustomMetadata[modelFinishReasonKey].(string); ok {
-			// finish_reason 来自上游，原样落日志等于把一个自由文本字段带进"只含安全分类"的日志。
-			// 这里归一成闭集枚举，陌生值一律 other。
-			if normalized := normalizeOverviewFinishReason(reason); normalized != "" {
-				finishReason = normalized
-			}
-		}
-		if response.Content != nil {
-			text.WriteString(textFromADKContent(response.Content))
-		}
+	raw, finishReason, streamErr := consumeOverviewCompletion(ctx, llm, request, diag, started)
+	if streamErr != nil {
+		return overview.Stored{}, nil, streamErr
 	}
-	raw := text.String()
 	diag.OutputBytes = len(raw)
 	diag.FinishReason = finishReason
-	// 严格校验失败时只做有限的、有界的降级（剥代码块/说明包装；items 改写清单超上限截到前 12 条），
-	// 之后仍走同一套严格校验，强度不变；恢复成功时返回一份只含安全枚举的诊断，由调用方记录该事件。
+	// 严格校验失败时只做有限的、有界的恢复，顺序固定：
+	// 1) 先走既有的兼容降级（剥代码块/说明包装；items 改写清单超上限截到前 12 条）；
+	// 2) 仍失败、且失败点恰是「条目区块缺少 item_ids」时，用一次带纠正说明的重试补回来。
+	// 重试只针对这一类可确定性纠正的拒绝，不把上一版原始输出回喂模型，也不放宽任何校验；
+	// 剩余预算不足一次完整生成就放弃重试，按首次拒绝记失败，绝不追加预算。
 	stored, recovery, parseErr := overview.ParseModelOutputFlexible(raw, source, facts)
+	if parseErr != nil && overview.ShouldRetryAfterLayoutRejection(parseErr) && overviewRetryBudgetAllows(ctx) {
+		diag.ParseRetry = overview.ParseDetailItemsMissing
+		retriedRaw, retriedFinish, retryErr := consumeOverviewCompletion(ctx, llm, overviewRetryRequest(request), diag, started)
+		if retryErr != nil {
+			diag.ParseRetry = overview.ParseDetailItemsMissing + ",retry_failed"
+			return overview.Stored{}, nil, retryErr
+		}
+		raw = retriedRaw
+		finishReason = retriedFinish
+		diag.OutputBytes = len(raw)
+		diag.FinishReason = finishReason
+		stored, recovery, parseErr = overview.ParseModelOutputFlexible(raw, source, facts)
+		if parseErr == nil {
+			diag.ParseRetry = overview.ParseDetailItemsMissing + ",retry_recovered"
+		} else {
+			diag.ParseRetry = overview.ParseDetailItemsMissing + ",retry_rejected"
+		}
+	}
 	if parseErr != nil {
 		diag.Transport = transportObservationSummary(llm.lastTransportObservations())
 		diag.Stage = overviewStageParse
@@ -740,4 +715,108 @@ func (d *Dispatcher) generateOverviewSummary(
 	diag.TrimmedItems = recovery.TrimmedItems
 	diag.ParseRecovered = true
 	return stored, diag.stop(started), nil
+}
+
+// consumeOverviewCompletion 消费一次概要生成请求：拼接增量正文、记录归一后的 finish_reason，
+// 并把请求期失败整理成带诊断的生成错误。抽出来是为了让「严格校验被拒后的一次有界重试」
+// 复用同一套传输观测与失败归因，而不是把这段错误映射复制第二份。
+func consumeOverviewCompletion(
+	ctx context.Context,
+	llm *adkRouteModel,
+	request *model.LLMRequest,
+	diag *overviewFailureDiagnostics,
+	started time.Time,
+) (string, string, *overviewGenerationError) {
+	var text strings.Builder
+	var finishReason string
+	for response, err := range llm.GenerateContent(ctx, request, false) {
+		if err != nil {
+			code := overviewErrorModel
+			diag.Stage = overviewStageRequest
+			diag.Reason = overviewReasonProviderError
+			// 失败枚举同时写入 error_kind/http_status：原始异常正文一律不落盘，
+			// 但这两个枚举足以区分超时、断流、连接失败与上游状态码。
+			diag.ErrorKind, diag.HTTPStatus = overviewProviderErrorKind(err)
+			// 状态码之外还要有归因类别：同样是 400，"这条路由不接受这个请求形态"
+			// 与"上下文超长"需要完全不同的处理。类别与参数名都只取白名单枚举。
+			if failure := modelclient.DescribeProviderFailure(err); failure.Category != "" {
+				diag.ProviderReason = string(failure.Category)
+				diag.ProviderParam = failure.Param
+			}
+			switch diag.ErrorKind {
+			case overviewKindTimeout:
+				code = overviewErrorTimeout
+				diag.Reason = overviewReasonDeadline
+				// 区分两种超时口径：外层预算已经到期（路由没机会 failover），
+				// 与单条路由自身到期（预算还有余量）。生产 19:07:40Z 那次是预算耗尽。
+				if ctx.Err() != nil {
+					diag.TimeoutSurface = overviewTimeoutSurfaceBudget
+				} else {
+					diag.TimeoutSurface = overviewTimeoutSurfaceRoute
+				}
+			case overviewKindCancelled:
+				diag.Reason = overviewReasonCancelled
+			case overviewKindStreamCut:
+				diag.Reason = overviewReasonStreamCut
+			case overviewKindConnection:
+				diag.Reason = overviewReasonConnection
+			}
+			// 每次实际尝试的传输形态：包括切路由之前那几路，只取最后一路会把前面「收到过块」
+			// 这个关键证据抹掉。失败路径与成功路径都用同一份摘要。
+			diag.Transport = transportObservationSummary(llm.lastTransportObservations())
+			// 多路由失败链里每条路由的模型与 provider 都要落到日志，才能定位是哪个上游出的问题。
+			diag.Routes = overviewRouteFailureChain(err)
+			return "", "", &overviewGenerationError{code: code, err: err, diag: diag.stop(started)}
+		}
+		if response == nil {
+			continue
+		}
+		if reason, ok := response.CustomMetadata[modelFinishReasonKey].(string); ok {
+			// finish_reason 来自上游，原样落日志等于把一个自由文本字段带进"只含安全分类"的日志。
+			// 这里归一成闭集枚举，陌生值一律 other。
+			if normalized := normalizeOverviewFinishReason(reason); normalized != "" {
+				finishReason = normalized
+			}
+		}
+		if response.Content != nil {
+			text.WriteString(textFromADKContent(response.Content))
+		}
+	}
+	return text.String(), finishReason, nil
+}
+
+// overviewRetryMinRemaining 是一次有界重试至少需要的剩余预算。
+//
+// 取值依据（实测）：与线上同规模的概要生成单次完成要 63～90 秒，剩余预算不足 45 秒时
+// 重试几乎必然在出结果之前被预算切断，那样只会把「模型输出不合规」变成「超时」，
+// 归因反而更差。这里只决定「要不要重试」，不改变任何超时口径或预算大小。
+const overviewRetryMinRemaining = 45 * time.Second
+
+// overviewRetryBudgetAllows 判断当前预算是否还容得下一次完整重试。
+func overviewRetryBudgetAllows(ctx context.Context) bool {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return true
+	}
+	return time.Until(deadline) >= overviewRetryMinRemaining
+}
+
+// overviewRetryRequest 构造一次有界重试的请求：正文输入、输出 schema 与主区/右栏上限
+// 完全不变，只在系统提示后追加一段纠正说明。刻意不把上一版不合规输出回喂模型：
+// 那会把不合规内容再带进上下文，还可能诱导照抄。
+func overviewRetryRequest(base *model.LLMRequest) *model.LLMRequest {
+	if base == nil {
+		return nil
+	}
+	request := &model.LLMRequest{
+		Config: &genai.GenerateContentConfig{
+			ResponseMIMEType:   "application/json",
+			ResponseJsonSchema: overview.OverviewOutputSchema(),
+			SystemInstruction:  genai.NewContentFromText(overview.OverviewSystemPrompt+" "+overview.OverviewRetryInstruction, genai.RoleUser),
+		},
+	}
+	if base.Contents != nil {
+		request.Contents = append([]*genai.Content(nil), base.Contents...)
+	}
+	return request
 }
