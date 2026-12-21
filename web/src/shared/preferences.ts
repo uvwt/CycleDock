@@ -1034,6 +1034,10 @@ const en = {
   "当前列表没有需要标为已读的卡片":
     "This list has no unread cards to mark",
   批量标为已读失败: "Failed to mark all as read",
+  "已标为已读 {{done}} 张，{{failed}} 张失败":
+    "Marked {{done}} as read, {{failed}} failed",
+  "已标为已读 {{done}} 张，{{failed}} 张失败，{{pending}} 张未处理":
+    "Marked {{done}} as read, {{failed}} failed, {{pending}} not attempted",
   "已暂停 / 已归档": "Paused / Archived",
   总览: "Overview",
   查看定时任务总览: "View scheduled tasks overview",
