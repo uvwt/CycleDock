@@ -119,6 +119,63 @@ func ParseFailureDetail(err error) string {
 	return ""
 }
 
+// RetryReasonAfterRejection 判断一次解析失败是否值得一次有界重试，并返回闭集的
+// 重试原因枚举；不需要重试时返回空串。
+//
+// 只重试两类确定可纠正的「模型没有遵守已声明契约」问题：
+//   - items_missing：条目类区块漏写必填的 item_ids；
+//   - item_unknown：items 改写清单里出现不属于事实/消息条目的 item_id（例如把运行中、
+//     巡检、例行或编造的 id 写进改写清单）。这不是区块引用错误（item_reference）。
+//
+// 校验规则本身一条不放宽：两类输出仍然被严格解析拒绝，只是允许在同一份输入、同一份
+// schema、同一总预算内追加一次纠正说明重试。其它拒绝（item_reference、条目重复/超限、
+// 文本越界、JSON 崩坏、上游错误）重试只会重复花钱，还可能拿到另一份同样不合规的输出，
+// 因此既不重试也不放宽任何校验。
+func RetryReasonAfterRejection(err error) string {
+	switch {
+	case ParseFailureDetail(err) == ParseDetailItemsMissing:
+		return ParseDetailItemsMissing
+	case ClassifyParseFailure(err) == ParseFailureItemUnknown:
+		return ParseFailureItemUnknown
+	default:
+		return ""
+	}
+}
+
+// ShouldRetryAfterLayoutRejection 保留布尔形式：只要 RetryReasonAfterRejection 给出
+// 闭集原因就允许一次有界重试。
+func ShouldRetryAfterLayoutRejection(err error) bool {
+	return RetryReasonAfterRejection(err) != ""
+}
+
+// OverviewRetryInstruction 追加在一次有界重试的系统提示后：只重申 item_ids 的必填规则，
+// 不改校验、不改 schema、不向模型暴露上一版原始输出（避免把不合规内容再带进上下文）。
+const OverviewRetryInstruction = "Correction: your previous JSON was rejected by the layout validator because a section that lists items " +
+	"had no item_ids. Every section must include item_ids: components with requires_items=true need 1..8 real item ids " +
+	"taken from the input, and stat_strip, text_block, bullet_list, metric_card and progress_card must send an empty " +
+	"item_ids array. Return the complete JSON object again."
+
+// OverviewItemUnknownRetryInstruction 针对 items 改写清单里出现非法 item_id 的一次纠正说明：
+// 只重申规则并指向输入里的 kind 字段，不回显上一版输出或任何写错的 id，也不允许编造。
+const OverviewItemUnknownRetryInstruction = "Correction: your previous JSON was rejected by the validator because the top-level " +
+	"items rewrite list contained an item_id that is not allowed there. In items, every item_id must be copied exactly from " +
+	"this input's items whose kind is fact or message; never use running ids, never use checkin, routine or card ids, never " +
+	"invent an id, and never copy an id that is not present in this input. Omit an entry from items if it does not need a " +
+	"title or next_step refinement; sections still reference the full candidate set. Return the complete JSON object again."
+
+// OverviewRetryInstructionFor 返回某类可重试拒绝对应的纠正说明；未知原因返回空串，
+// 调用方据此放弃重试。返回值是固定文案，不拼接任何模型输出或模型给出的 id。
+func OverviewRetryInstructionFor(reason string) string {
+	switch reason {
+	case ParseDetailItemsMissing:
+		return OverviewRetryInstruction
+	case ParseFailureItemUnknown:
+		return OverviewItemUnknownRetryInstruction
+	default:
+		return ""
+	}
+}
+
 // ParseRecovery 描述一次「严格解析本会失败、经有界降级后接受」的结果。
 // 零值表示严格解析一次通过、没有发生任何降级。
 // Kind 只取闭集枚举：
