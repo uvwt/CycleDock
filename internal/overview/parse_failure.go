@@ -3,6 +3,7 @@ package overview
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/uvwt/CycleDock/internal/store"
@@ -47,6 +48,7 @@ var parseFailurePrefixes = []struct {
 	{"overview routine note ", ParseFailureRoutineUnknown},
 	{"overview layout has no sections", ParseFailureLayoutEmpty},
 	{"overview layout exceeds", ParseFailureLayoutLimit},
+	{"overview aside exceeds", ParseFailureLayoutLimit},
 	{"overview layout references unknown component", ParseFailureLayoutComponent},
 	{"overview layout uses disallowed emphasis", ParseFailureLayoutEmphasis},
 	{"overview section ", ParseFailureLayoutField},
@@ -119,15 +121,34 @@ func ParseFailureDetail(err error) string {
 	return ""
 }
 
+// 布局超限的诊断触发点（对外可见的闭集枚举，取值与内部 layoutLimitFailure 一致）。
+const (
+	ParseLimitSectionTotal    = layoutLimitSectionTotal
+	ParseLimitAsideTotal      = layoutLimitAsideTotal
+	ParseLimitComponentRepeat = layoutLimitComponentRepeat
+)
+
+// ParseLimitSurface 返回这次 layout_limit 具体触发的是哪一个上限；不是布局超限返回空串。
+// 只读取我们自己错误类型里的闭集字段，不解析、不拼接任何模型输出文本或模型给出的组件名。
+func ParseLimitSurface(err error) string {
+	var failure *layoutLimitFailure
+	if err != nil && errors.As(err, &failure) {
+		return failure.surface
+	}
+	return ""
+}
+
 // RetryReasonAfterRejection 判断一次解析失败是否值得一次有界重试，并返回闭集的
 // 重试原因枚举；不需要重试时返回空串。
 //
-// 只重试两类确定可纠正的「模型没有遵守已声明契约」问题：
+// 只重试三类确定可纠正的「模型没有遵守已声明契约」问题：
 //   - items_missing：条目类区块漏写必填的 item_ids；
 //   - item_unknown：items 改写清单里出现不属于事实/消息条目的 item_id（例如把运行中、
 //     巡检、例行或编造的 id 写进改写清单）。这不是区块引用错误（item_reference）。
+//   - layout_limit：布局超过硬上限（主区块 >10、右栏 >2 或某组件重复超过自身 max_sections）。
+//     先做确定性裁剪；裁剪救不回时，用一次带「保持紧凑」纠正说明的重试补回来。
 //
-// 校验规则本身一条不放宽：两类输出仍然被严格解析拒绝，只是允许在同一份输入、同一份
+// 校验规则本身一条不放宽：三类输出仍然被严格解析拒绝，只是允许在同一份输入、同一份
 // schema、同一总预算内追加一次纠正说明重试。其它拒绝（item_reference、条目重复/超限、
 // 文本越界、JSON 崩坏、上游错误）重试只会重复花钱，还可能拿到另一份同样不合规的输出，
 // 因此既不重试也不放宽任何校验。
@@ -137,6 +158,8 @@ func RetryReasonAfterRejection(err error) string {
 		return ParseDetailItemsMissing
 	case ClassifyParseFailure(err) == ParseFailureItemUnknown:
 		return ParseFailureItemUnknown
+	case ClassifyParseFailure(err) == ParseFailureLayoutLimit:
+		return ParseFailureLayoutLimit
 	default:
 		return ""
 	}
@@ -163,6 +186,37 @@ const OverviewItemUnknownRetryInstruction = "Correction: your previous JSON was 
 	"invent an id, and never copy an id that is not present in this input. Omit an entry from items if it does not need a " +
 	"title or next_step refinement; sections still reference the full candidate set. Return the complete JSON object again."
 
+// componentRepeatRange 返回受控目录里可被 AI 选择的组件的 max_sections 取值区间。
+// 提示词与纠正说明都要写出这个区间，写死数字会在目录调整后失配，所以从目录推导。
+func componentRepeatRange() (int, int) {
+	lo, hi := 0, 0
+	for _, spec := range componentCatalog {
+		if !spec.AIEnabled || spec.MaxSections <= 0 {
+			continue
+		}
+		if lo == 0 || spec.MaxSections < lo {
+			lo = spec.MaxSections
+		}
+		if spec.MaxSections > hi {
+			hi = spec.MaxSections
+		}
+	}
+	return lo, hi
+}
+
+// OverviewLayoutRetryInstruction 是「布局超过硬上限」的一次纠正说明：只重申硬上限并
+// 要求整体更紧凑。与另外两段纠正说明一样，它不回显上一版输出、不复述任何条目或组件 id，
+// 也不允许编造组件；上限数字取自同一份常量与目录，避免提示词和校验口径跑偏。
+var OverviewLayoutRetryInstruction = func() string {
+	lo, hi := componentRepeatRange()
+	return fmt.Sprintf("Correction: your previous JSON was rejected by the layout validator because the layout "+
+		"exceeded the block caps. Keep the page compact: sections at most %d blocks in total, aside at most %d "+
+		"blocks, and the same component may appear at most its max_sections value (%d to %d) counted across "+
+		"sections and aside together. Drop the redundant blocks instead of adding new components, keep every "+
+		"item_ids array pointing at the same real ids, and return the complete JSON object again.",
+		maxSections, maxAsideSections, lo, hi)
+}()
+
 // OverviewRetryInstructionFor 返回某类可重试拒绝对应的纠正说明；未知原因返回空串，
 // 调用方据此放弃重试。返回值是固定文案，不拼接任何模型输出或模型给出的 id。
 func OverviewRetryInstructionFor(reason string) string {
@@ -171,6 +225,8 @@ func OverviewRetryInstructionFor(reason string) string {
 		return OverviewRetryInstruction
 	case ParseFailureItemUnknown:
 		return OverviewItemUnknownRetryInstruction
+	case ParseFailureLayoutLimit:
+		return OverviewLayoutRetryInstruction
 	default:
 		return ""
 	}
@@ -186,10 +242,20 @@ func OverviewRetryInstructionFor(reason string) string {
 type ParseRecovery struct {
 	Kind         string
 	TrimmedItems int
+	// Repair 记录这次尝试过哪一种确定性修复。成功降级时与 Kind 相同；修复后仍被拒时也写，
+	// 供诊断日志记录「做过修复但没救回」，此时 Kind 为空、不影响任何成功判定。
+	Repair          string
+	DroppedSections int
+	// ResidualKind 是「确定性修复之后仍然被拒」的具体枚举；修复成功时为空。
+	// 它不改变对外失败口径，只用于诊断。
+	ResidualKind string
 }
 
 // ParseRecoveryItemsTrimmed 是「条目改写清单超上限被有界截断」这一降级的枚举。
 const ParseRecoveryItemsTrimmed = "items_trimmed"
+
+// ParseRecoveryLayoutTrimmed 是「布局超过硬上限被确定性裁剪到上限内」这一降级的枚举。
+const ParseRecoveryLayoutTrimmed = "layout_trim"
 
 // Recovered 表示这次成功确实经过了降级：上层据此记录一条只含枚举的异常成功日志。
 // 它不用于放宽任何校验，也不能被当作「普通成功」。
@@ -223,10 +289,72 @@ func trimExcessItems(raw string, limit int) (string, int, bool) {
 	return string(encoded), trimmed, true
 }
 
+// trimSectionRepeats 是 trimExcessLayout 的确定性裁剪规则：按校验顺序逐块处理，
+// 同一组件出现次数用满它的 max_sections 时丢掉这一次，块数超过本区上限时丢掉后面的块。
+// counts 跨主区与右栏共享，与 validateSections 的口径完全一致；保留顺序靠前的块。
+// 组件不在受控目录或不允许 AI 选择时不知道它的上限，这里不猜：原样保留，交给严格校验拒绝。
+func trimSectionRepeats(entries []modelOutputSection, limit int, counts map[string]int) ([]modelOutputSection, int) {
+	kept := make([]modelOutputSection, 0, len(entries))
+	for _, entry := range entries {
+		spec, ok := componentSpec(strings.TrimSpace(entry.Component))
+		if !ok || !spec.AIEnabled {
+			kept = append(kept, entry)
+			continue
+		}
+		if counts != nil && spec.MaxSections > 0 && counts[spec.ID] >= spec.MaxSections {
+			continue
+		}
+		if len(kept) >= limit {
+			continue
+		}
+		if counts != nil {
+			counts[spec.ID]++
+		}
+		kept = append(kept, entry)
+	}
+	return kept, len(entries) - len(kept)
+}
+
+// trimExcessLayout 把「布局超过硬上限」的模型输出按确定性规则裁到上限内，再重新序列化，
+// 交给 ParseModelOutput 走同一套严格校验重新判定。
+//
+// 规则全部确定、与模型的具体内容无关：
+//  1. 主区与右栏按校验顺序（先 sections 后 aside）合并计数，同一组件超过 catalog 里该组件的
+//     max_sections 时丢掉这一次（保留顺序靠前的）；
+//  2. 主区保留顺序靠前的 maxSections 块，右栏保留顺序靠前的 maxAsideSections 块；
+//  3. 其它字段（summary/intro/items/routine_notes 与保留下来的区块本身）原样不动。
+//
+// 只裁「超出上限的多余区块」，既不补任何 id、也不改任何字段、更不放宽任何校验：
+// 被留下的区块仍要逐项通过原来的严格校验，因此裁剪救不回的输出依旧会被如实拒绝。
+func trimExcessLayout(raw string) (string, int, bool) {
+	var output modelOutput
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&output); err != nil {
+		return "", 0, false
+	}
+	counts := make(map[string]int)
+	keptSections, droppedSections := trimSectionRepeats(output.Sections, maxSections, counts)
+	keptAside, droppedAside := trimSectionRepeats(output.Aside, maxAsideSections, counts)
+	dropped := droppedSections + droppedAside
+	if dropped == 0 {
+		return "", 0, false
+	}
+	output.Sections = keptSections
+	output.Aside = keptAside
+	encoded, err := json.Marshal(output)
+	if err != nil {
+		return "", 0, false
+	}
+	return string(encoded), dropped, true
+}
+
 // ParseModelOutputFlexible 在严格解析失败时做有限的、有界的降级，再走同一套严格校验：
 //
 //  1. 只处理「上游把合法 JSON 包在代码块或前后加了一段说明」：精确取出成对的顶层 JSON 对象；
 //  2. 只处理「items 改写清单超过 maxStoredItems 条」：截到前 maxStoredItems 条后重新校验。
+//  3. 只处理「布局超过硬上限」：按顺序丢掉多余区块（主区截到 maxSections、右栏截到
+//     maxAsideSections、同一组件超过自身 max_sections 的重复块）后重新校验。
 //
 // 它不会放宽字段、ID 引用、权限、布局或文本校验，也不会猜测缺失内容；
 // 未知/越权 ID、重复条目、非法组件、routine_notes 或布局超限等仍然整体拒绝。
@@ -250,6 +378,26 @@ func ParseModelOutputFlexible(raw string, source store.ProjectOverviewSource, fa
 			return Stored{}, ParseRecovery{}, trimErr
 		}
 		return Stored{}, ParseRecovery{}, err
+	case ParseFailureLayoutLimit:
+		trimmedRaw, droppedSections, ok := trimExcessLayout(raw)
+		if !ok {
+			return Stored{}, ParseRecovery{}, err
+		}
+		trimmedStored, trimErr := ParseModelOutput(trimmedRaw, source, facts)
+		if trimErr == nil {
+			return trimmedStored, ParseRecovery{
+				Kind:            ParseRecoveryLayoutTrimmed,
+				Repair:          ParseRecoveryLayoutTrimmed,
+				DroppedSections: droppedSections,
+			}, nil
+		}
+		// 裁剪后仍不合法：保持「超限」这个首次失败点（它正是上层那一次有界重试要纠正的问题），
+		// 同时把残留的具体原因留在诊断里；不在这里掩盖，也不放宽任何校验。
+		return Stored{}, ParseRecovery{
+			Repair:          ParseRecoveryLayoutTrimmed,
+			DroppedSections: droppedSections,
+			ResidualKind:    ClassifyParseFailure(trimErr),
+		}, err
 	case ParseFailureJSONInvalid:
 		candidate, ok := extractTopLevelJSONObject(raw)
 		if !ok {

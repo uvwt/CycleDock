@@ -664,10 +664,10 @@ func ParseModelOutput(raw string, source store.ProjectOverviewSource, facts []Fa
 		return Stored{}, fmt.Errorf("overview layout has no sections")
 	}
 	if len(output.Sections) > maxSections {
-		return Stored{}, fmt.Errorf("overview layout exceeds %d sections", maxSections)
+		return Stored{}, layoutLimitError(layoutLimitSectionTotal, "overview layout exceeds %d sections", maxSections)
 	}
 	if len(output.Aside) > maxAsideSections {
-		return Stored{}, fmt.Errorf("overview aside exceeds %d sections", maxAsideSections)
+		return Stored{}, layoutLimitError(layoutLimitAsideTotal, "overview aside exceeds %d sections", maxAsideSections)
 	}
 	sectionCounts := make(map[string]int)
 	placed := make(map[string]bool)
@@ -706,7 +706,7 @@ func validateSections(
 		}
 		sectionCounts[spec.ID]++
 		if sectionCounts[spec.ID] > spec.MaxSections {
-			return nil, fmt.Errorf("overview layout exceeds %d sections for %s", spec.MaxSections, spec.ID)
+			return nil, layoutLimitError(layoutLimitComponentRepeat, "overview layout exceeds %d sections for %s", spec.MaxSections, spec.ID)
 		}
 		emphasis := strings.TrimSpace(entry.Emphasis)
 		if !containsString(spec.Emphases, emphasis) {
@@ -869,6 +869,30 @@ func layoutFieldError(detail string, err error) error {
 	return &layoutFieldFailure{detail: detail, message: err.Error()}
 }
 
+// 布局超限的具体触发点。layout_limit 底下压着三个互不相同的上限，只记一个
+// layout_limit 在线上没法判断到底是「主区块太多」「右栏太多」还是「同一个组件重复太多」。
+// 取值只来自我们自己的代码，不含模型正文，也不含模型给出的组件名。
+const (
+	layoutLimitSectionTotal    = "section_total"
+	layoutLimitAsideTotal      = "aside_total"
+	layoutLimitComponentRepeat = "component_repeat"
+)
+
+// layoutLimitFailure 表示一次「布局超过硬上限」的拒绝：错误文案保持不变（
+// ClassifyParseFailure 仍按原来的前缀归类），额外带出触发的是哪一个上限。
+// 与 layoutFieldFailure 一样，它只携带我们自己写的枚举与文案。
+type layoutLimitFailure struct {
+	surface string
+	message string
+}
+
+func (e *layoutLimitFailure) Error() string { return e.message }
+
+// layoutLimitError 同 fmt.Errorf，但把超限触发点归一成一个安全枚举。
+func layoutLimitError(surface, format string, args ...any) error {
+	return &layoutLimitFailure{surface: surface, message: fmt.Sprintf(format, args...)}
+}
+
 // OverviewSystemPrompt 是概要编排使用的系统指令：明确数据边界、受控组件与禁止事项。
 const OverviewSystemPrompt = "You are the home workbench orchestrator for a project management workspace. " +
 	"The input JSON contains program-verified facts, check-in status, running executions, routine items and recent visible messages. " +
@@ -909,6 +933,10 @@ const OverviewSystemPrompt = "You are the home workbench orchestrator for a proj
 	"and never invent an id; list only the items you want to re-title, not every input item), routine_notes " +
 	"at most 6 entries, sections at most 10 blocks, aside at most 2 blocks, item_ids at most 8 per block, " +
 	"bullets at most 6 per bullet_list, actions at most 2 per block. " +
+	"Sections and aside share one budget per component: a component may appear at most max_sections times " +
+	"counted across sections and aside together (1 to 3 depending on the component in the catalog), so never " +
+	"repeat a component more often than its max_sections value and keep the whole page compact instead of " +
+	"stacking similar blocks. " +
 	"Return only a JSON object matching the schema."
 
 // OverviewOutputSchema 是传给模型的结构化输出 JSON Schema（有限枚举，无自由结构）。

@@ -331,6 +331,7 @@ func (env *sameScaleOverviewEnv) waitLogLine(t *testing.T, needle string) string
 		text := env.logs.String()
 		for _, line := range strings.Split(text, "\n") {
 			if strings.Contains(line, needle) {
+				t.Logf("log evidence: %s", line)
 				return line
 			}
 		}

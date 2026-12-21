@@ -120,7 +120,23 @@ type overviewFailureDiagnostics struct {
 	// ParseRetry 记录一次「严格校验被拒后有界重试」的结果：只写闭集枚举
 	// （触发原因 + 重试结局），不含模型正文。空串表示没有触发重试。
 	ParseRetry string
-	Routes     string
+	// retry_* 是「触发重试的那一次拒绝」的证据快照：重试若成功，上面的 ParseKind/ParseLimit/
+	// ParseRepair/DroppedSections 会被第二次解析覆盖，只看那组字段就无法解释「第一次为什么
+	// 被拒、当时裁剪掉了多少」。这里同样是闭集枚举与我们自己的计数，不含模型正文或 id。
+	RetryKind     string
+	RetryLimit    string
+	RetryRepair   string
+	RetryDropped  int
+	RetryResidual string
+	// ParseLimit 是 layout_limit 这次拒绝具体触发的是哪个上限（section_total / aside_total /
+	// component_repeat）；ParseRepair 记录这次做过哪种确定性修复（例如 layout_trim），
+	// DroppedSections 是裁剪掉的区块数，ParseResidual 是「修复后仍被拒」的残留原因枚举。
+	// 全部是闭集枚举或我们自己的计数，不含模型正文、模型给出的 id 或请求内容。
+	ParseLimit      string
+	ParseRepair     string
+	DroppedSections int
+	ParseResidual   string
+	Routes          string
 	// Transport 是本次生成里每次实际请求尝试的传输形态摘要（脱敏：只有路由序号、
 	// 形态枚举与块数/首块耗时这类数字，不含正文、凭证或思考内容）。
 	// 它要能分开四种情况：没拿到响应、上游拒收、JSON 回退（不支持流式）、SSE 零块或有块。
@@ -184,10 +200,49 @@ func (d *overviewFailureDiagnostics) logArgs() []any {
 	if d.ParseRetry != "" {
 		args = append(args, "parse_retry", d.ParseRetry)
 	}
+	if d.ParseLimit != "" {
+		args = append(args, "parse_limit", d.ParseLimit)
+	}
+	if d.ParseRepair != "" {
+		args = append(args, "parse_repair", d.ParseRepair)
+	}
+	if d.DroppedSections > 0 {
+		args = append(args, "dropped_sections", d.DroppedSections)
+	}
+	if d.ParseResidual != "" {
+		args = append(args, "parse_residual", d.ParseResidual)
+	}
+	if d.RetryKind != "" {
+		args = append(args, "retry_parse_kind", d.RetryKind)
+	}
+	if d.RetryLimit != "" {
+		args = append(args, "retry_limit", d.RetryLimit)
+	}
+	if d.RetryRepair != "" {
+		args = append(args, "retry_repair", d.RetryRepair)
+	}
+	if d.RetryDropped > 0 {
+		args = append(args, "retry_dropped_sections", d.RetryDropped)
+	}
+	if d.RetryResidual != "" {
+		args = append(args, "retry_residual", d.RetryResidual)
+	}
 	if d.Routes != "" {
 		args = append(args, "routes", d.Routes)
 	}
 	return args
+}
+
+// recordParseRepair 记录一次确定性裁剪的尝试结果：Repair 是修复类型、DroppedSections 是
+// 裁剪掉的区块数、ResidualKind 是「裁剪后仍被拒」的残留原因。三者都是闭集枚举或我们自己的
+// 计数，不含模型正文，也不改变任何成功/失败判定；没有尝试过修复时全部为空/零。
+func (d *overviewFailureDiagnostics) recordParseRepair(recovery overview.ParseRecovery) {
+	if d == nil {
+		return
+	}
+	d.ParseRepair = recovery.Repair
+	d.DroppedSections = recovery.DroppedSections
+	d.ParseResidual = recovery.ResidualKind
 }
 
 // stop 记录从生成开始到失败为止的耗时；失败路径必须在返回错误前调用它。
@@ -648,16 +703,25 @@ func (d *Dispatcher) generateOverviewSummary(
 	diag.FinishReason = finishReason
 	// 严格校验失败时只做有限的、有界的恢复，顺序固定：
 	// 1) 先走既有的兼容降级（剥代码块/说明包装；items 改写清单超上限截到前 12 条）；
-	// 2) 仍失败、且失败点属于闭集可纠正类（条目区块缺 item_ids，或 items 改写清单引用了
-	//    不允许的 item_id）时，用一次带对应纠正说明的重试补回来。
-	// 重试只针对这两类可确定性纠正的拒绝，不把上一版原始输出回喂模型，也不放宽任何校验；
+	//    布局超过硬上限时按确定性规则裁掉多余区块（主区截到上限、右栏截到上限、同一组件
+	//    超出自身 max_sections 的重复块），再走同一套严格校验重新判定；
+	// 2) 仍失败、且失败点属于闭集可纠正类（条目区块缺 item_ids、items 改写清单引用了
+	//    不允许的 item_id，或布局超限裁剪后仍不合规）时，用一次带对应纠正说明的重试补回来。
+	// 重试只针对这几类可确定性纠正的拒绝，不把上一版原始输出回喂模型，也不放宽任何校验；
 	// 剩余预算不足一次完整生成就放弃重试，按首次拒绝记失败，绝不追加预算。
 	stored, recovery, parseErr := overview.ParseModelOutputFlexible(raw, source, facts)
+	diag.recordParseRepair(recovery)
 	if parseErr != nil {
 		if retryReason := overview.RetryReasonAfterRejection(parseErr); retryReason != "" {
 			if !overviewRetryBudgetAllows(ctx) {
 				diag.ParseRetry = retryReason + ",retry_skipped_budget"
 			} else {
+				// 先给「触发重试的那次拒绝」留一份独立证据，再让第二次解析覆盖主字段。
+				diag.RetryKind = overview.ParseFailureKindOf(parseErr)
+				diag.RetryLimit = overview.ParseLimitSurface(parseErr)
+				diag.RetryRepair = diag.ParseRepair
+				diag.RetryDropped = diag.DroppedSections
+				diag.RetryResidual = diag.ParseResidual
 				diag.ParseRetry = retryReason
 				retriedRaw, retriedFinish, retryErr := consumeOverviewCompletion(ctx, llm, overviewRetryRequest(request, outputSchema, retryReason), diag, started)
 				if retryErr != nil {
@@ -669,6 +733,7 @@ func (d *Dispatcher) generateOverviewSummary(
 				diag.OutputBytes = len(raw)
 				diag.FinishReason = finishReason
 				stored, recovery, parseErr = overview.ParseModelOutputFlexible(raw, source, facts)
+				diag.recordParseRepair(recovery)
 				if parseErr == nil {
 					diag.ParseRetry = retryReason + ",retry_recovered"
 				} else {
@@ -682,6 +747,7 @@ func (d *Dispatcher) generateOverviewSummary(
 		diag.Stage = overviewStageParse
 		diag.ParseKind = overview.ParseFailureKindOf(parseErr)
 		diag.ParseDetail = overview.ParseFailureDetail(parseErr)
+		diag.ParseLimit = overview.ParseLimitSurface(parseErr)
 		switch {
 		// 归一后的 length 覆盖上游的 length / max_tokens：正文被输出上限截断，
 		// 不是「模型写了不合规内容」，单独记录原因，避免与真正的不合规输出混为一谈。
