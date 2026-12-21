@@ -123,20 +123,23 @@ type overviewFailureDiagnostics struct {
 	// retry_* 是「触发重试的那一次拒绝」的证据快照：重试若成功，上面的 ParseKind/ParseLimit/
 	// ParseRepair/DroppedSections 会被第二次解析覆盖，只看那组字段就无法解释「第一次为什么
 	// 被拒、当时裁剪掉了多少」。这里同样是闭集枚举与我们自己的计数，不含模型正文或 id。
-	RetryKind     string
-	RetryLimit    string
-	RetryRepair   string
-	RetryDropped  int
-	RetryResidual string
+	RetryKind      string
+	RetryLimit     string
+	RetryLimitComp string
+	RetryRepair    string
+	RetryDropped   int
+	RetryResidual  string
 	// ParseLimit 是 layout_limit 这次拒绝具体触发的是哪个上限（section_total / aside_total /
 	// component_repeat）；ParseRepair 记录这次做过哪种确定性修复（例如 layout_trim），
 	// DroppedSections 是裁剪掉的区块数，ParseResidual 是「修复后仍被拒」的残留原因枚举。
 	// 全部是闭集枚举或我们自己的计数，不含模型正文、模型给出的 id 或请求内容。
-	ParseLimit      string
-	ParseRepair     string
-	DroppedSections int
-	ParseResidual   string
-	Routes          string
+	ParseLimit string
+	// ParseLimitComponent 只在 component_repeat 时有值：哪个组件重复超限（受控目录里的组件 ID）。
+	ParseLimitComponent string
+	ParseRepair         string
+	DroppedSections     int
+	ParseResidual       string
+	Routes              string
 	// Transport 是本次生成里每次实际请求尝试的传输形态摘要（脱敏：只有路由序号、
 	// 形态枚举与块数/首块耗时这类数字，不含正文、凭证或思考内容）。
 	// 它要能分开四种情况：没拿到响应、上游拒收、JSON 回退（不支持流式）、SSE 零块或有块。
@@ -203,6 +206,9 @@ func (d *overviewFailureDiagnostics) logArgs() []any {
 	if d.ParseLimit != "" {
 		args = append(args, "parse_limit", d.ParseLimit)
 	}
+	if d.ParseLimitComponent != "" {
+		args = append(args, "parse_limit_component", d.ParseLimitComponent)
+	}
 	if d.ParseRepair != "" {
 		args = append(args, "parse_repair", d.ParseRepair)
 	}
@@ -217,6 +223,9 @@ func (d *overviewFailureDiagnostics) logArgs() []any {
 	}
 	if d.RetryLimit != "" {
 		args = append(args, "retry_limit", d.RetryLimit)
+	}
+	if d.RetryLimitComp != "" {
+		args = append(args, "retry_limit_component", d.RetryLimitComp)
 	}
 	if d.RetryRepair != "" {
 		args = append(args, "retry_repair", d.RetryRepair)
@@ -243,6 +252,10 @@ func (d *overviewFailureDiagnostics) recordParseRepair(recovery overview.ParseRe
 	d.ParseRepair = recovery.Repair
 	d.DroppedSections = recovery.DroppedSections
 	d.ParseResidual = recovery.ResidualKind
+	// 降级成功同样要能指认是哪条上限：否则线上只看到 layout_trim + dropped_sections=N，
+	// 还是分不清超的是总块数、右栏还是某个组件重复。
+	d.ParseLimit = recovery.Limit
+	d.ParseLimitComponent = recovery.LimitComponent
 }
 
 // stop 记录从生成开始到失败为止的耗时；失败路径必须在返回错误前调用它。
@@ -719,6 +732,7 @@ func (d *Dispatcher) generateOverviewSummary(
 				// 先给「触发重试的那次拒绝」留一份独立证据，再让第二次解析覆盖主字段。
 				diag.RetryKind = overview.ParseFailureKindOf(parseErr)
 				diag.RetryLimit = overview.ParseLimitSurface(parseErr)
+				diag.RetryLimitComp = overview.ParseLimitComponent(parseErr)
 				diag.RetryRepair = diag.ParseRepair
 				diag.RetryDropped = diag.DroppedSections
 				diag.RetryResidual = diag.ParseResidual
@@ -748,6 +762,7 @@ func (d *Dispatcher) generateOverviewSummary(
 		diag.ParseKind = overview.ParseFailureKindOf(parseErr)
 		diag.ParseDetail = overview.ParseFailureDetail(parseErr)
 		diag.ParseLimit = overview.ParseLimitSurface(parseErr)
+		diag.ParseLimitComponent = overview.ParseLimitComponent(parseErr)
 		switch {
 		// 归一后的 length 覆盖上游的 length / max_tokens：正文被输出上限截断，
 		// 不是「模型写了不合规内容」，单独记录原因，避免与真正的不合规输出混为一谈。

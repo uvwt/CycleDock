@@ -51,8 +51,18 @@ const (
 // maxSectionItems 是“每块条目上限”的唯一定义：后端拼接程序区块时按它截断，
 // 前端渲染同样只取前 maxSectionItems 条，双方都把它当截断而不是非法内容。
 const (
-	maxSections = 10
+	// maxSections 从 10 放宽到 12（2026-12-22）。
+	// 体积依据（可复核）：agent 包 TestStreamingLayoutLimitTrimsExcessSectionsAndPersists
+	// 在同规模输入上给出 14 块 ≈ 5823 字节（约 416 字节/块），生产三次 layout_limit 的输出
+	// 是 4398 / 5481 / 5824 字节、finish_reason=stop，换算即约 10.6 / 13.2 / 14 块——旧上限
+	// 10 正好卡在这个区间的下沿，模型只是多排了两三块就被整份判废。
+	// 渲染依据：前端主区是可滚动列表、半宽块按两列栅格成行（无区块数量上限），12 块正好
+	// 6 整行，桌面与窄屏都不会破版（见 web/e2e/overview-layout-caps-proof.mjs 的同版截图）。
+	// 放宽后仍由确定性裁剪 + 一次有界重试兜底，校验规则一条没松。
+	maxSections = 12
 	// maxAsideSections 是右栏（宽屏未选中事项时显示）允许的辅助区块数量上限。
+	// 保持 2：前端 overview-workbench.ts 的 MAX_RAIL_SECTIONS 写死 2 并 slice(0, 2)，
+	// 放宽后端只会让第三块被前端静默丢掉；且右栏是 330px 的窄列，堆三块会顶到首屏之外。
 	maxAsideSections     = 2
 	maxSectionItems      = 8
 	maxSectionTitleRunes = 80
@@ -127,14 +137,18 @@ var componentCatalog = []ComponentSpec{
 		Description: "程序核实的事实计数条（不引用条目，数量由后端计算）。",
 	},
 	{
-		ID:            ComponentAttentionList,
-		ItemKind:      "attention",
-		AIEnabled:     true,
-		Emphases:      []string{EmphasisPrimary, EmphasisSecondary, EmphasisCompact},
-		Widths:        standardWidths,
-		Heights:       standardHeights,
-		Actions:       []string{ActionOpenCard, ActionOpenMessage},
-		MaxSections:   3,
+		ID:        ComponentAttentionList,
+		ItemKind:  "attention",
+		AIEnabled: true,
+		Emphases:  []string{EmphasisPrimary, EmphasisSecondary, EmphasisCompact},
+		Widths:    standardWidths,
+		Heights:   standardHeights,
+		Actions:   []string{ActionOpenCard, ActionOpenMessage},
+		// 从 3 放宽到 4（2026-12-22）：前端把待处理条目分成 critical / warning / pending /
+		// review / new_reply 五个筛选桶，模型最常见的拆法就是按桶分块；3 块装不下前四类，
+		// 4 块正好覆盖四类需要动手的桶。同时同规模输入有 48 条待处理事实，每块 8 条，
+		// 4 块能显示 32 条（3 块只有 24 条）。
+		MaxSections:   4,
 		MaxItems:      maxSectionItems,
 		RequiresItems: true,
 		Description:   "需要用户处理或查看的真实条目列表，可多次使用不同条目子集与标题。",

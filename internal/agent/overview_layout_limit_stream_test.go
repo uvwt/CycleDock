@@ -145,12 +145,14 @@ func layoutLimitPaddedGoodAnswer(input overview.ModelInput, summary string) stri
 	return string(raw)
 }
 
-// layoutLimitExcessSectionsAnswer 造 12 块全部合规的主区（超标只体现在总块数），
-// 并按生产输出量级用 bullet_list 撑到 4～6KB。
+// layoutLimitExcessSectionsAnswer 造 14 块全部合规的主区（超标只体现在总块数；放宽后
+// 主区上限是 12，attention_list 4 次用满上限但这里只用 3 次），并按生产输出量级用
+// bullet_list 撑到 4～6KB。
 func layoutLimitExcessSectionsAnswer(input overview.ModelInput, summary string) string {
 	attention := layoutLimitIDsByKind(input, "fact", "message")
 	running := layoutLimitIDsByKind(input, "running")
-	pad := layoutLimitPad(200)
+	// 主区加到 14 块后总长度会往上走，逐条填充相应收短，保证仍落在生产的 4～6KB 量级。
+	pad := layoutLimitPad(130)
 	sections := []map[string]any{
 		layoutLimitAttention("先处理这些", attention[:1]),
 		layoutLimitRunning("正在执行", running[:1]),
@@ -164,11 +166,14 @@ func layoutLimitExcessSectionsAnswer(input overview.ModelInput, summary string) 
 		layoutLimitTextBlock("说明", "只做受控 Markdown 摘要。"),
 		layoutLimitBullets("下一步", pad, pad, pad),
 		layoutLimitBullets("再看一遍", "确认发布时间窗口"),
+		layoutLimitAttention("第 13 块：超出主区总块数上限", attention[1:2]),
+		layoutLimitAttention("第 14 块：超出主区总块数上限", attention[2:3]),
 	}
 	return layoutLimitAnswer(input, summary, sections, nil)
 }
 
-// layoutLimitRepeatedComponentAnswer 造「同一组件重复 4 次」（attention_list 的 max_sections 是 3）。
+// layoutLimitRepeatedComponentAnswer 造「同一组件重复 5 次」（attention_list 放宽后的
+// max_sections 是 4，第 5 次才超限）。
 func layoutLimitRepeatedComponentAnswer(input overview.ModelInput, summary string) string {
 	attention := layoutLimitIDsByKind(input, "fact", "message")
 	running := layoutLimitIDsByKind(input, "running")
@@ -177,6 +182,7 @@ func layoutLimitRepeatedComponentAnswer(input overview.ModelInput, summary strin
 		layoutLimitAttention("待处理二", attention[1:2]),
 		layoutLimitAttention("待处理三", attention[2:3]),
 		layoutLimitAttention("待处理四", attention[3:4]),
+		layoutLimitAttention("待处理五（超出 max_sections）", attention[4:5]),
 		layoutLimitRunning("正在执行", running[:1]),
 		layoutLimitStat("实时计数"),
 		layoutLimitMetric("异常数", "critical"),
@@ -203,7 +209,7 @@ func layoutLimitExcessAsideAnswer(input overview.ModelInput, summary string) str
 }
 
 // layoutLimitUnrepairableAnswer 造「总块数超限 + 保留块里仍有非法内容」的输出：
-// 确定性裁剪能裁到 10 块，但留下来的 metric_card 用了不存在的指标键，必须仍被拒绝。
+// 确定性裁剪能裁到 12 块，但留下来的 metric_card 用了不存在的指标键，必须仍被拒绝。
 func layoutLimitUnrepairableAnswer(input overview.ModelInput, summary string) string {
 	answer := layoutLimitExcessSectionsAnswer(input, summary)
 	var doc map[string]any
@@ -247,35 +253,40 @@ func layoutLimitSchemaMaxItems(t *testing.T, record streamCallRecord, key string
 // 产物 schema 的 maxItems 与校验常量一致、提示词写明三个上限、输入 Limits 表确实进了请求体。
 func assertLayoutLimitRequestShape(t *testing.T, record streamCallRecord, label string) {
 	t.Helper()
-	if got := layoutLimitSchemaMaxItems(t, record, "sections"); got != 10 {
-		t.Fatalf("%s: schema sections.maxItems=%d, want 10", label, got)
+	// 放宽后的上限：主区 12 块（原 10），右栏仍 2 块。
+	if got := layoutLimitSchemaMaxItems(t, record, "sections"); got != 12 {
+		t.Fatalf("%s: schema sections.maxItems=%d, want 12", label, got)
 	}
 	if got := layoutLimitSchemaMaxItems(t, record, "aside"); got != 2 {
 		t.Fatalf("%s: schema aside.maxItems=%d, want 2", label, got)
 	}
 	for _, want := range []string{
-		"sections at most 10 blocks",
+		"sections at most 12 blocks",
 		"aside at most 2 blocks",
-		"a component may appear at most max_sections times",
+		"a component may appear at most its own max_sections times",
+		"Per-component repeat cap:",
+		"attention_list 4",
 	} {
 		if !strings.Contains(record.System, want) {
 			t.Fatalf("%s: system prompt missing cap %q", label, want)
 		}
 	}
-	if record.Input.Limits["max_sections"] != 10 || record.Input.Limits["max_aside_sections"] != 2 {
+	if record.Input.Limits["max_sections"] != 12 || record.Input.Limits["max_aside_sections"] != 2 {
 		t.Fatalf("%s: input limits map missing caps: %+v", label, record.Input.Limits)
 	}
 }
 
-// 场景 ①：主区块超 10。裁剪在本地完成，只花一次请求就落库（这是「修复前失败、修复后落库」
-// 里修复后的那一半）。
+// 场景 ①：主区块超上限（放宽后是 12，这里给 14 块）。裁剪在本地完成，只花一次请求就落库
+// （这是「修复前失败、修复后落库」里修复后的那一半）。
 func TestStreamingLayoutLimitTrimsExcessSectionsAndPersists(t *testing.T) {
 	env := newSameScaleOverviewEnv(t, 180)
 	probe := &overviewStreamProbe{}
 	sizes := &layoutLimitAnswerLog{}
 	const goodSummary = "裁剪后落库的同规模合成概要"
+	var answer string
 	probe.setScript(func(_ int, input overview.ModelInput) string {
-		return sizes.record(layoutLimitExcessSectionsAnswer(input, goodSummary))
+		answer = layoutLimitExcessSectionsAnswer(input, goodSummary)
+		return sizes.record(answer)
 	})
 	server := newOverviewStreamServer(t, probe)
 	defer server.Close()
@@ -301,10 +312,18 @@ func TestStreamingLayoutLimitTrimsExcessSectionsAndPersists(t *testing.T) {
 	if len(outputSizes) != 1 || outputSizes[0] < 4000 || outputSizes[0] > 6200 {
 		t.Fatalf("output size %v outside production-shaped 4~6KB range", outputSizes)
 	}
+	// 把「生产输出体积 ↔ 主区块数」的对应关系留成可核实的证据：这就是放宽 10→12 的依据。
+	blocks := strings.Count(answer, `"component":`)
+	if blocks != 14 {
+		t.Fatalf("same-scale 夹具主区块数=%d, want 14", blocks)
+	}
+	t.Logf("same-scale 超限输出：%d 字节 / %d 块主区；生产三次失败分别是 4398 / 5481 / 5824 字节", outputSizes[0], blocks)
 	line := env.waitLogLine(t, "parse_kind=layout_trim")
 	for _, want := range []string{
 		"parse_kind=layout_trim",
 		"parse_repair=layout_trim",
+		// 触发点必须能指认到具体上限，否则线上仍旧看不出超的是总块数还是右栏。
+		"parse_limit=section_total",
 		"dropped_sections=2",
 		"parse_recovered=true",
 		"finish_reason=stop",
@@ -314,15 +333,15 @@ func TestStreamingLayoutLimitTrimsExcessSectionsAndPersists(t *testing.T) {
 			t.Fatalf("裁剪成功日志缺少 %q: %s", want, line)
 		}
 	}
-	// 落库的布局必须是裁到 10 块之后的那份：被裁掉的 bullet_list 不再出现，保留的块仍在。
+	// 落库的布局必须是裁到 12 块之后的那份：超出的第 13、14 块不再出现，保留的块仍在。
 	view := renderOverviewForTest(t, store.New(env.pool), env.workspaceID, env.projectID)
 	if view.State != overview.StateReady || view.SummarySource != "ai" || view.Summary != goodSummary {
 		t.Fatalf("reopened read must use the trimmed persisted overview, got %+v", view)
 	}
 	textBlocks := 0
 	for _, section := range view.Layout.Sections {
-		if fmt.Sprintf("%s", section.Component) == "bullet_list" {
-			t.Fatalf("裁剪掉的 bullet_list 不应出现在落库布局: %+v", section)
+		if strings.Contains(section.Title, "超出主区总块数上限") {
+			t.Fatalf("被裁掉的第 13、14 块不应出现在落库布局: %+v", section)
 		}
 		if fmt.Sprintf("%s", section.Component) == "text_block" {
 			textBlocks++
@@ -333,7 +352,7 @@ func TestStreamingLayoutLimitTrimsExcessSectionsAndPersists(t *testing.T) {
 	}
 }
 
-// 场景 ②：某组件重复超限（attention_list 4 次 > max_sections 3）。
+// 场景 ②：某组件重复超限（attention_list 5 次 > 放宽后的 max_sections 4）。
 func TestStreamingLayoutLimitTrimsRepeatedComponentAndPersists(t *testing.T) {
 	env := newSameScaleOverviewEnv(t, 180)
 	probe := &overviewStreamProbe{}
@@ -355,8 +374,14 @@ func TestStreamingLayoutLimitTrimsRepeatedComponentAndPersists(t *testing.T) {
 	}
 	assertLayoutLimitRequestShape(t, probe.records()[0], "first request")
 	line := env.waitLogLine(t, "parse_kind=layout_trim")
-	if !strings.Contains(line, "dropped_sections=1") {
-		t.Fatalf("组件重复裁剪应记 1 条: %s", line)
+	for _, want := range []string{
+		"parse_limit=component_repeat",
+		"parse_limit_component=attention_list",
+		"dropped_sections=1",
+	} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("组件重复裁剪日志缺少 %q: %s", want, line)
+		}
 	}
 }
 
@@ -380,8 +405,10 @@ func TestStreamingLayoutLimitTrimsExcessAsideAndPersists(t *testing.T) {
 		t.Fatalf("裁剪后必须落库成功, got %+v", snapshot)
 	}
 	line := env.waitLogLine(t, "parse_kind=layout_trim")
-	if !strings.Contains(line, "dropped_sections=1") {
-		t.Fatalf("右栏裁剪应记 1 条: %s", line)
+	for _, want := range []string{"parse_limit=aside_total", "dropped_sections=1"} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("右栏裁剪日志缺少 %q: %s", want, line)
+		}
 	}
 }
 

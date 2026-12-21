@@ -138,6 +138,17 @@ func ParseLimitSurface(err error) string {
 	return ""
 }
 
+// ParseLimitComponent 返回这次 layout_limit 里「哪个组件重复超限」的组件 ID；
+// 只在 component_repeat 时有值，其余情况返回空串。取值来自我们的受控目录
+// （layoutLimitComponentError 只在 spec.ID 处调用），不是模型给出的文本，可以安全落日志。
+func ParseLimitComponent(err error) string {
+	var failure *layoutLimitFailure
+	if err != nil && errors.As(err, &failure) {
+		return failure.component
+	}
+	return ""
+}
+
 // RetryReasonAfterRejection 判断一次解析失败是否值得一次有界重试，并返回闭集的
 // 重试原因枚举；不需要重试时返回空串。
 //
@@ -249,6 +260,10 @@ type ParseRecovery struct {
 	// ResidualKind 是「确定性修复之后仍然被拒」的具体枚举；修复成功时为空。
 	// 它不改变对外失败口径，只用于诊断。
 	ResidualKind string
+	// Limit / LimitComponent 记录首次拒绝时具体触发的是哪条上限：生产上只有
+	// parse_kind=layout_limit 等于没写，必须能指认到「总区块数 / 右栏 / 哪个组件重复」。
+	Limit          string
+	LimitComponent string
 }
 
 // ParseRecoveryItemsTrimmed 是「条目改写清单超上限被有界截断」这一降级的枚举。
@@ -383,12 +398,16 @@ func ParseModelOutputFlexible(raw string, source store.ProjectOverviewSource, fa
 		if !ok {
 			return Stored{}, ParseRecovery{}, err
 		}
+		limit := ParseLimitSurface(err)
+		limitComponent := ParseLimitComponent(err)
 		trimmedStored, trimErr := ParseModelOutput(trimmedRaw, source, facts)
 		if trimErr == nil {
 			return trimmedStored, ParseRecovery{
 				Kind:            ParseRecoveryLayoutTrimmed,
 				Repair:          ParseRecoveryLayoutTrimmed,
 				DroppedSections: droppedSections,
+				Limit:           limit,
+				LimitComponent:  limitComponent,
 			}, nil
 		}
 		// 裁剪后仍不合法：保持「超限」这个首次失败点（它正是上层那一次有界重试要纠正的问题），
@@ -397,6 +416,8 @@ func ParseModelOutputFlexible(raw string, source store.ProjectOverviewSource, fa
 			Repair:          ParseRecoveryLayoutTrimmed,
 			DroppedSections: droppedSections,
 			ResidualKind:    ClassifyParseFailure(trimErr),
+			Limit:           limit,
+			LimitComponent:  limitComponent,
 		}, err
 	case ParseFailureJSONInvalid:
 		candidate, ok := extractTopLevelJSONObject(raw)
