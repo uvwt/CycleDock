@@ -1247,6 +1247,101 @@ function mockOverview(projectID) {
         },
       };
     }
+    case "wide": {
+      // 布局上限取证夹具：主区排满 12 块（放宽后的上限），右栏 2 块。
+      // 用来确认「放宽主区块数上限」之后桌面与窄屏都不会破版，与真实模型无关。
+      // 这里只用本作用域自带的条目：别的 case 里的 runningItem / reviewItem 是块级局部变量。
+      const runningItem = {
+        key: "running_attempt:running:todo-1",
+        kind: "running",
+        status: "running",
+        title: "正在执行：清理磁盘脚本",
+        card_id: "todo-1",
+        card_kind: "todo",
+        execution_status: "running",
+        execution_started_at: minutesAgo(10),
+        updated_at: minutesAgo(2),
+        actions: ["open_card"],
+      };
+      const reviewItem = {
+        key: "review_waiting:review:todo-2",
+        kind: "attention",
+        category: "review",
+        status: "review",
+        urgency: "normal",
+        title: "待验收：巡检报告模板",
+        detail: "任务已到待验收，确认后才算完成。",
+        card_id: "todo-2",
+        card_kind: "todo",
+        updated_at: minutesAgo(12),
+        actions: ["open_card"],
+      };
+      const confirmItem = {
+        key: "pending_confirm:pending:todo-3",
+        kind: "attention",
+        category: "approval",
+        status: "pending",
+        urgency: "normal",
+        title: "待确认：放宽后的巡检阈值",
+        detail: "等待你确认新的巡检判定口径。",
+        card_id: "todo-3",
+        card_kind: "todo",
+        updated_at: minutesAgo(15),
+        actions: ["open_card"],
+      };
+      return {
+        ...base,
+        summary: "按放宽后的上限排满：主区 12 块、右栏 2 块。",
+        generated_at: minutesAgo(2),
+        counts: mixedCounts,
+        items: mixedItems,
+        routine: mixedRoutine,
+        layout: {
+          version: 2,
+          source: "ai",
+          intro: "**布局上限取证**：主区 12 块成对成行，右栏固定两块。",
+          sections: [
+            overviewSection("summary", "hero", "概要"),
+            overviewSection("attention_list", "primary", "需要处理", [alertItem, approvalItem]),
+            // attention_list 用到 3 块：正好是它的 max_sections 上限，证明同组件重复到上限也不破版。
+            overviewSection("attention_list", "secondary", "待验收", [reviewItem]),
+            overviewSection("attention_list", "secondary", "待确认", [confirmItem]),
+            overviewSection("running_list", "secondary", "正在执行", [runningItem]),
+            overviewSection("checkin_board", "secondary", "巡检状态", [checkinCritical, checkinHealthy]),
+            overviewSection("stat_strip", "compact", "实时计数"),
+            // 数字卡/进度卡在页面上取的是后端算好的对象（key/value/tone），不是裸 key 字符串，
+            // 给错形状会被前端直接丢掉，等于这块没渲染。
+            overviewSection("metric_card", "compact", "严重异常", [], {
+              width: "half",
+              metric: { key: "critical", value: 1, tone: "critical" },
+            }),
+            overviewSection("metric_card", "compact", "待放行", [], {
+              width: "half",
+              metric: { key: "pending_approvals", value: 1, tone: "warning" },
+            }),
+            overviewSection("progress_card", "secondary", "巡检健康占比", [], {
+              progress: { key: "checkin_healthy", kind: "ratio", percent: 50, value: "1", total: "2" },
+            }),
+            overviewSection("text_block", "secondary", "本周重点", [], {
+              width: "half",
+              body: "**先清盘**，再处理放行，最后复核巡检。",
+            }),
+            overviewSection("bullet_list", "secondary", "下一步", [], {
+              width: "half",
+              bullets: ["清理磁盘", "放行清理脚本", "复核巡检结论"],
+            }),
+          ],
+          aside: [
+            overviewSection("text_block", "secondary", "怎么读今天", [], {
+              body: "先看主区前四块，其余是背景。",
+            }),
+            overviewSection("bullet_list", "secondary", "待你决策", [], {
+              bullets: ["放行清理脚本", "确认告警后安排清盘"],
+            }),
+          ],
+        },
+      };
+    }
     case "focus": {
       // 版式主题：重点突出型——概要短、两件动作占主位、计数退到次要。
       return {

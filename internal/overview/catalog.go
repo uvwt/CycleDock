@@ -51,8 +51,18 @@ const (
 // maxSectionItems 是“每块条目上限”的唯一定义：后端拼接程序区块时按它截断，
 // 前端渲染同样只取前 maxSectionItems 条，双方都把它当截断而不是非法内容。
 const (
-	maxSections = 10
+	// maxSections 从 10 放宽到 12（2026-12-22）。
+	// 体积依据（可复核）：agent 包 TestStreamingLayoutLimitTrimsExcessSectionsAndPersists
+	// 在同规模输入上给出 14 块 ≈ 5823 字节（约 416 字节/块），生产三次 layout_limit 的输出
+	// 是 4398 / 5481 / 5824 字节、finish_reason=stop，换算即约 10.6 / 13.2 / 14 块——旧上限
+	// 10 正好卡在这个区间的下沿，模型只是多排了两三块就被整份判废。
+	// 渲染依据：前端主区是可滚动列表、半宽块按两列栅格成行（无区块数量上限），12 块正好
+	// 6 整行，桌面与窄屏都不会破版（见 web/e2e/overview-layout-caps-proof.mjs 的同版截图）。
+	// 放宽后仍由确定性裁剪 + 一次有界重试兜底，校验规则一条没松。
+	maxSections = 12
 	// maxAsideSections 是右栏（宽屏未选中事项时显示）允许的辅助区块数量上限。
+	// 保持 2：前端 overview-workbench.ts 的 MAX_RAIL_SECTIONS 写死 2 并 slice(0, 2)，
+	// 放宽后端只会让第三块被前端静默丢掉；且右栏是 330px 的窄列，堆三块会顶到首屏之外。
 	maxAsideSections     = 2
 	maxSectionItems      = 8
 	maxSectionTitleRunes = 80
@@ -134,6 +144,9 @@ var componentCatalog = []ComponentSpec{
 		Widths:        standardWidths,
 		Heights:       standardHeights,
 		Actions:       []string{ActionOpenCard, ActionOpenMessage},
+		// 保持 3（2026-12-22 评估过 3→4，未放开）：前端能承载 4 块（已用 12 块夹具截图验证），
+		// 但生产日志里没有「哪个组件重复超限」的频率证据——老日志只有 parse_kind=layout_limit。
+		// 这次只放宽有体积证据的主区块数；等 parse_limit_component 落出数据再决定这一条。
 		MaxSections:   3,
 		MaxItems:      maxSectionItems,
 		RequiresItems: true,
