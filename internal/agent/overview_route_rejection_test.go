@@ -186,7 +186,7 @@ func TestManualOverviewRefreshLogsRouteRejectionsWithoutRawText(t *testing.T) {
 		t.Fatalf("第二条拒收路由只应请求一次，got %d", calls)
 	}
 
-	line := lastLogLine(t, env.logs, "Manual overview refresh failed")
+	line := waitForOverviewFailureLogLine(t, env.logs, 5*time.Second)
 	for _, want := range []string{
 		"error_code=model_error",
 		"http_status=400",
@@ -205,6 +205,13 @@ func TestManualOverviewRefreshLogsRouteRejectionsWithoutRawText(t *testing.T) {
 	}
 }
 
+// waitForOverviewFailure 等待这一轮失败在库里落定：快照有错误码且租约已清空。
+//
+// 注意它只覆盖数据库状态，不覆盖日志：失败落库（写 error_code 并把 attempt_started_at
+// 置空）在项目锁内的一条 SQL 里完成后，这两件事就都成立了；而「Manual overview refresh
+// failed」是后台 goroutine（runManualOverviewRefresh）退出锁、拿到错误之后才写的 Warn。
+// 两者之间有一段空窗，所以断言日志必须再单独等它落盘，不能拿这里返回的结果当
+// 「日志已存在」。PG 上这条空窗会被调度放大，就是 CI 里那次偶发失败的成因。
 func waitForOverviewFailure(t *testing.T, env *overviewRouteEnv, timeout time.Duration) store.ProjectOverviewSnapshot {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -223,17 +230,39 @@ func waitForOverviewFailure(t *testing.T, env *overviewRouteEnv, timeout time.Du
 	return store.ProjectOverviewSnapshot{}
 }
 
-// lastLogLine 取最后一条包含该消息的日志行，避免多轮记录互相干扰。
-func lastLogLine(t *testing.T, logs *recordingLog, message string) string {
-	t.Helper()
+// logSource 是「能读出当前全部日志」的最小接口。
+// 生产路径用 recordingLog，时序用例用会延迟写入的实现在同一套等待逻辑上验证。
+type logSource interface {
+	String() string
+}
+
+// findLastLogLine 取最后一条包含该消息的日志行；没有匹配时返回空串。
+// 分成「查」与「等」两步，是为了让等待逻辑可以反复查而不必在第一次查空时就判失败。
+func findLastLogLine(logs logSource, message string) string {
 	var last string
 	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
 		if strings.Contains(line, message) {
 			last = line
 		}
 	}
-	if last == "" {
-		t.Fatalf("没有找到 %q 日志：\n%s", message, logs.String())
-	}
 	return last
+}
+
+// waitForOverviewFailureLogLine 有界等待本轮失败日志落盘并返回该行。
+//
+// 日志由后台 goroutine 在失败落库、退出项目锁之后才写，与数据库状态不是同一个
+// 同步点（见 waitForOverviewFailure 的说明）。这里按固定间隔重查到出现为止，超时才算失败：
+// 既不给一段无意义的固定等待，也不会因为调度落后就误判成「日志没写」。
+func waitForOverviewFailureLogLine(t *testing.T, logs logSource, timeout time.Duration) string {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		if line := findLastLogLine(logs, "Manual overview refresh failed"); line != "" {
+			return line
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("%s 内未等到「Manual overview refresh failed」落盘；已落盘日志：\n%s", timeout, logs.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
