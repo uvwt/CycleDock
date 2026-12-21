@@ -17,7 +17,7 @@ func TestChatStreamEmitsDeltasAndReassemblesTools(t *testing.T) {
 		"data: [DONE]",
 	}, "\n")
 	var deltas []string
-	got, err := readChatStream(strings.NewReader(data), func(s string) { deltas = append(deltas, s) }, nil)
+	got, err := readChatStream(strings.NewReader(data), func(s string) { deltas = append(deltas, s) }, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,7 @@ func TestChatStreamEmitsDeltasAndReassemblesTools(t *testing.T) {
 	}
 }
 func TestChatStreamRejectsMalformedData(t *testing.T) {
-	_, err := readChatStream(strings.NewReader("data: {invalid-json}\n"), nil, nil)
+	_, err := readChatStream(strings.NewReader("data: {invalid-json}\n"), nil, nil, nil)
 	if err == nil {
 		t.Fatal("malformed stream must fail")
 	}
@@ -46,7 +46,7 @@ func TestChatToolInputsAreAvailableBeforeCompletion(t *testing.T) {
 			case first <- call:
 			default:
 			}
-		})
+		}, nil)
 		result <- err
 	}()
 	packet := `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"reply_message","arguments":"{\"content\":\"hello"}}]}}]}`
@@ -75,7 +75,7 @@ func TestChatStreamParsesFinalUsageChunk(t *testing.T) {
 		`data: {"choices":[],"usage":{"prompt_tokens":600,"completion_tokens":45,"prompt_tokens_details":{"cached_tokens":200},"completion_tokens_details":{"reasoning_tokens":15}}}`,
 		`data: [DONE]`,
 	}, "\n")
-	got, err := readChatStream(strings.NewReader(data), nil, nil)
+	got, err := readChatStream(strings.NewReader(data), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestChatStreamParsesResponseModel(t *testing.T) {
 		`data: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":10}}`,
 		`data: [DONE]`,
 	}, "\n")
-	got, err := readChatStream(strings.NewReader(data), nil, nil)
+	got, err := readChatStream(strings.NewReader(data), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestChatStreamCapturesReasoningAndThoughtSignatureWithoutLeakingToTextDelta
 		`data: [DONE]`,
 	}, "\n")
 	var deltas []string
-	got, err := readChatStream(strings.NewReader(data), func(s string) { deltas = append(deltas, s) }, nil)
+	got, err := readChatStream(strings.NewReader(data), func(s string) { deltas = append(deltas, s) }, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

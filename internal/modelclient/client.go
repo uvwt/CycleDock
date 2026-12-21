@@ -48,6 +48,45 @@ type Config struct {
 	OnTextDelta func(string)
 	// OnToolCall 接收当前调用的累计参数快照；回调只用于临时预览，不提前执行工具。
 	OnToolCall func(ToolCall)
+	// OnTransportObserved 在每次实际 HTTP 请求尝试结束后回调一次；重试与降级重发各算一次。
+	// 它上报这次尝试走到的传输形态与纯数字计数，不携带正文、凭证或思考内容，
+	// 调用方也只许记录这些安全字段。
+	OnTransportObserved func(TransportObservation)
+}
+
+// TransportOutcome 是一次请求实际走到的传输形态。
+// 这几种形态必须能分开：把「完全静默」错当成「在慢慢算」，或者把「没拿到响应」
+// 错当成「上游回了空流」，都会导出一个相反的超时策略结论。
+type TransportOutcome string
+
+const (
+	// TransportNoResponse 表示没能拿到可用的 HTTP 响应：连接失败、超时、
+	// 读取响应体中断或被取消都归在这里。
+	TransportNoResponse TransportOutcome = "no_response"
+	// TransportHTTPError 表示拿到了响应但状态码非 2xx。
+	TransportHTTPError TransportOutcome = "http_error"
+	// TransportJSON 表示 2xx 的普通 JSON 响应：上游不支持流式，或本次没要求流式。
+	TransportJSON TransportOutcome = "json"
+	// TransportStreamEmpty 表示 2xx 的 SSE 响应，但一个数据块都没收到。
+	TransportStreamEmpty TransportOutcome = "stream_empty"
+	// TransportStreamChunks 表示 2xx 的 SSE 响应，且确实收到了数据块。
+	TransportStreamChunks TransportOutcome = "stream_chunks"
+)
+
+// TransportObservation 是一次实际请求尝试的脱敏观测。
+// 它只含形态枚举与数字，不含正文、凭证、模型名以外的任何上游内容。
+type TransportObservation struct {
+	Outcome           TransportOutcome
+	HTTPStatus        int
+	Chunks            int
+	Bytes             int64
+	FirstChunkLatency time.Duration
+	Duration          time.Duration
+}
+
+// Streamed 表示这次尝试按流式走通并收到了数据块——此时「静默超时」才有意义。
+func (o TransportObservation) Streamed() bool {
+	return o.Outcome == TransportStreamChunks
 }
 
 // OutputSchema 是模型输出的 JSON Schema 契约，与工具参数 Schema 独立。
@@ -896,6 +935,13 @@ func (c *Client) Complete(
 		sentReasoning = false
 	}
 
+	notify := func(observation TransportObservation) {
+		if config.OnTransportObserved == nil {
+			return
+		}
+		config.OnTransportObserved(observation)
+	}
+
 	for {
 		body := struct {
 			Model           string              `json:"model"`
@@ -937,24 +983,52 @@ func (c *Client) Complete(
 			request.Header.Set("Authorization", "Bearer "+config.APIKey)
 		}
 
+		requestStartedAt := time.Now()
 		response, err := c.httpClient.Do(request)
 		if err != nil {
+			notify(TransportObservation{Outcome: TransportNoResponse, Duration: time.Since(requestStartedAt)})
 			return Completion{}, fmt.Errorf("model request: %w", err)
 		}
 
 		if stream &&
 			response.StatusCode >= 200 && response.StatusCode < 300 &&
 			strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
-			completion, streamErr := readChatStream(response.Body, config.OnTextDelta, config.OnToolCall)
+			// stats 由调用方持有、读流过程中原地累加：即使读流中途失败（没等到 [DONE] 就断），
+			// 已经收到几块这个事实也不会丢。
+			stats := &streamStats{}
+			completion, streamErr := readChatStream(response.Body, config.OnTextDelta, config.OnToolCall, stats)
 			response.Body.Close()
+			observation := TransportObservation{
+				Outcome:    TransportStreamEmpty,
+				HTTPStatus: response.StatusCode,
+				Chunks:     stats.chunks,
+				Bytes:      stats.bytes,
+				Duration:   time.Since(requestStartedAt),
+			}
+			if stats.chunks > 0 {
+				observation.Outcome = TransportStreamChunks
+				// 首块耗时按「从发出请求算起」：等响应头的时间也是真实等待的一部分。
+				observation.FirstChunkLatency = stats.firstChunkAt.Sub(requestStartedAt)
+			}
+			notify(observation)
 			return completion, streamErr
 		}
 		responseBody, err := readBounded(response.Body, response.ContentLength, maxResponseBytes)
 		response.Body.Close()
 		if err != nil {
+			notify(TransportObservation{
+				Outcome:    TransportNoResponse,
+				HTTPStatus: response.StatusCode,
+				Duration:   time.Since(requestStartedAt),
+			})
 			return Completion{}, err
 		}
 		if response.StatusCode < 200 || response.StatusCode >= 300 {
+			notify(TransportObservation{
+				Outcome:    TransportHTTPError,
+				HTTPStatus: response.StatusCode,
+				Duration:   time.Since(requestStartedAt),
+			})
 			// 部分 OpenAI 兼容中转不支持 stream_options.include_usage，遇到明确字段报错时降级重发并记住该端点。
 			if includeStreamUsage && isUnsupportedStreamOptionsError(response.StatusCode, responseBody) {
 				c.markStreamUsageUnsupported(config.BaseURL)
@@ -990,6 +1064,13 @@ func (c *Client) Complete(
 		if err := json.Unmarshal(responseBody, &decoded); err != nil {
 			return Completion{}, fmt.Errorf("%w: %v", ErrMalformedResponse, err)
 		}
+		// 走到这里说明是 2xx 的普通 JSON：要么上游不支持流式，要么本次没要求流式。
+		// 这个形态必须与「SSE 零块」分开记，否则会把「不支持流式」误判成「静默」。
+		notify(TransportObservation{
+			Outcome:    TransportJSON,
+			HTTPStatus: response.StatusCode,
+			Duration:   time.Since(requestStartedAt),
+		})
 		if len(decoded.Choices) == 0 {
 			return Completion{}, ErrEmptyResponse
 		}

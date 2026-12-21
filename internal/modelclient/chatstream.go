@@ -7,6 +7,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"time"
 )
 
 type chatStreamDelta struct {
@@ -35,7 +36,21 @@ type chatStreamDelta struct {
 
 // Chat Completions tool call arguments arrive in fragments, indexed by call.
 // We assemble them only inside the current Run; raw fragments are never durable.
-func readChatStream(reader io.Reader, onDelta func(string), onToolCall func(ToolCall)) (Completion, error) {
+// streamStats 是读流过程中原地累加的计数。
+// 它必须由调用方持有并在调用后读取：这样即便读流中途失败（例如没等到 [DONE] 就断），
+// 「收到了几块」这个事实也不会丢——而这正是判断上游有没有在出字节的依据。
+type streamStats struct {
+	chunks       int
+	bytes        int64
+	firstChunkAt time.Time
+}
+
+func readChatStream(
+	reader io.Reader,
+	onDelta func(string),
+	onToolCall func(ToolCall),
+	stats *streamStats,
+) (Completion, error) {
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 64<<10), int(maxResponseBytes))
 	var bytesRead int64
@@ -67,6 +82,14 @@ func readChatStream(reader io.Reader, onDelta func(string), onToolCall func(Tool
 		var packet chatStreamDelta
 		if err := json.Unmarshal([]byte(data), &packet); err != nil {
 			return Completion{}, fmt.Errorf("%w: chat stream data: %v", ErrMalformedResponse, err)
+		}
+		if stats != nil {
+			// 只累加数字：数据块数与原始字节合计，不含任何正文。
+			if stats.chunks == 0 {
+				stats.firstChunkAt = time.Now()
+			}
+			stats.chunks++
+			stats.bytes += int64(len(data))
 		}
 		if modelName := strings.TrimSpace(packet.Model); modelName != "" {
 			responseModel = modelName
