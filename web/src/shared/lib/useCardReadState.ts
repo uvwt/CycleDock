@@ -8,11 +8,8 @@ import type { Card, CardDetail } from "../api/types";
 import { patchCachedCard } from "./card-cache";
 import { activeCardAutoReadSuppression } from "./card-read-state";
 
-const DEFAULT_BATCH_MARK_READ_CONCURRENCY = 5;
-
 export interface BatchMarkReadResult {
-  succeededIDs: string[];
-  failedIDs: string[];
+  updatedCount: number;
 }
 
 function computeMaxMessageSequence(detail?: CardDetail): number {
@@ -137,72 +134,62 @@ export function useCardReadState(card?: Card | null) {
 }
 
 /**
- * 批量将多张卡片一键标为已读（如「免打扰」分组的「全部已读」操作）。
- * 复用单卡 `api.markCardRead`，限制并发并做乐观更新；单卡失败时只回滚失败项并给出明确提示。
+ * 批量把多张卡片一次性标为已读（分组「全部已读」与快速切卡面板的「一键已读」共用）。
+ *
+ * 只发一次请求：后端在同一条语句里 upsert 整批读游标，前端不再逐卡扇出，
+ * 因此不存在「前几张成功、后几张失败」却没有提示的部分成功。
+ * 乐观更新先清零未读，让徽标、未读筛选和计数立即响应；请求失败时按快照整体回滚，
+ * 成功与失败都再拉一次列表，确保界面状态最终以后端为准。
  */
-export function useBatchMarkCardsRead(projectID?: string) {
+export function useBatchMarkCardsRead(projectID: string) {
   const { t } = useTranslation();
   const [isPending, setIsPending] = useState(false);
 
   const markBatchRead = useCallback(
     async (cardIDs: readonly string[]): Promise<BatchMarkReadResult> => {
       const uniqueIDs = Array.from(new Set(cardIDs.filter(Boolean)));
-      if (uniqueIDs.length === 0 || isPending) {
-        return { succeededIDs: [], failedIDs: [] };
+      if (!projectID || uniqueIDs.length === 0 || isPending) {
+        return { updatedCount: 0 };
       }
 
       setIsPending(true);
-      const cachedCards = projectID
-        ? queryClient.getQueryData<Card[]>(keys.cards(projectID))
-        : undefined;
+      const cachedCards = queryClient.getQueryData<Card[]>(keys.cards(projectID));
       const prevByID = new Map<
         string,
         {
-          projectID?: string;
           unread?: boolean;
           marked_unread?: boolean;
           last_read_message_sequence?: number;
         }
       >();
-      const touchedProjects = new Set<string>();
-      if (projectID) touchedProjects.add(projectID);
 
       try {
         await Promise.all([
           ...uniqueIDs.map((id) =>
             queryClient.cancelQueries({ queryKey: keys.card(id) }),
           ),
-          ...(projectID
-            ? [
-                queryClient.cancelQueries({ queryKey: keys.cards(projectID) }),
-                queryClient.cancelQueries({
-                  queryKey: keys.mainDiscussion(projectID),
-                }),
-              ]
-            : []),
+          queryClient.cancelQueries({ queryKey: keys.cards(projectID) }),
+          queryClient.cancelQueries({
+            queryKey: keys.mainDiscussion(projectID),
+          }),
         ]);
 
-        // 先乐观清零未读状态，让列表里的免打扰未读点与计数立即响应。
         for (const id of uniqueIDs) {
           const detail = queryClient.getQueryData<CardDetail>(keys.card(id));
           const targetCard =
             cachedCards?.find((item) => item.id === id) || detail?.card;
-          const targetProjectID = targetCard?.project_id || projectID;
-          if (targetProjectID) touchedProjects.add(targetProjectID);
-
           const baselineSeq = Math.max(
             targetCard?.latest_message_sequence ?? 0,
             computeMaxMessageSequence(detail),
           );
           activeCardAutoReadSuppression.clearSuppressed(id);
           prevByID.set(id, {
-            projectID: targetProjectID,
             unread: targetCard?.unread,
             marked_unread: targetCard?.marked_unread,
             last_read_message_sequence: targetCard?.last_read_message_sequence,
           });
 
-          patchCachedCard(queryClient, id, targetProjectID, {
+          patchCachedCard(queryClient, id, projectID, {
             unread: false,
             marked_unread: false,
             last_read_message_sequence: Math.max(
@@ -212,64 +199,31 @@ export function useBatchMarkCardsRead(projectID?: string) {
           });
         }
 
-        const succeededIDs: string[] = [];
-        const failedIDs: string[] = [];
-        let cursor = 0;
-        const workerCount = Math.min(
-          DEFAULT_BATCH_MARK_READ_CONCURRENCY,
-          uniqueIDs.length,
-        );
-
-        await Promise.all(
-          Array.from({ length: workerCount }, async () => {
-            while (cursor < uniqueIDs.length) {
-              const id = uniqueIDs[cursor++];
-              const prev = prevByID.get(id);
-              try {
-                const result = await api.markCardRead(id);
-                succeededIDs.push(id);
-                patchCachedCard(queryClient, id, prev?.projectID, {
-                  last_read_message_sequence: result.last_read_message_sequence,
-                  unread: result.unread,
-                  marked_unread: result.marked_unread,
-                });
-              } catch {
-                failedIDs.push(id);
-                patchCachedCard(queryClient, id, prev?.projectID, {
-                  unread: prev?.unread,
-                  marked_unread: prev?.marked_unread,
-                  last_read_message_sequence: prev?.last_read_message_sequence,
-                });
-              }
-            }
-          }),
-        );
-
-        if (failedIDs.length === 0) {
-          toast.success(
-            t("已全部标为已读 ({{count}})", { count: succeededIDs.length }),
-          );
-        } else if (succeededIDs.length > 0) {
-          toast.warning(
-            t("已标为已读 {{succeeded}} 条，{{failed}} 条失败", {
-              succeeded: succeededIDs.length,
-              failed: failedIDs.length,
-            }),
-          );
+        const result = await api.markCardsRead(projectID, uniqueIDs);
+        if (result.updated_count === 0) {
+          toast.info(t("当前列表没有需要标为已读的卡片"));
         } else {
-          toast.error(t("批量标为已读失败"));
+          toast.success(
+            t("已标为已读 ({{count}})", { count: result.updated_count }),
+          );
         }
-
-        for (const pid of touchedProjects) {
-          void queryClient.invalidateQueries({ queryKey: keys.cards(pid) });
-          void queryClient.invalidateQueries({
-            queryKey: keys.mainDiscussion(pid),
+        return { updatedCount: result.updated_count };
+      } catch {
+        for (const [id, prev] of prevByID) {
+          patchCachedCard(queryClient, id, projectID, {
+            unread: prev.unread,
+            marked_unread: prev.marked_unread,
+            last_read_message_sequence: prev.last_read_message_sequence,
           });
         }
-
-        return { succeededIDs, failedIDs };
+        toast.error(t("批量标为已读失败"));
+        return { updatedCount: 0 };
       } finally {
         setIsPending(false);
+        void queryClient.invalidateQueries({ queryKey: keys.cards(projectID) });
+        void queryClient.invalidateQueries({
+          queryKey: keys.mainDiscussion(projectID),
+        });
       }
     },
     [isPending, projectID, t],

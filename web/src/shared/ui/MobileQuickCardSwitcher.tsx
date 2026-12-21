@@ -46,7 +46,10 @@ import {
 } from "../lib/card-focus";
 import { patchCachedCard, removeCachedCard } from "../lib/card-cache";
 import { useCardNotificationMute } from "../lib/useCardNotificationMute";
-import { activeCardAutoReadSuppression } from "../lib/card-read-state";
+import {
+  activeCardAutoReadSuppression,
+  getUnreadCardIDs,
+} from "../lib/card-read-state";
 import {
   useBatchMarkCardsRead,
   useCardReadState,
@@ -543,6 +546,14 @@ export function QuickCardSwitcherModal({
         ? currentList.filter((card) => isReviewTodoCard(card)).map((card) => card.id)
         : [],
     [activeTab, currentList],
+  );
+
+  // 「一键已读」的候选集：当前 Tab 与搜索过滤后列表里的未读卡片。
+  // 与列表徽标、未读筛选和分组计数共用 isCardUnread 口径，避免数字对不上；
+  // 只清读状态，不影响选择、生命周期和置顶。
+  const visibleUnreadIDs = useMemo(
+    () => getUnreadCardIDs(currentList, activeCardID),
+    [currentList, activeCardID],
   );
   // 仅在「待验收」Tab 且存在待验收卡片时保持批量验收态，切换 Tab 或列表清空后自动退出
   const isBatchMode =
@@ -1065,6 +1076,29 @@ export function QuickCardSwitcherModal({
                 </button>
               )}
             </div>
+            {visibleUnreadIDs.length > 0 && (
+              <button
+                type="button"
+                disabled={batchMarkRead.isPending}
+                aria-label={t("一键已读当前列表的 {{count}} 张未读卡片", {
+                  count: visibleUnreadIDs.length,
+                })}
+                title={t("一键已读当前列表的 {{count}} 张未读卡片", {
+                  count: visibleUnreadIDs.length,
+                })}
+                onClick={() => void batchMarkRead.markBatchRead(visibleUnreadIDs)}
+                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 text-xs font-medium whitespace-nowrap text-sky-700 transition-colors hover:bg-sky-500/20 disabled:opacity-50 dark:text-sky-300"
+              >
+                {batchMarkRead.isPending ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <CheckCheck className="size-3.5" />
+                )}
+                <span>
+                  {t("一键已读 ({{count}})", { count: visibleUnreadIDs.length })}
+                </span>
+              </button>
+            )}
             {activeTab === "review" && reviewCards.length > 0 && (
               <button
                 type="button"

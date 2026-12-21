@@ -15,6 +15,26 @@ export function isCardUnread(
 }
 
 /**
+ * 汇总一组卡片里的未读卡片 ID，口径与 `isCardUnread` 完全一致：
+ * 当前打开着的那张卡只有被手动标为未读才算未读，其余卡片看 unread / marked_unread。
+ *
+ * 列表徽标、未读筛选、分组「未读」计数和「一键已读」都走这一个口径，
+ * 避免入口之间出现「数了 13 张、只清掉 10 张」这类假计数。
+ */
+export function getUnreadCardIDs(
+  cards: readonly Pick<Card, "id" | "unread" | "marked_unread">[],
+  activeCardID?: string,
+): string[] {
+  const ids: string[] = [];
+  for (const card of cards) {
+    if (isCardUnread(card, Boolean(activeCardID && card.id === activeCardID))) {
+      ids.push(card.id);
+    }
+  }
+  return ids;
+}
+
+/**
  * 追踪当前已打开卡片被用户手动「标为未读」时的自动已读抑制状态。
  *
  * 规则：

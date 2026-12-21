@@ -280,6 +280,13 @@ export const api = {
       unread: boolean;
       marked_unread: boolean;
     }>(`/cards/${id}/read`, "POST", {}),
+  // 批量已读走一次请求：后端在同一语句里完成整批 upsert，返回真正发生变化的卡片数量。
+  markCardsRead: (projectID: string, cardIDs: readonly string[]) =>
+    request<{ updated_count: number; updated_card_ids: string[] }>(
+      `/projects/${projectID}/cards/read`,
+      "POST",
+      { card_ids: cardIDs },
+    ),
   markCardUnread: (id: string) =>
     request<{
       last_read_message_sequence: number;
