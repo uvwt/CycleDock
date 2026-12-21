@@ -98,9 +98,10 @@ func renderTrimOutput(t *testing.T, sections, aside []map[string]any) string {
 	})
 }
 
-// fourteenSections 造 14 块主区：每一块都在自身 max_sections 之内（attention_list 4 块正好
-// 用满放宽后的上限 4，metric_card 3、progress_card 2、text_block 2、bullet_list 2、
-// stat_strip 1 都合规），超出的只是主区总块数（12）。裁剪必须按顺序丢掉最后两块。
+// fourteenSections 造 14 块主区，超出的主区总块数（放宽后是 12）。总块数校验先于组件重复
+// 校验，所以触发点固定是 section_total；保留下来的前 12 块必须自身合规（attention_list 2、
+// metric_card 3、progress_card 2、text_block 2、bullet_list 2、stat_strip 1，
+// attention_list 上限仍是 3）。裁剪必须按顺序丢掉最后两块。
 //
 // 块序固定：0 attention / 1-3 metric / 4-5 progress / 6-7 text / 8-9 bullet / 10 stat /
 // 11-13 attention，方便断言「留下的是靠前的那 12 块」。
@@ -181,16 +182,15 @@ func TestParseModelOutputFlexibleTrimsExcessSections(t *testing.T) {
 	}
 }
 
-// 生产失败形态 ②：同一组件重复超过自身 max_sections（attention_list 放宽到 4 之后，
-// 第 5 次才算超限）。
+// 生产失败形态 ②：同一组件重复超过自身 max_sections（attention_list 上限是 3，第 4 次超限）。
 func TestParseModelOutputFlexibleTrimsRepeatedComponent(t *testing.T) {
 	source, facts, ids := layoutTrimFixture()
 	sections := []map[string]any{
 		trimAttentionList("待处理一", ids[0]),
 		trimAttentionList("待处理二", ids[1]),
 		trimAttentionList("待处理三", ids[2]),
-		trimAttentionList("待处理四", ids[3]),
-		trimAttentionList("待处理五（超出 max_sections）", ids[4]),
+		trimAttentionList("待处理四（超出 max_sections）", ids[3]),
+		trimAttentionList("待处理五", ids[4]),
 		trimStatStrip("实时计数"),
 	}
 	raw := renderTrimOutput(t, sections, nil)
@@ -210,20 +210,21 @@ func TestParseModelOutputFlexibleTrimsRepeatedComponent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("裁剪重复组件后应当通过: %v", err)
 	}
-	if len(stored.Sections) != 5 {
-		t.Fatalf("kept sections=%d, want 5", len(stored.Sections))
+	if len(stored.Sections) != 4 {
+		t.Fatalf("kept sections=%d, want 4", len(stored.Sections))
 	}
-	if recovery.DroppedSections != 1 || recovery.Repair != ParseRecoveryLayoutTrimmed {
-		t.Fatalf("recovery=%+v, want layout_trim/dropped=1", recovery)
+	if recovery.DroppedSections != 2 || recovery.Repair != ParseRecoveryLayoutTrimmed {
+		t.Fatalf("recovery=%+v, want layout_trim/dropped=2", recovery)
 	}
-	// 保留顺序靠前的四次出现。
-	if got := countSectionsOfComponent(stored.Sections, ComponentAttentionList); got != 4 {
-		t.Fatalf("attention_list 必须裁到 max_sections=4, got %d (%+v)", got, stored.Sections)
+	// 保留顺序靠前的三次出现。
+	if got := countSectionsOfComponent(stored.Sections, ComponentAttentionList); got != 3 {
+		t.Fatalf("attention_list 必须裁到 max_sections=3, got %d (%+v)", got, stored.Sections)
 	}
 }
 
-// 放宽后的新上限本身是「严格校验直接通过」的：12 块主区、4 次 attention_list 都不再被拒、
-// 也不再触发裁剪——这才是放宽与裁剪的分工：放得下的照原样落库，放不下的才裁。
+// 放宽后的新上限本身是「严格校验直接通过」的：12 块主区不再被拒、也不再触发裁剪——
+// 这才是放宽与裁剪的分工：放得下的照原样落库，放不下的才裁。
+// 组件重复上限这次没有放宽（仍是 3），第 4 次照样拒绝，但有裁剪兜底。
 func TestLayoutLimitRelaxedCapsPassStrictWithoutTrimming(t *testing.T) {
 	source, facts, ids := layoutTrimFixture()
 
@@ -244,11 +245,14 @@ func TestLayoutLimitRelaxedCapsPassStrictWithoutTrimming(t *testing.T) {
 		trimAttentionList("待处理一", ids[0]),
 		trimAttentionList("待处理二", ids[1]),
 		trimAttentionList("待处理三", ids[2]),
-		trimAttentionList("待处理四", ids[3]),
 		trimStatStrip("实时计数"),
 	}
 	if _, err := ParseModelOutput(renderTrimOutput(t, attention, nil), source, facts); err != nil {
-		t.Fatalf("attention_list 重复 4 次在放宽后应当直接通过严格校验: %v", err)
+		t.Fatalf("attention_list 重复 3 次应当直接通过严格校验: %v", err)
+	}
+	tooMany := append(attention[:3:3], trimAttentionList("待处理四（超上限）", ids[3]))
+	if _, err := ParseModelOutput(renderTrimOutput(t, tooMany, nil), source, facts); err == nil {
+		t.Fatal("attention_list 重复 4 次必须仍被严格校验拒绝（这一条上限没有放宽）")
 	}
 }
 
@@ -319,7 +323,8 @@ func TestLayoutLimitPromptSchemaAndRetryInstructionStayInSync(t *testing.T) {
 		fmt.Sprintf("aside at most %d blocks", maxAsideSections),
 		"a component may appear at most its own max_sections times, counted across sections and aside together",
 		// 每个组件的重复上限要逐个写出来，只给区间等于没告诉模型。
-		fmt.Sprintf("attention_list %d", 4),
+		// attention_list 这次没有放宽，仍是 3（见 catalog.go 的注释）。
+		fmt.Sprintf("attention_list %d", 3),
 		fmt.Sprintf("metric_card %d", 3),
 		fmt.Sprintf("stat_strip %d", 1),
 		// 输入里的 limits 与提示词是同一份口径，措辞要点名。
@@ -330,8 +335,8 @@ func TestLayoutLimitPromptSchemaAndRetryInstructionStayInSync(t *testing.T) {
 		}
 	}
 	lo, hi := componentRepeatRange()
-	if lo != 1 || hi != 4 {
-		t.Fatalf("component repeat range=%d..%d, want 1..4（与 catalog 的 max_sections 一致）", lo, hi)
+	if lo != 1 || hi != 3 {
+		t.Fatalf("component repeat range=%d..%d, want 1..3（与 catalog 的 max_sections 一致）", lo, hi)
 	}
 	// 提示词里的数字必须与校验常量一致：写死数字会在放宽/收紧后失配。
 	if !strings.Contains(OverviewSystemPrompt, fmt.Sprintf("sections at most %d blocks", maxSections)) ||

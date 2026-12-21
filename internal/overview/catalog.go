@@ -137,18 +137,17 @@ var componentCatalog = []ComponentSpec{
 		Description: "程序核实的事实计数条（不引用条目，数量由后端计算）。",
 	},
 	{
-		ID:        ComponentAttentionList,
-		ItemKind:  "attention",
-		AIEnabled: true,
-		Emphases:  []string{EmphasisPrimary, EmphasisSecondary, EmphasisCompact},
-		Widths:    standardWidths,
-		Heights:   standardHeights,
-		Actions:   []string{ActionOpenCard, ActionOpenMessage},
-		// 从 3 放宽到 4（2026-12-22）：前端把待处理条目分成 critical / warning / pending /
-		// review / new_reply 五个筛选桶，模型最常见的拆法就是按桶分块；3 块装不下前四类，
-		// 4 块正好覆盖四类需要动手的桶。同时同规模输入有 48 条待处理事实，每块 8 条，
-		// 4 块能显示 32 条（3 块只有 24 条）。
-		MaxSections:   4,
+		ID:            ComponentAttentionList,
+		ItemKind:      "attention",
+		AIEnabled:     true,
+		Emphases:      []string{EmphasisPrimary, EmphasisSecondary, EmphasisCompact},
+		Widths:        standardWidths,
+		Heights:       standardHeights,
+		Actions:       []string{ActionOpenCard, ActionOpenMessage},
+		// 保持 3（2026-12-22 评估过 3→4，未放开）：前端能承载 4 块（已用 12 块夹具截图验证），
+		// 但生产日志里没有「哪个组件重复超限」的频率证据——老日志只有 parse_kind=layout_limit。
+		// 这次只放宽有体积证据的主区块数；等 parse_limit_component 落出数据再决定这一条。
+		MaxSections:   3,
 		MaxItems:      maxSectionItems,
 		RequiresItems: true,
 		Description:   "需要用户处理或查看的真实条目列表，可多次使用不同条目子集与标题。",

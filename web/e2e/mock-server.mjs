@@ -1303,10 +1303,9 @@ function mockOverview(projectID) {
           sections: [
             overviewSection("summary", "hero", "概要"),
             overviewSection("attention_list", "primary", "需要处理", [alertItem, approvalItem]),
-            // attention_list 用到 4 块：放宽后的 max_sections 就是 4，这里用满以证明第 4 块照样正常渲染。
+            // attention_list 用到 3 块：正好是它的 max_sections 上限，证明同组件重复到上限也不破版。
             overviewSection("attention_list", "secondary", "待验收", [reviewItem]),
             overviewSection("attention_list", "secondary", "待确认", [confirmItem]),
-            overviewSection("attention_list", "secondary", "新回复", [replyItem]),
             overviewSection("running_list", "secondary", "正在执行", [runningItem]),
             overviewSection("checkin_board", "secondary", "巡检状态", [checkinCritical, checkinHealthy]),
             overviewSection("stat_strip", "compact", "实时计数"),
@@ -1319,6 +1318,9 @@ function mockOverview(projectID) {
             overviewSection("metric_card", "compact", "待放行", [], {
               width: "half",
               metric: { key: "pending_approvals", value: 1, tone: "warning" },
+            }),
+            overviewSection("progress_card", "secondary", "巡检健康占比", [], {
+              progress: { key: "checkin_healthy", kind: "ratio", percent: 50, value: "1", total: "2" },
             }),
             overviewSection("text_block", "secondary", "本周重点", [], {
               width: "half",

@@ -145,9 +145,8 @@ func layoutLimitPaddedGoodAnswer(input overview.ModelInput, summary string) stri
 	return string(raw)
 }
 
-// layoutLimitExcessSectionsAnswer 造 14 块全部合规的主区（超标只体现在总块数；放宽后
-// 主区上限是 12，attention_list 4 次用满上限但这里只用 3 次），并按生产输出量级用
-// bullet_list 撑到 4～6KB。
+// layoutLimitExcessSectionsAnswer 造 14 块主区（超标只体现在总块数；放宽后主区上限是 12，
+// attention_list 用 3 次正好在它自己的上限 3 之内），并按生产输出量级用 bullet_list 撑到 4～6KB。
 func layoutLimitExcessSectionsAnswer(input overview.ModelInput, summary string) string {
 	attention := layoutLimitIDsByKind(input, "fact", "message")
 	running := layoutLimitIDsByKind(input, "running")
@@ -172,8 +171,8 @@ func layoutLimitExcessSectionsAnswer(input overview.ModelInput, summary string) 
 	return layoutLimitAnswer(input, summary, sections, nil)
 }
 
-// layoutLimitRepeatedComponentAnswer 造「同一组件重复 5 次」（attention_list 放宽后的
-// max_sections 是 4，第 5 次才超限）。
+// layoutLimitRepeatedComponentAnswer 造「同一组件重复 5 次」（attention_list 的 max_sections
+// 仍是 3，第 4 次就超限；裁剪后保留前 3 块，所以 dropped_sections=2）。
 func layoutLimitRepeatedComponentAnswer(input overview.ModelInput, summary string) string {
 	attention := layoutLimitIDsByKind(input, "fact", "message")
 	running := layoutLimitIDsByKind(input, "running")
@@ -265,7 +264,7 @@ func assertLayoutLimitRequestShape(t *testing.T, record streamCallRecord, label 
 		"aside at most 2 blocks",
 		"a component may appear at most its own max_sections times",
 		"Per-component repeat cap:",
-		"attention_list 4",
+		"attention_list 3",
 	} {
 		if !strings.Contains(record.System, want) {
 			t.Fatalf("%s: system prompt missing cap %q", label, want)
@@ -352,7 +351,7 @@ func TestStreamingLayoutLimitTrimsExcessSectionsAndPersists(t *testing.T) {
 	}
 }
 
-// 场景 ②：某组件重复超限（attention_list 5 次 > 放宽后的 max_sections 4）。
+// 场景 ②：某组件重复超限（attention_list 5 次 > 它的 max_sections 3）。
 func TestStreamingLayoutLimitTrimsRepeatedComponentAndPersists(t *testing.T) {
 	env := newSameScaleOverviewEnv(t, 180)
 	probe := &overviewStreamProbe{}
@@ -377,7 +376,7 @@ func TestStreamingLayoutLimitTrimsRepeatedComponentAndPersists(t *testing.T) {
 	for _, want := range []string{
 		"parse_limit=component_repeat",
 		"parse_limit_component=attention_list",
-		"dropped_sections=1",
+		"dropped_sections=2",
 	} {
 		if !strings.Contains(line, want) {
 			t.Fatalf("组件重复裁剪日志缺少 %q: %s", want, line)

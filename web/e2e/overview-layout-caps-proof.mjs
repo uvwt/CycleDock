@@ -174,9 +174,9 @@ function assertShape(label, snap) {
   const detail = JSON.stringify(snap);
   if (snap.sections !== 12) throw new Error(`${label}: 主区块数 ${snap.sections} != 12 | ${detail}`);
   if (snap.asideSections !== 2) throw new Error(`${label}: 右栏块数 ${snap.asideSections} != 2 | ${detail}`);
-  // 放宽后的组件重复上限是 attention_list 4 块，夹具正好用满，必须四块都真的渲染出来。
+  // attention_list 的上限仍是 3 块，夹具正好用满，必须三块都真的渲染出来。
   const attention = snap.components.filter((c) => c === "attention_list").length;
-  if (attention !== 4) throw new Error(`${label}: attention_list 块数 ${attention} != 4 | ${detail}`);
+  if (attention !== 3) throw new Error(`${label}: attention_list 块数 ${attention} != 3 | ${detail}`);
   if (snap.overflowX > 0) throw new Error(`${label}: 横向溢出 ${snap.overflowX}px | ${detail}`);
 }
 
