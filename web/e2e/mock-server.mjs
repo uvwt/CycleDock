@@ -924,7 +924,116 @@ const mixedCounts = {
   attention_total: 3,
 };
 
+function assessmentOverview(projectID) {
+  // 跨卡判断夹具：首屏先给结论与优先项，正文只留支撑判断的区块，其余事实收进可追溯区块。
+  const reviewItem = {
+    key: "review_waiting:review:todo-2",
+    kind: "attention",
+    category: "review",
+    status: "review",
+    urgency: "normal",
+    title: "磁盘扩容脚本待验收",
+    detail: "任务已到待验收，确认后才算完成。",
+    card_id: "todo-2",
+    card_kind: "todo",
+    updated_at: minutesAgo(12),
+    actions: ["open_card"],
+  };
+  const runningItem = {
+    key: "running_attempt:running:todo-1",
+    kind: "running",
+    status: "running",
+    title: "清理脚本正在执行",
+    detail: "当前执行正在运行，已持续 3 分钟。",
+    card_id: "todo-1",
+    card_kind: "todo",
+    execution_status: "running",
+    execution_started_at: minutesAgo(3),
+    updated_at: minutesAgo(3),
+    actions: ["open_card"],
+  };
+  const evidence = (item) => ({
+    key: item.key,
+    kind: item.kind || "attention",
+    category: item.category,
+    status: item.status,
+    title: item.title,
+    card_id: item.card_id,
+    card_kind: item.card_kind,
+    message_event_id: item.message_event_id,
+  });
+  return {
+    project_id: projectID,
+    state: "ready",
+    summary: "磁盘异常卡着清理脚本，另有 1 个工具调用等你放行。",
+    summary_source: "ai",
+    generated_at: minutesAgo(4),
+    facts_as_of: minutesAgo(1),
+    refreshing: false,
+    layout: {
+      version: 1,
+      source: "ai",
+      sections: [
+        overviewSection("summary", "hero", "概要"),
+        overviewSection("attention_list", "primary", "先处理", [alertItem, approvalItem]),
+        overviewSection("timeline", "compact", "其余事项（可追溯）", [reviewItem, replyItem, runningItem]),
+        overviewSection("stat_strip", "compact", "实时计数", [], { ai_sourced: false }),
+      ],
+    },
+    assessment: {
+      verdict: "action_needed",
+      headline: "先确认磁盘告警，再放行清理脚本的 1 个工具调用。",
+      priorities: [
+        {
+          title: "磁盘占用 92% 卡住了清理脚本",
+          why: "存储节点磁盘巡检报异常且还没确认；清理脚本有 1 个工具调用正等人工放行。",
+          impact: "不处理可能影响写入，清理脚本也一直停着。",
+          next_step: "先确认磁盘告警，再放行清理脚本。",
+          evidence: [evidence(alertItem), evidence(approvalItem)],
+        },
+      ],
+      handling: [
+        {
+          title: "清理脚本正在自主运行",
+          owner: "当前执行运行中，已持续 3 分钟",
+          next_step: "等这一轮跑完看结果",
+          evidence: [evidence(runningItem)],
+        },
+      ],
+      watch: [
+        {
+          title: "服务器巡检计划有新回复",
+          why: "讨论里在等你决定是否沿用当前检查范围。",
+          evidence: [evidence(replyItem)],
+        },
+      ],
+      limits: "",
+    },
+    counts: { ...mixedCounts },
+    items: mixedCountsItems(),
+    routine: { healthy_ongoings: [], notes: [] },
+  };
+}
+
+function mixedCountsItems() {
+  return [alertItem, approvalItem, replyItem].map((item) => ({
+    key: item.key,
+    category: item.category,
+    status: item.status,
+    urgency: item.urgency,
+    title: item.title,
+    next_step: item.detail,
+    ai_refined: true,
+    card_id: item.card_id,
+    card_kind: item.card_kind,
+    message_event_id: item.message_event_id,
+  }));
+}
+
 function mockOverview(projectID) {
+  if (overviewMode === "assessment") {
+    return assessmentOverview(projectID);
+  }
   // 「refresh」场景复用默认混排内容，只把概要文本改成与手动生成次数相关，
   // 让冒烟能验证生成结束后页面自动更新，而不是停在旧内容。
   if (overviewMode === "refresh") {

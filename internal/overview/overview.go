@@ -310,6 +310,8 @@ type Stored struct {
 	Sections []LayoutSection `json:"sections,omitempty"`
 	// Aside 是宽屏右栏辅助区块（最多 maxAsideSections 个），与主区共用同一套校验与去重。
 	Aside []LayoutSection `json:"aside,omitempty"`
+	// Assessment 是跨卡局势判断（见 assessment.go）；旧快照与模型未给出时为 nil。
+	Assessment *Assessment `json:"assessment,omitempty"`
 }
 
 // DecodeStoredItems 读取快照中的 AI 条目；损坏数据按空处理，不影响程序事实回退。

@@ -62,7 +62,10 @@ import {
   WORKBENCH_BUCKET_LABEL,
   WORKBENCH_GROUP_ORDER,
   workbenchGroupCounts,
+  type WorkbenchAssessment,
+  type WorkbenchAssessmentEntry,
   type WorkbenchEntry,
+  type WorkbenchEvidence,
   type WorkbenchGroupId,
   type WorkbenchSection,
 } from "./overview-workbench";
@@ -331,6 +334,25 @@ export default function OverviewPage() {
           entry.messageEventID,
         ),
       );
+    },
+    [navigate, projectID],
+  );
+  // 判断 Evidence 的原卡入口：带消息事件时直达消息，否则打开卡片。
+  const openEvidence = useCallback(
+    (evidence: WorkbenchEvidence) => {
+      if (!evidence.cardID || !evidence.cardKind) return;
+      if (evidence.messageEventID) {
+        navigate(
+          overviewMessagePath(
+            projectID,
+            evidence.cardID,
+            evidence.cardKind,
+            evidence.messageEventID,
+          ),
+        );
+        return;
+      }
+      navigate(overviewCardPath(projectID, evidence.cardID, evidence.cardKind));
     },
     [navigate, projectID],
   );
@@ -694,8 +716,10 @@ export default function OverviewPage() {
                       factsLabel={factsLabel}
                       entries={section.entries}
                       t={t}
+                      assessment={section.component === "summary" ? model.assessment : null}
                       onOpenCard={openCard}
                       onOpenMessage={openMessage}
+                      onOpenEvidence={openEvidence}
                     />
                   );
                 });
@@ -753,8 +777,10 @@ export default function OverviewPage() {
                       factsLabel={factsLabel}
                       entries={section.entries}
                       t={t}
+                      assessment={section.component === "summary" ? model.assessment : null}
                       onOpenCard={openCard}
                       onOpenMessage={openMessage}
+                      onOpenEvidence={openEvidence}
                     />
                   </div>
                 );
@@ -767,6 +793,175 @@ export default function OverviewPage() {
 }
 
 type Translate = ReturnType<typeof useTranslation>["t"];
+
+// 判断结论的展示口径：四种结论对应不同标题与色调，用户在首屏只看这一处就知道要不要出手。
+const VERDICT_META: Record<
+  WorkbenchAssessment["verdict"],
+  { label: string; chip: string; icon: ComponentType<{ className?: string }> }
+> = {
+  action_needed: {
+    label: "需要你出手",
+    chip: "bg-rose-500/12 text-rose-700 dark:text-rose-300",
+    icon: AlertCircle,
+  },
+  watch: {
+    label: "值得你盯",
+    chip: "bg-amber-500/12 text-amber-700 dark:text-amber-300",
+    icon: AlertTriangle,
+  },
+  all_clear: {
+    label: "暂时无事",
+    chip: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
+    icon: CheckCircle2,
+  },
+  insufficient_info: {
+    label: "信息不足",
+    chip: "bg-muted text-muted-foreground",
+    icon: Gauge,
+  },
+};
+
+function EvidenceChips({
+  evidence,
+  onOpenEvidence,
+}: {
+  evidence: WorkbenchEvidence[];
+  onOpenEvidence: (evidence: WorkbenchEvidence) => void;
+}) {
+  return (
+    <div data-testid="overview-evidence-row" className="flex flex-wrap gap-1.5">
+      {evidence.map((item) => (
+        <button
+          key={item.key}
+          type="button"
+          data-testid="overview-evidence"
+          data-evidence-key={item.key}
+          data-evidence-status={item.status}
+          onClick={() => onOpenEvidence(item)}
+          title={item.title}
+          className="inline-flex max-w-full items-center gap-1 rounded-full border border-line/80 bg-surface px-2 py-0.5 text-[11px] text-muted-foreground transition hover:border-primary/40 hover:text-heading"
+        >
+          <span className="shrink-0 font-medium text-heading">
+            {overviewStatusMeta(item.status).label}
+          </span>
+          <span className="truncate">{item.title}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function AssessmentHero({
+  assessment,
+  onOpenEvidence,
+  t,
+}: {
+  assessment: WorkbenchAssessment;
+  onOpenEvidence: (evidence: WorkbenchEvidence) => void;
+  t: Translate;
+}) {
+  const verdict = VERDICT_META[assessment.verdict] ?? VERDICT_META.insufficient_info;
+  const VerdictIcon = verdict.icon;
+
+  // 同一套条目排版服务三组判断：优先项带序号，处理中与值得关注不编号，
+  // 用文案（「已有负责人处理中」）而不是催促语气区分。
+  const renderEntry = (
+    entry: WorkbenchAssessmentEntry,
+    index: number,
+    mode: "priority" | "handling" | "watch",
+  ) => (
+    <li
+      key={`${mode}-${index}-${entry.title}`}
+      data-testid={`overview-assessment-${mode}`}
+      className="rounded-xl border border-line/70 bg-canvas/50 px-2.5 py-2"
+    >
+      <div className="flex items-start gap-2">
+        {mode === "priority" && (
+          <span className="mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[11px] font-semibold text-primary">
+            {index + 1}
+          </span>
+        )}
+        <div className="min-w-0 flex-1 space-y-1">
+          <p className="text-[13px] font-semibold text-heading">{entry.title}</p>
+          {entry.owner && (
+            <p data-testid="overview-assessment-owner" className="text-[12px] font-medium text-muted-foreground">
+              {entry.owner}
+            </p>
+          )}
+          {entry.why && <p className="text-[12px] text-muted-foreground">{entry.why}</p>}
+          {entry.impact && (
+            <p className="text-[12px] text-amber-700 dark:text-amber-300">
+              <span className="font-medium">{mode === "priority" ? t("拖延后果") : t("影响")}：</span>
+              {entry.impact}
+            </p>
+          )}
+          {entry.nextStep && (
+            <p data-testid="overview-assessment-next-step" className="text-[12px] text-heading">
+              <span className="font-medium">{mode === "priority" ? t("下一步") : t("进展")}：</span>
+              {entry.nextStep}
+            </p>
+          )}
+          <EvidenceChips evidence={entry.evidence} onOpenEvidence={onOpenEvidence} />
+        </div>
+      </div>
+    </li>
+  );
+
+  return (
+    <div data-testid="overview-assessment" data-verdict={assessment.verdict} className="space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <span
+          data-testid="overview-assessment-verdict"
+          className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${verdict.chip}`}
+        >
+          <VerdictIcon className="size-3.5" />
+          {t(verdict.label)}
+        </span>
+        <p
+          data-testid="overview-summary"
+          className="min-w-0 flex-1 text-[15px] leading-relaxed font-medium text-heading"
+        >
+          {assessment.headline}
+        </p>
+      </div>
+      {assessment.priorities.length > 0 && (
+        <div data-testid="overview-assessment-priorities" className="space-y-1.5">
+          <p className="text-[11px] font-medium text-muted-foreground">{t("先处理这些（按顺序）")}</p>
+          <ol className="space-y-1.5">
+            {assessment.priorities.map((entry, index) => renderEntry(entry, index, "priority"))}
+          </ol>
+        </div>
+      )}
+      {assessment.handling.length > 0 && (
+        <div data-testid="overview-assessment-handling" className="space-y-1.5">
+          <p className="text-[11px] font-medium text-muted-foreground">
+            {t("已有负责人处理中（说明状态，无需你接手）")}
+          </p>
+          <ul className="space-y-1.5">
+            {assessment.handling.map((entry, index) => renderEntry(entry, index, "handling"))}
+          </ul>
+        </div>
+      )}
+      {assessment.watch.length > 0 && (
+        <div data-testid="overview-assessment-watch" className="space-y-1.5">
+          <p className="text-[11px] font-medium text-muted-foreground">{t("值得关注")}</p>
+          <ul className="space-y-1.5">
+            {assessment.watch.map((entry, index) => renderEntry(entry, index, "watch"))}
+          </ul>
+        </div>
+      )}
+      {assessment.limits && (
+        <p
+          data-testid="overview-assessment-limits"
+          className="rounded-lg bg-muted/60 px-2.5 py-1.5 text-[12px] text-muted-foreground"
+        >
+          <span className="font-medium">{t("信息局限")}：</span>
+          {assessment.limits}
+        </p>
+      )}
+    </div>
+  );
+}
 
 function SectionBlock(props: {
   component: keyof typeof COMPONENT_REGISTRY;
@@ -788,8 +983,10 @@ function SectionBlock(props: {
   factsLabel: string;
   entries: WorkbenchEntry[];
   t: Translate;
+  assessment: WorkbenchAssessment | null;
   onOpenCard: (entry: WorkbenchEntry) => void;
   onOpenMessage: (entry: WorkbenchEntry) => void;
+  onOpenEvidence: (evidence: WorkbenchEvidence) => void;
 }) {
   const {
     component,
@@ -811,8 +1008,10 @@ function SectionBlock(props: {
     factsLabel,
     entries,
     t,
+    assessment,
     onOpenCard,
     onOpenMessage,
+    onOpenEvidence,
   } = props;
 
   if (component === "summary") {
@@ -824,26 +1023,45 @@ function SectionBlock(props: {
         data-width={width}
         data-height={height}
         data-source={aiSourced ? "ai" : "program"}
+        data-assessment-verdict={assessment ? assessment.verdict : "none"}
         className="rounded-2xl border border-line/80 bg-surface px-4 py-3.5 shadow-2xs"
       >
-        <div className="flex items-start gap-2.5">
-          <Sparkles className="mt-0.5 size-4 shrink-0 text-primary" />
-          <p
-            data-testid="overview-summary"
-            className="min-w-0 flex-1 text-[15px] leading-relaxed font-medium text-heading"
-          >
-            {summaryText}
-          </p>
-          <span
-            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
-              summarySource === "ai"
-                ? "bg-primary/10 text-primary"
-                : "bg-muted text-muted-foreground"
-            }`}
-          >
-            {summarySource === "ai" ? t("AI 结论") : t("程序事实")}
-          </span>
-        </div>
+        {assessment ? (
+          <>
+            <div className="flex items-start gap-2.5">
+              <Sparkles className="mt-0.5 size-4 shrink-0 text-primary" />
+              <div className="min-w-0 flex-1">
+                <AssessmentHero
+                  assessment={assessment}
+                  onOpenEvidence={onOpenEvidence}
+                  t={t}
+                />
+              </div>
+              <span className="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
+                {t("AI 判断")}
+              </span>
+            </div>
+          </>
+        ) : (
+          <div className="flex items-start gap-2.5">
+            <Sparkles className="mt-0.5 size-4 shrink-0 text-primary" />
+            <p
+              data-testid="overview-summary"
+              className="min-w-0 flex-1 text-[15px] leading-relaxed font-medium text-heading"
+            >
+              {summaryText}
+            </p>
+            <span
+              className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                summarySource === "ai"
+                  ? "bg-primary/10 text-primary"
+                  : "bg-muted text-muted-foreground"
+              }`}
+            >
+              {summarySource === "ai" ? t("AI 结论") : t("程序事实")}
+            </span>
+          </div>
+        )}
         {intro && (
           <div
             data-testid="overview-intro"

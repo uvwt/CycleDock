@@ -586,6 +586,8 @@ func (d *Dispatcher) generateProjectOverview(
 		Intro:    stored.Intro,
 		Sections: stored.Sections,
 		Aside:    stored.Aside,
+		// 判断随布局快照一起落库：重读后由渲染层按当时真实条目重新解析证据。
+		Assessment: stored.Assessment,
 	}
 	if err := session.SaveResult(ctx, fingerprint, stored.Summary, stored.Items, stored.RoutineNotes, layout); err != nil {
 		// 落库失败与模型无关：单独标记 storage_error，便于区分数据库问题和模型问题。

@@ -1,0 +1,191 @@
+/*
+首页概要「跨卡判断」的浏览器校验与同版截图（桌面 1440×900 + 窄屏 390×844）。
+对应 e2e/mock-server.mjs 的 assessment 夹具（合成数据，不是真实上游数据）。
+
+覆盖：判断块四类条目（优先/已在处理/值得留意）、证据可点跳原卡、精选正文不再逐类铺巡检与例行、
+「其余事项（可追溯）」区块保留未进正文的真实事项、窄屏无横向溢出。
+零依赖：直接驱动本机 Chromium（CDP），不需要安装 playwright。
+
+用法：
+  npm run build && node e2e/mock-server.mjs &
+  node e2e/overview-assessment-proof.mjs      # CHROME=/path/to/chrome、PROOF_BASE 可覆盖
+截图写入 web/browser-proof/。
+*/
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { setTimeout as sleep } from "node:timers/promises";
+
+const REPO_WEB = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const BASE = process.env.PROOF_BASE || "http://127.0.0.1:4188";
+const OUT = join(REPO_WEB, "browser-proof");
+mkdirSync(OUT, { recursive: true });
+
+function resolveChrome() {
+  if (process.env.CHROME) return process.env.CHROME;
+  const roots = [join(process.env.HOME || "", ".cache/ms-playwright"), "/ms-playwright"];
+  for (const root of roots) {
+    if (!existsSync(root)) continue;
+    for (const dir of readdirSync(root).filter((d) => d.startsWith("chromium-")).sort().reverse()) {
+      const bin = join(root, dir, "chrome-linux64/chrome");
+      if (existsSync(bin)) return bin;
+    }
+  }
+  throw new Error("找不到 Chromium，可用 CHROME=/path/to/chrome 指定");
+}
+
+const CHROME = resolveChrome();
+const USER_DIR = "/tmp/chr-overview-proof-" + Date.now();
+
+const chrome = spawn(CHROME, [
+  "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
+  "--remote-debugging-port=9333", `--user-data-dir=${USER_DIR}`, "about:blank",
+], { stdio: "ignore" });
+
+let version;
+for (let i = 0; i < 60; i++) {
+  try { version = await (await fetch("http://127.0.0.1:9333/json/version")).json(); break; } catch { await sleep(250); }
+}
+if (!version) throw new Error("chrome not ready");
+const ws = new WebSocket(version.webSocketDebuggerUrl);
+await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+let seq = 0;
+const pending = new Map();
+ws.onmessage = (ev) => {
+  const msg = JSON.parse(ev.data);
+  if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id); }
+};
+const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+  const id = ++seq;
+  pending.set(id, (m) => (m.error ? reject(new Error(`${method}: ${JSON.stringify(m.error)}`)) : resolve(m.result)));
+  ws.send(JSON.stringify({ id, method, params, sessionId }));
+});
+
+const { targetId } = await send("Target.createTarget", { url: "about:blank" });
+const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
+await send("Page.enable", {}, sessionId);
+await send("Runtime.enable", {}, sessionId);
+
+async function evaluate(expression) {
+  const r = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId);
+  if (r.exceptionDetails) throw new Error("eval: " + JSON.stringify(r.exceptionDetails.exception?.description || r.exceptionDetails.text));
+  return r.result.value;
+}
+async function waitFor(expr, timeout = 10000) {
+  const start = Date.now();
+  while (Date.now() - start < timeout) {
+    if (await evaluate(expr)) return true;
+    await sleep(120);
+  }
+  throw new Error("timeout waiting: " + expr);
+}
+async function setViewport(width, height) {
+  await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 500 }, sessionId);
+}
+async function setMode(mode) {
+  const r = await fetch(`${BASE}/api/v1/__fixture/overview-mode`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ mode }),
+  });
+  if (!r.ok) throw new Error("fixture mode failed " + r.status);
+}
+async function open(path) {
+  await send("Page.navigate", { url: BASE + path }, sessionId);
+  await sleep(250);
+  await waitFor(`document.readyState === "complete"`);
+  await waitFor(`!!document.querySelector('[data-testid="overview-workbench"]')`);
+  await sleep(350);
+  await dismissPrompt();
+}
+async function dismissPrompt() {
+  await evaluate(`(() => {
+    const btn = Array.from(document.querySelectorAll('button')).find((b) => (b.textContent || "").trim() === "暂不开启");
+    if (btn) btn.click();
+  })()`);
+  await sleep(150);
+}
+async function shot(name) {
+  const { data } = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false }, sessionId);
+  writeFileSync(`${OUT}/${name}`, Buffer.from(data, "base64"));
+  return name;
+}
+
+const results = [];
+const assert = (cond, label) => { results.push({ ok: !!cond, label }); if (!cond) console.log("FAIL " + label); };
+
+const readAssessment = `(() => {
+  const txt = (el) => (el ? el.textContent.replace(/\\s+/g, " ").trim() : "");
+  const q = (s, root = document) => Array.from(root.querySelectorAll(s));
+  const root = document.querySelector('[data-testid="overview-assessment"]');
+  const list = document.querySelector('[data-testid="overview-list"]') || document;
+  const entryText = (el) => ({
+    title: txt(el.querySelector("p")),
+    text: txt(el),
+    owner: txt(el.querySelector('[data-testid="overview-assessment-owner"]')),
+    next: txt(el.querySelector('[data-testid="overview-assessment-next-step"]')),
+    evidence: q('[data-testid="overview-evidence"]', el).map((b) => ({
+      key: b.dataset.evidenceKey, status: b.dataset.evidenceStatus, title: b.getAttribute("title"), text: txt(b),
+    })),
+  });
+  return {
+    url: location.pathname + location.search,
+    verdict: root?.dataset.verdict || "",
+    verdictLabel: txt(document.querySelector('[data-testid="overview-assessment-verdict"]')),
+    headline: txt(document.querySelector('[data-testid="overview-summary"]')),
+    priorities: q('li[data-testid="overview-assessment-priority"]').map(entryText),
+    handling: q('li[data-testid="overview-assessment-handling"]').map(entryText),
+    watch: q('li[data-testid="overview-assessment-watch"]').map(entryText),
+    limits: txt(document.querySelector('[data-testid="overview-assessment-limits"]')),
+    sections: q('[data-testid="overview-section"]', list).map((el) => ({
+      component: el.dataset.component, title: txt(el.querySelector("h2")),
+      entries: q('[data-testid="overview-entry"]', el).length,
+    })),
+    overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  };
+})()`;
+
+await setMode("assessment");
+await setViewport(1440, 900);
+await open("/overview/demo-project");
+const desktop = await evaluate(readAssessment);
+console.log("desktop: " + JSON.stringify(desktop));
+assert(desktop.verdict === "action_needed", "desktop verdict=action_needed");
+assert(desktop.headline.includes("先确认磁盘告警"), "desktop headline shows the action first");
+assert(desktop.priorities.length === 1 && desktop.priorities[0].evidence.length === 2, "desktop one merged priority with 2 evidence links");
+assert(desktop.priorities[0].text.includes("为什么") || desktop.priorities[0].text.includes("存储节点磁盘巡检报异常"), "desktop priority explains why: " + desktop.priorities[0].text);
+assert(desktop.priorities[0].next.includes("先确认磁盘告警"), "desktop priority gives a concrete next step: " + desktop.priorities[0].next);
+assert(desktop.handling.length === 1 && desktop.handling[0].owner.length > 0, "desktop owned item states who is on it instead of urging the user");
+assert(desktop.watch.length === 1, "desktop watch item is listed separately from priorities");
+assert(
+  !desktop.sections.some((s) => s.component === "checkin_board" || s.component === "routine_list"),
+  "desktop body no longer lays out every routine/checkin block",
+);
+const trace = desktop.sections.find((s) => s.component === "timeline");
+assert(!!trace && trace.entries >= 3, "desktop traceable block keeps items left out of the body");
+assert(desktop.overflowX <= 0, "desktop has no horizontal overflow: " + desktop.overflowX);
+await shot("overview-assessment-desktop-1440.png");
+
+// 证据可点：点第一张证据进入原卡，而不是无法追溯的纯文本。
+await evaluate(`(() => { document.querySelector('[data-testid="overview-evidence"]')?.click(); })()`);
+await sleep(400);
+const afterClick = await evaluate(`location.pathname + location.search`);
+console.log("navigated: " + afterClick);
+assert(afterClick.startsWith("/plans/demo-project/ongoing-1"), "clicking evidence opens the source card: " + afterClick);
+await open("/overview/demo-project");
+
+await setViewport(390, 844);
+await sleep(200);
+await open("/overview/demo-project");
+const narrow = await evaluate(readAssessment);
+console.log("narrow: " + JSON.stringify(narrow));
+assert(narrow.verdict === "action_needed", "narrow verdict still shown");
+assert(narrow.priorities.length === 1 && narrow.handling.length === 1, "narrow keeps the same judgement entries");
+assert(narrow.overflowX <= 0, "narrow has no horizontal overflow: " + narrow.overflowX);
+await shot("overview-assessment-narrow-390.png");
+
+const failed = results.filter((r) => !r.ok);
+console.log(`checks: ${results.length}, failed: ${failed.length}`);
+for (const f of failed) console.log("FAILED: " + f.label);
+ws.close();
+chrome.kill();
+process.exit(failed.length ? 1 : 0);

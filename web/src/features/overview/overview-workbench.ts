@@ -1,7 +1,10 @@
 import type {
   OverviewActionID,
+  OverviewAssessment,
+  OverviewAssessmentEntry,
   OverviewComponentID,
   OverviewCounts,
+  OverviewEvidence,
   OverviewEmphasis,
   OverviewHeight,
   OverviewMetric,
@@ -226,6 +229,35 @@ export type WorkbenchSection = {
   entries: WorkbenchEntry[];
 };
 
+/** 判断里的证据：只保留可跳转的真实卡片/消息字段，点击时按原卡入口导航。 */
+export type WorkbenchEvidence = {
+  key: string;
+  title: string;
+  status: string;
+  cardID: string;
+  cardKind: OverviewSectionItem["card_kind"];
+  messageEventID: string;
+};
+
+export type WorkbenchAssessmentEntry = {
+  title: string;
+  why: string;
+  impact: string;
+  nextStep: string;
+  owner: string;
+  evidence: WorkbenchEvidence[];
+};
+
+/** 跨卡判断的前端形态：只收后端已校验过的闭集枚举与证据，其余一律忽略。 */
+export type WorkbenchAssessment = {
+  verdict: "action_needed" | "watch" | "all_clear" | "insufficient_info";
+  headline: string;
+  priorities: WorkbenchAssessmentEntry[];
+  handling: WorkbenchAssessmentEntry[];
+  watch: WorkbenchAssessmentEntry[];
+  limits: string;
+};
+
 export type WorkbenchModel = {
   source: "ai" | "program";
   intro: string;
@@ -233,6 +265,8 @@ export type WorkbenchModel = {
   /** 宽屏右栏辅助区块：只在未选中事项时显示，为空时整列收起。 */
   aside: WorkbenchSection[];
   entries: WorkbenchEntry[];
+  /** 跨卡判断；旧快照或回退布局时为空，页面按旧的摘要口径展示。 */
+  assessment: WorkbenchAssessment | null;
   counts: OverviewCounts;
   /**
    * 布局里有真正非法的内容（未知组件、越界枚举、缺必需组件、重复条目等），
@@ -365,6 +399,7 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
       sections: [],
       aside: [],
       entries: [],
+      assessment: null,
       counts,
       corrected: false,
       fallback: false,
@@ -539,15 +574,94 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
     corrected = true;
   }
 
+  // 判断只在 AI 布局生效时展示：程序回退或旧快照没有判断字段时返回 null，走旧摘要。
+  const assessment =
+    layoutSource === "ai" && data.layout?.source === "ai"
+      ? normalizeAssessment(data.assessment)
+      : null;
+
   return {
     source: layoutSource,
     intro,
     sections,
     aside,
     entries,
+    assessment,
     counts,
     corrected,
     fallback,
+  };
+}
+
+const ASSESSMENT_VERDICTS: Array<WorkbenchAssessment["verdict"]> = [
+  "action_needed",
+  "watch",
+  "all_clear",
+  "insufficient_info",
+];
+
+function normalizeEvidence(raw: unknown): WorkbenchEvidence | null {
+  if (!raw || typeof raw !== "object") return null;
+  const value = raw as Partial<OverviewEvidence>;
+  const key = cleanText(value.key);
+  const cardID = cleanText(value.card_id);
+  // 没有卡片归属的证据无法追溯原卡入口，直接丢弃。
+  if (!key || !cardID) return null;
+  return {
+    key,
+    title: cleanText(value.title),
+    status: cleanText(value.status),
+    cardID,
+    cardKind: (value.card_kind || "") as OverviewSectionItem["card_kind"],
+    messageEventID: cleanText(value.message_event_id),
+  };
+}
+
+function normalizeAssessmentEntries(raw: unknown): WorkbenchAssessmentEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const entries: WorkbenchAssessmentEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const value = item as Partial<OverviewAssessmentEntry>;
+    const title = cleanText(value.title);
+    const evidence = Array.isArray(value.evidence)
+      ? value.evidence.map(normalizeEvidence).filter((entry): entry is WorkbenchEvidence => entry !== null)
+      : [];
+    // 只剩文字没有可核实证据的条目不展示，避免出现无法追溯的判断。
+    if (!title || evidence.length === 0) continue;
+    entries.push({
+      title,
+      why: cleanText(value.why),
+      impact: cleanText(value.impact),
+      nextStep: cleanText(value.next_step),
+      owner: cleanText(value.owner),
+      evidence,
+    });
+  }
+  return entries;
+}
+
+/**
+ * 把后端返回的判断收敛成前端可展示的形态：verdict 只认四个闭集取值，
+ * 证据必须带卡片归属；action_needed 却没有任何可展示的优先项时整块判断不成立。
+ */
+export function normalizeAssessment(raw: OverviewAssessment | undefined): WorkbenchAssessment | null {
+  if (!raw || typeof raw !== "object") return null;
+  const verdict = cleanText(raw.verdict) as WorkbenchAssessment["verdict"];
+  const headline = cleanText(raw.headline);
+  if (!ASSESSMENT_VERDICTS.includes(verdict) || !headline) return null;
+  const priorities = normalizeAssessmentEntries(raw.priorities);
+  if (verdict === "action_needed" && priorities.length === 0) return null;
+  const limits = cleanText(raw.limits);
+  // 信息不足却不说清局限在哪，等于丢给用户一句无从核对的话。
+  if (verdict === "insufficient_info" && !limits) return null;
+  return {
+    verdict,
+    headline,
+    priorities: verdict === "action_needed" ? priorities : [],
+    handling: normalizeAssessmentEntries(raw.handling),
+    watch: normalizeAssessmentEntries(raw.watch),
+    limits,
   };
 }
 

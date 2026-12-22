@@ -29,7 +29,12 @@ const (
 	ParseFailureLayoutComponent  = "layout_component"
 	ParseFailureLayoutEmphasis   = "layout_emphasis"
 	ParseFailureLayoutField      = "layout_field"
-	ParseFailureUnknown          = "unknown"
+	// 判断块（assessment）的拒绝点：缺字段/文案非法、结论与事实矛盾、证据引用不真实、条目超上限。
+	ParseFailureAssessmentInvalid  = "assessment_invalid"
+	ParseFailureAssessmentVerdict  = "assessment_verdict"
+	ParseFailureAssessmentEvidence = "assessment_evidence"
+	ParseFailureAssessmentLimit    = "assessment_limit"
+	ParseFailureUnknown            = "unknown"
 )
 
 // parseFailurePrefixes 把校验函数固定的错误前缀映射成稳定枚举。
@@ -52,6 +57,10 @@ var parseFailurePrefixes = []struct {
 	{"overview layout references unknown component", ParseFailureLayoutComponent},
 	{"overview layout uses disallowed emphasis", ParseFailureLayoutEmphasis},
 	{"overview section ", ParseFailureLayoutField},
+	{"overview assessment verdict", ParseFailureAssessmentVerdict},
+	{"overview assessment evidence", ParseFailureAssessmentEvidence},
+	{"overview assessment exceeds", ParseFailureAssessmentLimit},
+	{"overview assessment ", ParseFailureAssessmentInvalid},
 	{"overview ", ParseFailureTextInvalid},
 }
 
@@ -171,6 +180,13 @@ func RetryReasonAfterRejection(err error) string {
 		return ParseFailureItemUnknown
 	case ClassifyParseFailure(err) == ParseFailureLayoutLimit:
 		return ParseFailureLayoutLimit
+	case ClassifyParseFailure(err) == ParseFailureAssessmentVerdict,
+		ClassifyParseFailure(err) == ParseFailureAssessmentEvidence,
+		ClassifyParseFailure(err) == ParseFailureAssessmentLimit:
+		// 判断块的「结论自相矛盾 / 证据不真实 / 条目超上限」属于模型没有遵守已声明契约，
+		// 同一份输入同一份 schema 内允许一次纠正重试；文案非法或含不安全标记与既有文本校验
+		// 一样不重试，避免把不合规内容再送一轮。
+		return ClassifyParseFailure(err)
 	default:
 		return ""
 	}
@@ -228,6 +244,26 @@ var OverviewLayoutRetryInstruction = func() string {
 		maxSections, maxAsideSections, lo, hi)
 }()
 
+// OverviewAssessmentVerdictRetryInstruction 针对「判断结论与条目或程序事实自相矛盾」的纠正说明。
+var OverviewAssessmentVerdictRetryInstruction = "Correction: your previous JSON was rejected because the assessment " +
+	"verdict contradicted its own entries or the program-verified facts. Use priorities only with verdict " +
+	"action_needed, write limits when verdict is insufficient_info, use action_needed whenever a tool approval is " +
+	"waiting or an unacknowledged check-in alert is critical, and never claim all_clear or insufficient_info while " +
+	"unacknowledged check-in alerts or pending approvals exist. Return the complete JSON object again."
+
+// OverviewAssessmentEvidenceRetryInstruction 针对「判断引用了不存在或超范围的条目」的纠正说明：
+// 不回显写错的 id，只重申证据必须来自本轮输入的真实候选 id。
+var OverviewAssessmentEvidenceRetryInstruction = fmt.Sprintf("Correction: your previous JSON was rejected because an "+
+	"assessment entry carried evidence_ids that are empty, more than %d, or not present among this input's real "+
+	"candidate item ids. Copy 1..%d exact ids from this input for every entry; never invent an id or reuse an id "+
+	"from another run. Return the complete JSON object again.", maxAssessmentEvidence, maxAssessmentEvidence)
+
+// OverviewAssessmentLimitRetryInstruction 针对「判断条目超过上限」的纠正说明。
+var OverviewAssessmentLimitRetryInstruction = fmt.Sprintf("Correction: your previous JSON was rejected because the "+
+	"assessment block exceeded its entry caps. Keep it focused: priorities at most %d entries, handling at most %d, "+
+	"watch at most %d, and merge entries that describe the same problem instead of listing every card. "+
+	"Return the complete JSON object again.", maxAssessmentPriorities, maxAssessmentHandling, maxAssessmentWatch)
+
 // OverviewRetryInstructionFor 返回某类可重试拒绝对应的纠正说明；未知原因返回空串，
 // 调用方据此放弃重试。返回值是固定文案，不拼接任何模型输出或模型给出的 id。
 func OverviewRetryInstructionFor(reason string) string {
@@ -238,6 +274,12 @@ func OverviewRetryInstructionFor(reason string) string {
 		return OverviewItemUnknownRetryInstruction
 	case ParseFailureLayoutLimit:
 		return OverviewLayoutRetryInstruction
+	case ParseFailureAssessmentVerdict:
+		return OverviewAssessmentVerdictRetryInstruction
+	case ParseFailureAssessmentEvidence:
+		return OverviewAssessmentEvidenceRetryInstruction
+	case ParseFailureAssessmentLimit:
+		return OverviewAssessmentLimitRetryInstruction
 	default:
 		return ""
 	}
@@ -264,6 +306,8 @@ type ParseRecovery struct {
 	// parse_kind=layout_limit 等于没写，必须能指认到「总区块数 / 右栏 / 哪个组件重复」。
 	Limit          string
 	LimitComponent string
+	// DroppedAssessment 是判断条目超过上限时被裁掉的条目数。
+	DroppedAssessment int
 }
 
 // ParseRecoveryItemsTrimmed 是「条目改写清单超上限被有界截断」这一降级的枚举。
@@ -272,9 +316,14 @@ const ParseRecoveryItemsTrimmed = "items_trimmed"
 // ParseRecoveryLayoutTrimmed 是「布局超过硬上限被确定性裁剪到上限内」这一降级的枚举。
 const ParseRecoveryLayoutTrimmed = "layout_trim"
 
+// ParseRecoveryAssessmentTrimmed 是「判断条目超过上限被确定性裁到上限内」这一降级的枚举。
+const ParseRecoveryAssessmentTrimmed = "assessment_trim"
+
 // Recovered 表示这次成功确实经过了降级：上层据此记录一条只含枚举的异常成功日志。
 // 它不用于放宽任何校验，也不能被当作「普通成功」。
-func (r ParseRecovery) Recovered() bool { return r.Kind != "" || r.TrimmedItems > 0 }
+func (r ParseRecovery) Recovered() bool {
+	return r.Kind != "" || r.TrimmedItems > 0 || r.DroppedAssessment > 0
+}
 
 // trimExcessItems 把 items 截到前 limit 条后重新序列化，交给 ParseModelOutput 重新走完整校验。
 //
@@ -418,6 +467,25 @@ func ParseModelOutputFlexible(raw string, source store.ProjectOverviewSource, fa
 			ResidualKind:    ClassifyParseFailure(trimErr),
 			Limit:           limit,
 			LimitComponent:  limitComponent,
+		}, err
+	case ParseFailureAssessmentLimit:
+		trimmedRaw, dropped, ok := trimExcessAssessment(raw)
+		if !ok {
+			return Stored{}, ParseRecovery{}, err
+		}
+		trimmedStored, trimErr := ParseModelOutput(trimmedRaw, source, facts)
+		if trimErr == nil {
+			return trimmedStored, ParseRecovery{
+				Kind:              ParseRecoveryAssessmentTrimmed,
+				Repair:            ParseRecoveryAssessmentTrimmed,
+				DroppedAssessment: dropped,
+			}, nil
+		}
+		// 裁剪后仍不合法：保留「超限」这一首次失败点，同时把残留原因留在诊断里。
+		return Stored{}, ParseRecovery{
+			Repair:            ParseRecoveryAssessmentTrimmed,
+			DroppedAssessment: dropped,
+			ResidualKind:      ClassifyParseFailure(trimErr),
 		}, err
 	case ParseFailureJSONInvalid:
 		candidate, ok := extractTopLevelJSONObject(raw)
