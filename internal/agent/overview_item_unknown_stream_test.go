@@ -727,7 +727,14 @@ func TestStreamingBudgetInsufficientSkipsItemUnknownRetryAndPreservesLastSuccess
 }
 
 func TestStreamingTrimmedInputDropsStaleReferenceAndNextGoodRecovers(t *testing.T) {
-	env := newSameScaleOverviewEnv(t, 320)
+	env := newSameScaleOverviewEnv(t, 180)
+	// 上界从 32KB 抬到 35KB（判断契约的增量）后，这套 66 条目 / 8 条消息的夹具落在
+	// 35721 字节，已经不让输入超限；而单条消息正文本来就封顶 280 字，加长正文不再改变体积。
+	// 这里改为给 8 个讨论各补一条更晚的回复，让上下文消息变成 16 条：裁剪会先丢最旧的
+	// 消息回到 8 条附近，条目尾部（含本次要引用的消息条目）仍然留在输入里。
+	for _, dialogID := range env.dialogIDs {
+		insertOverviewComment(t, env.pool, env.workspaceID, dialogID, env.humanID, sameScalePad("补充讨论正文", 180))
+	}
 	probe := &overviewStreamProbe{}
 	const firstSummary = "第一版引用讨论消息的合成概要"
 	var refMu sync.Mutex
@@ -782,8 +789,9 @@ func TestStreamingTrimmedInputDropsStaleReferenceAndNextGoodRecovers(t *testing.
 	if len(rec0.Input.PreviousSections) != 0 {
 		t.Fatalf("first generation should not carry previous sections")
 	}
-	if len(rec0.Input.Items) >= 66 {
-		t.Fatalf("oversized fixture should be trimmed: items=%d", len(rec0.Input.Items))
+	if len(rec0.Input.ContextMessages) >= 16 || len(rec0.Input.Items) != 66 {
+		t.Fatalf("oversized fixture should trim surplus messages only: messages=%d items=%d",
+			len(rec0.Input.ContextMessages), len(rec0.Input.Items))
 	}
 	assertSameScaleSchema(t, rec0, "trimmed first request")
 	if strings.Contains(rec0.Payload, "previous_sections") {
