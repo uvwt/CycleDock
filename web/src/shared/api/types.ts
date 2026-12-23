@@ -1064,6 +1064,28 @@ export type OverviewAssessment = {
   watch?: OverviewAssessmentEntry[];
   limits?: string;
 };
+/**
+ * 完整事项目录里的一条：后端按真实身份（key）去重后下发，与正文展示无关。
+ * 首页的分类计数、分组、关键词检索都按它算，避免被判断引用过的事项在侧栏里消失。
+ */
+export type ProjectOverviewCatalogItem = {
+  key: string;
+  kind?: OverviewSectionItem["kind"] | string;
+  category?: OverviewItemCategory | string;
+  status: OverviewResolvedStatus | string;
+  urgency?: OverviewItemUrgency | string;
+  title?: string;
+  next_step?: string;
+  ai_refined?: boolean;
+  card_id?: string;
+  card_kind?: CardKind;
+  message_event_id?: string;
+  waits_for_approval?: boolean;
+  execution_status?: string;
+  execution_started_at?: string;
+  checkin_at?: string;
+  checkin_disabled?: boolean;
+};
 export type ProjectOverviewItem = {
   key: string;
   category: OverviewItemCategory;
@@ -1103,6 +1125,11 @@ export type ProjectOverview = {
   };
   counts: OverviewCounts;
   items: ProjectOverviewItem[];
+  /**
+   * 完整可检索事项目录：正文允许按判断覆盖去重展示，但真实存在的事项不能因此消失。
+   * 旧接口没有这个字段时，前端退回按正文条目计数（口径与升级前一致）。
+   */
+  catalog?: ProjectOverviewCatalogItem[];
   /** 旧快照或程序回退时没有判断字段，前端退回旧的摘要展示。 */
   assessment?: OverviewAssessment;
   routine: {

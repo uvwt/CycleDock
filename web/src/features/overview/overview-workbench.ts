@@ -14,6 +14,7 @@ import type {
   OverviewSectionItem,
   OverviewWidth,
   ProjectOverview,
+  ProjectOverviewCatalogItem,
 } from "../../shared/api/types";
 
 /**
@@ -421,6 +422,109 @@ function toEntry(
   };
 }
 
+/** 目录条目按真实来源映射到受控组件：结果里的事项仍按来源渲染，不混成一种样式。 */
+const COMPONENT_FOR_ENTRY_KIND: Record<EntryKind, OverviewComponentID> = {
+  attention: "attention_list",
+  checkin: "checkin_board",
+  running: "running_list",
+  routine: "routine_list",
+};
+
+function isEntryKind(value: string): value is EntryKind {
+  return Object.prototype.hasOwnProperty.call(COMPONENT_FOR_ENTRY_KIND, value);
+}
+
+/**
+ * 把后端下发的完整事项目录解析成工作台条目。
+ * 目录与正文展示无关：后端已按真实身份（key）去重，这里只做受控校验——
+ * 未知类型、缺状态、没有原卡入口的一律丢弃，避免把不可见事项、假状态或空壳
+ * 塞进计数与搜索结果。
+ */
+function buildCatalogEntries(items: ProjectOverviewCatalogItem[]): WorkbenchEntry[] {
+  const entries: WorkbenchEntry[] = [];
+  const seenKeys = new Set<string>();
+  for (const raw of items) {
+    if (!raw || typeof raw !== "object") continue;
+    const kind = cleanText(raw.kind);
+    if (!isEntryKind(kind)) continue;
+    const cardID = cleanText(raw.card_id);
+    // 事项必须能回到原卡：缺卡片归属或卡片类型的条目会让「结果和原卡跳转」对不上，直接不进目录。
+    if (!cardID || !cleanText(raw.card_kind)) continue;
+    const component = COMPONENT_FOR_ENTRY_KIND[kind];
+    const spec = COMPONENT_REGISTRY[component];
+    const messageEventID = cleanText(raw.message_event_id);
+    const item: OverviewSectionItem = {
+      key: cleanText(raw.key),
+      kind,
+      status: cleanText(raw.status),
+      title: cleanText(raw.title),
+      detail: cleanText(raw.next_step),
+      card_id: cardID,
+      card_kind: raw.card_kind,
+      message_event_id: messageEventID || undefined,
+      ai_refined: raw.ai_refined === true,
+      actions:
+        messageEventID && kind === "attention"
+          ? ["open_card", "open_message"]
+          : ["open_card"],
+      checkin_at: cleanText(raw.checkin_at),
+      checkin_disabled: raw.checkin_disabled === true,
+      execution_status: cleanText(raw.execution_status),
+      execution_started_at: cleanText(raw.execution_started_at),
+      waits_for_approval: raw.waits_for_approval === true,
+    };
+    const entry = toEntry(item, component, spec, {
+      index: 0,
+      title: spec.title,
+      emphasis: "primary",
+    });
+    if (!entry || seenKeys.has(entry.key)) continue;
+    seenKeys.add(entry.key);
+    entries.push(entry);
+  }
+  return entries;
+}
+
+/** 分组结果对应的受控组件：分组的真实来源决定区块样式。 */
+const COMPONENT_FOR_BUCKET: Record<WorkbenchBucket, OverviewComponentID> = {
+  critical: "attention_list",
+  warning: "attention_list",
+  pending: "attention_list",
+  review: "attention_list",
+  new_reply: "attention_list",
+  checkin: "checkin_board",
+  running: "running_list",
+  routine: "routine_list",
+};
+
+/**
+ * 分组/搜索结果区块：按分组顺序把命中的真实事项分组列出。
+ * 这里刻意不做判断覆盖去重——默认正文的精选只是「不逐卡重复」的展示选择，
+ * 不能连带把独立事项藏起来；每条结果都保留原卡入口与真实状态。
+ */
+export function buildResultSections(entries: WorkbenchEntry[]): WorkbenchSection[] {
+  const sections: WorkbenchSection[] = [];
+  for (const bucket of WORKBENCH_BUCKETS) {
+    const bucketEntries = entries.filter((entry) => entry.bucket === bucket);
+    if (bucketEntries.length === 0) continue;
+    sections.push({
+      component: COMPONENT_FOR_BUCKET[bucket],
+      emphasis: "primary",
+      width: "full",
+      height: "normal",
+      title: WORKBENCH_BUCKET_LABEL[bucket],
+      hint: "",
+      body: "",
+      bullets: [],
+      metric: null,
+      progress: null,
+      aiSourced: false,
+      entries: bucketEntries,
+    });
+  }
+  return sections;
+}
+
 /**
  * 解析后端返回的布局，得到受控组件区块与条目。
  * - 只渲染注册表认识的组件与强调级别；未知/越界的条目直接丢弃，并记为“已校正”。
@@ -638,12 +742,19 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
     corrected = true;
   }
 
+  // 计数、分组与搜索按「完整事项目录」算：正文允许按判断覆盖去重，但被判断引用过的事项
+  // 仍然是独立存在的真实事项，必须在侧栏数得到、搜得着、点得开。
+  // 旧接口没有目录字段时退回正文条目，口径与升级前一致，不会凭空多出或漏掉事项。
+  const catalogEntries = Array.isArray(data.catalog)
+    ? buildCatalogEntries(data.catalog)
+    : null;
+
   return {
     source: layoutSource,
     intro,
     sections,
     aside,
-    entries,
+    entries: catalogEntries ?? entries,
     assessment,
     counts,
     corrected,
@@ -870,22 +981,3 @@ export function filterWorkbenchEntries(
   });
 }
 
-/** 筛选某分组后仍应显示的受控区块（保留区块本身的结构与顺序）。 */
-export function filterWorkbenchSections(
-  sections: WorkbenchSection[],
-  visibleEntries: WorkbenchEntry[],
-): WorkbenchSection[] {
-  const visibleKeys = new Set(visibleEntries.map((entry) => entry.key));
-  const out: WorkbenchSection[] = [];
-  for (const section of sections) {
-    const spec = COMPONENT_REGISTRY[section.component];
-    if (!componentListsEntries(spec)) {
-      out.push(section);
-      continue;
-    }
-    const entries = section.entries.filter((entry) => visibleKeys.has(entry.key));
-    if (entries.length === 0) continue;
-    out.push({ ...section, entries });
-  }
-  return out;
-}

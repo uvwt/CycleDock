@@ -1003,6 +1003,45 @@ function assessmentOverview(projectID) {
     message_event_id: item.message_event_id,
     waits_for_approval: Boolean(item.waits_for_approval),
   });
+  // 完整事项目录（后端新口径）：正文按判断覆盖去重后只剩一部分，但分类计数与搜索必须按整份目录算。
+  // 目录刻意多放两条正文里看不到的真实事项——同卡的巡检项、以及运行中那项任务上另一处待放行动作，
+  // 用来证明「不在正文、也没被判断引用」的事项同样要能被数到、搜到、点得开。
+  const checkinItem = {
+    key: "checkin:ongoing-1",
+    kind: "checkin",
+    status: "critical",
+    title: "每天检查服务器健康",
+    card_id: "ongoing-1",
+    card_kind: "ongoing",
+    checkin_at: minutesAgo(6),
+    updated_at: minutesAgo(6),
+    actions: ["open_card"],
+  };
+  const sameCardPendingItem = {
+    key: "pending_approval:pending:todo-4",
+    kind: "attention",
+    category: "approval",
+    status: "pending",
+    urgency: "high",
+    title: "等你放行日报导出的推送命令",
+    detail: "日报导出跑完后还有一条推送命令在等人工放行。",
+    card_id: "todo-4",
+    card_kind: "todo",
+    updated_at: minutesAgo(3),
+    waits_for_approval: true,
+    actions: ["open_card"],
+  };
+  const catalog = [
+    alertItem,
+    clipAlertItem,
+    blockedApprovalItem,
+    runningItem,
+    sameCardPendingItem,
+    otherPendingItem,
+    replyItem,
+    reviewItem,
+    checkinItem,
+  ];
   return {
     project_id: projectID,
     state: "ready",
@@ -1052,6 +1091,7 @@ function assessmentOverview(projectID) {
     },
     counts: { ...mixedCounts, warning: 1, pending_approvals: 2, attention_total: 5 },
     items: mixedCountsItems(),
+    catalog,
     routine: { healthy_ongoings: [], notes: [] },
   };
 }

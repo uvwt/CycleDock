@@ -55,9 +55,9 @@ import type {
   ProjectOverview,
 } from "../../shared/api/types";
 import {
+  buildResultSections,
   COMPONENT_REGISTRY,
   filterWorkbenchEntries,
-  filterWorkbenchSections,
   isOverviewComponent,
   resolveWorkbench,
   WORKBENCH_BUCKET_LABEL,
@@ -233,9 +233,13 @@ export default function OverviewPage() {
     () => filterWorkbenchEntries(model.entries, group, query),
     [model.entries, group, query],
   );
+  // 默认视图是正文精选：判断里已经讲清楚的事项不再逐条重复。
+  // 一旦切分组或输入关键词，就改用完整事项目录里的命中结果——被判断引用过的事项
+  // 同样要能看见、能打开；清空搜索或切回「全部」就回到默认精选视图。
+  const filtering = group !== "all" || query.trim().length > 0;
   const visibleSections = useMemo(
-    () => filterWorkbenchSections(model.sections, visibleEntries),
-    [model.sections, visibleEntries],
+    () => (filtering ? buildResultSections(visibleEntries) : model.sections),
+    [filtering, visibleEntries, model.sections],
   );
   // 模型指定的摆放：相邻两个 half 区块并排成两栏（窄屏自动降为单栏），其余整行。
   const sectionRows = useMemo(() => {
@@ -741,8 +745,8 @@ export default function OverviewPage() {
           </div>
         </div>
 
-        {/* 宽屏第三列只放 AI 编排的辅助区块；没有辅助区块时整列收起，不留空占位。 */}
-        {model.aside.length > 0 && (
+        {/* 宽屏第三列只放 AI 编排的辅助区块；筛选/搜索时收起，避免与条件无关的固定区块。 */}
+        {!filtering && model.aside.length > 0 && (
           <aside
             data-testid="overview-aside"
             className="hidden min-h-0 space-y-3 overflow-y-auto xl:block"

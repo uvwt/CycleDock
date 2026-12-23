@@ -28,6 +28,7 @@ const (
 
 // ViewItem 是返回给前端的单条概要事项（仅需处理类事实与新回复）。
 type ViewItem struct {
+	Kind           string `json:"kind"` // attention | checkin | running | routine
 	Key            string `json:"key"`
 	Category       string `json:"category"`
 	Status         string `json:"status"`
@@ -38,6 +39,12 @@ type ViewItem struct {
 	CardID         string `json:"card_id"`
 	CardKind       string `json:"card_kind"`
 	MessageEventID string `json:"message_event_id,omitempty"`
+	// 巡检/运行类事项的真实状态随之下发，前端不自行推断进度或健康度。
+	WaitsForApproval   bool       `json:"waits_for_approval,omitempty"`
+	ExecutionStatus    string     `json:"execution_status,omitempty"`
+	ExecutionStartedAt *time.Time `json:"execution_started_at,omitempty"`
+	CheckinAt          *time.Time `json:"checkin_at,omitempty"`
+	CheckinDisabled    bool       `json:"checkin_disabled,omitempty"`
 }
 
 // RoutineHealthyItem 是例行正常巡检卡。
@@ -159,6 +166,10 @@ type View struct {
 	Layout        LayoutView  `json:"layout"`
 	Counts        ViewCounts  `json:"counts"`
 	Items         []ViewItem  `json:"items"`
+	// Catalog 是按真实身份去重后的完整事项目录：正文可以按判断覆盖去重展示，
+	// 但计数、分组、关键词检索和原卡入口都必须按这份目录计算，否则被判断引用过的
+	// 事项会在侧栏里凭空消失。
+	Catalog       []ViewItem  `json:"catalog"`
 	Routine       RoutineView `json:"routine"`
 	// Assessment 是跨卡局势判断；旧快照或程序回退时为空，前端退回旧的摘要展示。
 	Assessment *ViewAssessment `json:"assessment,omitempty"`
@@ -219,7 +230,7 @@ func Render(source store.ProjectOverviewSource, snapshot store.ProjectOverviewSn
 	aiOK := state.State == StateReady
 
 	set := buildCandidateSet(source, facts)
-	sectionItems, attention, routine := buildRenderContent(source, facts, set, snapshot, aiOK)
+	sectionItems, catalog, routine := buildRenderContent(source, facts, set, snapshot, aiOK)
 	resolver := buildMarkdownResolver(source)
 
 	view := View{
@@ -230,22 +241,19 @@ func Render(source store.ProjectOverviewSource, snapshot store.ProjectOverviewSn
 		Refreshing: state.Refreshing,
 		Layout:     LayoutView{Version: LayoutVersion},
 		Counts:     computeCounts(source, facts, sectionItems, set),
-		Items:      make([]ViewItem, 0, len(attention)),
+		Items:      make([]ViewItem, 0, len(catalog)),
+		Catalog:    make([]ViewItem, 0, len(catalog)),
 		Routine:    routine,
 	}
-	for _, item := range attention {
-		view.Items = append(view.Items, ViewItem{
-			Key:            item.Key,
-			Category:       item.Category,
-			Status:         item.Status,
-			Urgency:        item.Urgency,
-			Title:          item.Title,
-			NextStep:       item.Detail,
-			AIRefined:      item.AIRefined,
-			CardID:         item.CardID,
-			CardKind:       item.CardKind,
-			MessageEventID: item.MessageEventID,
-		})
+	// 事项目录与「待处理清单」共用同一份投影：目录按真实身份（key）去重且顺序稳定，
+	// 首页的计数、分组与关键词检索都按它算，正文区块只负责展示（允许按判断覆盖去重）。
+	// items 仍是待处理事项的对外口径（告警/待批准/待验收/新回复），语义与顺序不变。
+	for _, item := range catalog {
+		viewItem := toViewItem(item)
+		view.Catalog = append(view.Catalog, viewItem)
+		if item.Kind == "attention" {
+			view.Items = append(view.Items, viewItem)
+		}
 	}
 
 	if aiOK {
@@ -336,7 +344,32 @@ func Render(source store.ProjectOverviewSource, snapshot store.ProjectOverviewSn
 	return view
 }
 
-// buildRenderContent 按当前真实数据构建所有可解析条目（键 → SectionItem）与例行视图。
+// toViewItem 把目录条目投影成对外事项：状态、时间与卡片入口全部来自当前事实，
+// 前端按它渲染正文、分组结果与搜索命中，不自行推断状态。
+func toViewItem(item SectionItem) ViewItem {
+	return ViewItem{
+		Kind:               item.Kind,
+		Key:                item.Key,
+		Category:           item.Category,
+		Status:             item.Status,
+		Urgency:            item.Urgency,
+		Title:              item.Title,
+		NextStep:           item.Detail,
+		AIRefined:          item.AIRefined,
+		CardID:             item.CardID,
+		CardKind:           item.CardKind,
+		MessageEventID:     item.MessageEventID,
+		WaitsForApproval:   item.WaitsForApproval,
+		ExecutionStatus:    item.ExecutionStatus,
+		ExecutionStartedAt: item.ExecutionStartedAt,
+		CheckinAt:          item.CheckinAt,
+		CheckinDisabled:    item.CheckinDisabled,
+	}
+}
+
+// buildRenderContent 按当前真实数据构建所有可解析条目（键 → SectionItem）、
+// 完整事项目录与例行视图。目录与正文展示无关：正文可以按判断覆盖去重，
+// 目录必须保留每一条真实事项，前端才能按它算计数、分组与搜索。
 func buildRenderContent(
 	source store.ProjectOverviewSource,
 	facts []Fact,
@@ -345,6 +378,8 @@ func buildRenderContent(
 	aiOK bool,
 ) (map[string]SectionItem, []SectionItem, RoutineView) {
 	items := make(map[string]SectionItem)
+	// catalogKeys 记录目录里的条目顺序：正文按判断覆盖去重不影响这份顺序与完整性。
+	catalogKeys := make([]string, 0, len(facts)+len(set.messageByID))
 	routine := RoutineView{HealthyOngoings: make([]RoutineHealthyItem, 0), Notes: make([]RoutineNoteView, 0)}
 
 	storedItems := make(map[string]StoredItem)
@@ -491,6 +526,7 @@ func buildRenderContent(
 			item.CheckinAt = &checked
 		}
 		items[item.Key] = item
+		catalogKeys = append(catalogKeys, item.Key)
 	}
 
 	for _, fact := range BuildRunningFacts(source) {
@@ -518,6 +554,7 @@ func buildRenderContent(
 			item.UpdatedAt = &started
 		}
 		items[fact.Key] = item
+		catalogKeys = append(catalogKeys, fact.Key)
 	}
 
 	healthyCards := make([]store.OverviewCard, 0, len(set.routineHealthyByID))
@@ -552,6 +589,7 @@ func buildRenderContent(
 			item.UpdatedAt = &updated
 		}
 		items[key] = item
+		catalogKeys = append(catalogKeys, key)
 	}
 
 	if aiOK {
@@ -615,6 +653,7 @@ func buildRenderContent(
 				item.UpdatedAt = &updated
 			}
 			items[key] = item
+			catalogKeys = append(catalogKeys, key)
 		}
 	}
 	sort.SliceStable(attention, func(i, j int) bool {
@@ -633,11 +672,25 @@ func buildRenderContent(
 		}
 		return attention[i].item.Key < attention[j].item.Key
 	})
-	ordered := make([]SectionItem, 0, len(attention))
-	for _, entry := range attention {
-		ordered = append(ordered, entry.item)
+	// 目录按真实身份（key）去重：先输出排序好的待处理事项，再补巡检/运行/例行事项。
+	// 巡检、运行与例行不能因为正文被判断覆盖就从目录里消失，它们仍要能被计数与检索。
+	catalog := make([]SectionItem, 0, len(items))
+	seenKeys := make(map[string]bool, len(items))
+	appendCatalog := func(key string) {
+		item, ok := items[key]
+		if !ok || seenKeys[key] {
+			return
+		}
+		seenKeys[key] = true
+		catalog = append(catalog, item)
 	}
-	return items, ordered, routine
+	for _, entry := range attention {
+		appendCatalog(entry.item.Key)
+	}
+	for _, key := range catalogKeys {
+		appendCatalog(key)
+	}
+	return items, catalog, routine
 }
 
 func cardFactKey(facts []Fact, cardID uuid.UUID) string {
