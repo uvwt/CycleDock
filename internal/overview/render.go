@@ -28,6 +28,7 @@ const (
 
 // ViewItem 是返回给前端的单条概要事项（仅需处理类事实与新回复）。
 type ViewItem struct {
+	Kind           string `json:"kind"` // attention | checkin | running | routine
 	Key            string `json:"key"`
 	Category       string `json:"category"`
 	Status         string `json:"status"`
@@ -38,6 +39,12 @@ type ViewItem struct {
 	CardID         string `json:"card_id"`
 	CardKind       string `json:"card_kind"`
 	MessageEventID string `json:"message_event_id,omitempty"`
+	// 巡检/运行类事项的真实状态随之下发，前端不自行推断进度或健康度。
+	WaitsForApproval   bool       `json:"waits_for_approval,omitempty"`
+	ExecutionStatus    string     `json:"execution_status,omitempty"`
+	ExecutionStartedAt *time.Time `json:"execution_started_at,omitempty"`
+	CheckinAt          *time.Time `json:"checkin_at,omitempty"`
+	CheckinDisabled    bool       `json:"checkin_disabled,omitempty"`
 }
 
 // RoutineHealthyItem 是例行正常巡检卡。
@@ -60,6 +67,10 @@ type RoutineView struct {
 	Notes           []RoutineNoteView    `json:"notes"`
 }
 
+// WaitsApprovalDetail 是「执行停在待放行」时唯一允许的进展说明：它只描述已核实的状态，
+// 不暗示操作已经执行，也不再使用「正在执行」这种会与同卡的待放行提示打架的说法。
+const WaitsApprovalDetail = "执行停在等待放行的工具调用上，放行后才会继续。"
+
 // SectionItem 是某个受控组件里解析后的真实条目：状态、时间、来源与可用动作全部由后端按当前数据填入。
 type SectionItem struct {
 	Key                string     `json:"key"`
@@ -75,10 +86,13 @@ type SectionItem struct {
 	UpdatedAt          *time.Time `json:"updated_at,omitempty"`
 	ExecutionStatus    string     `json:"execution_status,omitempty"`
 	ExecutionStartedAt *time.Time `json:"execution_started_at,omitempty"`
-	CheckinAt          *time.Time `json:"checkin_at,omitempty"`
-	CheckinDisabled    bool       `json:"checkin_disabled,omitempty"`
-	AIRefined          bool       `json:"ai_refined,omitempty"`
-	Actions            []string   `json:"actions"`
+	// WaitsForApproval 表示这条事项的执行停在等待人工放行：前端据此显示「等待放行」，
+	// 而不是把它当成正在推进的进度。
+	WaitsForApproval bool       `json:"waits_for_approval,omitempty"`
+	CheckinAt        *time.Time `json:"checkin_at,omitempty"`
+	CheckinDisabled  bool       `json:"checkin_disabled,omitempty"`
+	AIRefined        bool       `json:"ai_refined,omitempty"`
+	Actions          []string   `json:"actions"`
 }
 
 // ViewMetric 是后端从实时事实算出的单数字卡：模型只挑指标键和标题，数值不可由模型给出。
@@ -152,7 +166,49 @@ type View struct {
 	Layout        LayoutView  `json:"layout"`
 	Counts        ViewCounts  `json:"counts"`
 	Items         []ViewItem  `json:"items"`
+	// Catalog 是按真实身份去重后的完整事项目录：正文可以按判断覆盖去重展示，
+	// 但计数、分组、关键词检索和原卡入口都必须按这份目录计算，否则被判断引用过的
+	// 事项会在侧栏里凭空消失。
+	Catalog       []ViewItem  `json:"catalog"`
 	Routine       RoutineView `json:"routine"`
+	// Assessment 是跨卡局势判断；旧快照或程序回退时为空，前端退回旧的摘要展示。
+	Assessment *ViewAssessment `json:"assessment,omitempty"`
+}
+
+// ViewAssessment 是返回给前端的跨卡判断：先回答用户要不要出手、先处理什么，再说明局势。
+// 证据由后端按当前真实条目重新解析，模型只提供文字与 item_id 引用。
+type ViewAssessment struct {
+	Verdict    string                `json:"verdict"`
+	Headline   string                `json:"headline"`
+	Priorities []ViewAssessmentEntry `json:"priorities,omitempty"`
+	Handling   []ViewAssessmentEntry `json:"handling,omitempty"`
+	Watch      []ViewAssessmentEntry `json:"watch,omitempty"`
+	Limits     string                `json:"limits,omitempty"`
+}
+
+// ViewAssessmentEntry 是判断里的一条；Evidence 始终是当前真实存在的条目。
+type ViewAssessmentEntry struct {
+	Title    string         `json:"title"`
+	Why      string         `json:"why,omitempty"`
+	Impact   string         `json:"impact,omitempty"`
+	NextStep string         `json:"next_step,omitempty"`
+	Owner    string         `json:"owner,omitempty"`
+	Evidence []ViewEvidence `json:"evidence"`
+}
+
+// ViewEvidence 是一条可追溯的原卡入口：标题、状态与归属卡片全部来自当前事实，不是模型文本。
+type ViewEvidence struct {
+	Key            string `json:"key"`
+	Title          string `json:"title"`
+	Kind           string `json:"kind"` // attention | checkin | running | routine
+	Category       string `json:"category,omitempty"`
+	Status         string `json:"status"`
+	CardID         string `json:"card_id,omitempty"`
+	CardKind       string `json:"card_kind,omitempty"`
+	MessageEventID string `json:"message_event_id,omitempty"`
+	// WaitsForApproval 让证据胶囊也能说明「这条停在等你放行」，
+	// 判断文案与证据不会一边说等放行、一边说正在推进。
+	WaitsForApproval bool `json:"waits_for_approval,omitempty"`
 }
 
 type attentionEntry struct {
@@ -174,7 +230,7 @@ func Render(source store.ProjectOverviewSource, snapshot store.ProjectOverviewSn
 	aiOK := state.State == StateReady
 
 	set := buildCandidateSet(source, facts)
-	sectionItems, attention, routine := buildRenderContent(source, facts, set, snapshot, aiOK)
+	sectionItems, catalog, routine := buildRenderContent(source, facts, set, snapshot, aiOK)
 	resolver := buildMarkdownResolver(source)
 
 	view := View{
@@ -185,22 +241,19 @@ func Render(source store.ProjectOverviewSource, snapshot store.ProjectOverviewSn
 		Refreshing: state.Refreshing,
 		Layout:     LayoutView{Version: LayoutVersion},
 		Counts:     computeCounts(source, facts, sectionItems, set),
-		Items:      make([]ViewItem, 0, len(attention)),
+		Items:      make([]ViewItem, 0, len(catalog)),
+		Catalog:    make([]ViewItem, 0, len(catalog)),
 		Routine:    routine,
 	}
-	for _, item := range attention {
-		view.Items = append(view.Items, ViewItem{
-			Key:            item.Key,
-			Category:       item.Category,
-			Status:         item.Status,
-			Urgency:        item.Urgency,
-			Title:          item.Title,
-			NextStep:       item.Detail,
-			AIRefined:      item.AIRefined,
-			CardID:         item.CardID,
-			CardKind:       item.CardKind,
-			MessageEventID: item.MessageEventID,
-		})
+	// 事项目录与「待处理清单」共用同一份投影：目录按真实身份（key）去重且顺序稳定，
+	// 首页的计数、分组与关键词检索都按它算，正文区块只负责展示（允许按判断覆盖去重）。
+	// items 仍是待处理事项的对外口径（告警/待批准/待验收/新回复），语义与顺序不变。
+	for _, item := range catalog {
+		viewItem := toViewItem(item)
+		view.Catalog = append(view.Catalog, viewItem)
+		if item.Kind == "attention" {
+			view.Items = append(view.Items, viewItem)
+		}
 	}
 
 	if aiOK {
@@ -216,18 +269,24 @@ func Render(source store.ProjectOverviewSource, snapshot store.ProjectOverviewSn
 	}
 
 	aiSections := make([]ViewSection, 0)
+	// covered 是判断里已展示的事项键；没有判断时为空，旧的程序布局与旧快照口径完全不变。
+	var covered map[string]bool
 	doc := DecodeStoredLayout(snapshot.LayoutJSON)
 	if aiOK {
 		if intro, err := sanitizeMarkdown("intro", doc.Intro, maxIntroRunes, resolver); err == nil {
 			view.Layout.Intro = intro
 		}
+		// 判断里的证据按当前真实条目重新解析：已消失的引用直接丢掉，不展示无法核实的结论。
+		view.Assessment = resolveAssessment(doc.Assessment, sectionItems)
+		// 判断里已经讲清楚的事项不再作为同一条待办重复列出：正文与右栏都把它们当作已展示跳过。
+		covered = assessmentCoverage(view.Assessment)
 		aiSections = resolveAISections(
 			doc.Sections,
 			sectionItems,
 			resolver,
 			buildMetricViews(view.Counts),
 			buildProgressViews(source, set, sectionItems, now),
-			nil,
+			covered,
 		)
 	}
 	placed := make(map[string]bool)
@@ -254,24 +313,63 @@ func Render(source store.ProjectOverviewSource, snapshot store.ProjectOverviewSn
 	} else {
 		view.Layout.Source = LayoutSourceProgram
 	}
-	// 程序补全：AI 未提及但仍需要用户处理的事实、运行态、巡检、计数与例行信息。
-	layoutSections = append(layoutSections, programSections(facts, runningFacts, sectionItems, placed)...)
+	if aiOK && view.Assessment != nil {
+		// 有判断时正文走精选：分析覆盖全部事实，正文只保留 AI 选中的区块；
+		// 没进正文的待处理事实与运行态集中进一个紧凑的可追溯区块，不再按类别逐块补齐。
+		layoutSections = append(layoutSections, supplementSections(facts, runningFacts, sectionItems, placed, covered)...)
+	} else {
+		// 程序回退或旧快照（没有判断）：保持确定性完整程序布局，已存概要的显示口径不变。
+		layoutSections = append(layoutSections, programSections(facts, runningFacts, sectionItems, placed)...)
+	}
 	view.Layout.Sections = layoutSections
 	if aiOK {
-		// 右栏只放主区没有的辅助区块：整页已出现的条目不再重复渲染，避免同一事项出现两处。
+		// 右栏只放主区没有的辅助区块：整页已出现（含已归入判断）的条目不再重复渲染，
+		// 避免同一事项出现两处。
+		asideSkip := make(map[string]bool, len(placed)+len(covered))
+		for key := range placed {
+			asideSkip[key] = true
+		}
+		for key := range covered {
+			asideSkip[key] = true
+		}
 		view.Layout.Aside = resolveAISections(
 			doc.Aside,
 			sectionItems,
 			resolver,
 			buildMetricViews(view.Counts),
 			buildProgressViews(source, set, sectionItems, now),
-			placed,
+			asideSkip,
 		)
 	}
 	return view
 }
 
-// buildRenderContent 按当前真实数据构建所有可解析条目（键 → SectionItem）与例行视图。
+// toViewItem 把目录条目投影成对外事项：状态、时间与卡片入口全部来自当前事实，
+// 前端按它渲染正文、分组结果与搜索命中，不自行推断状态。
+func toViewItem(item SectionItem) ViewItem {
+	return ViewItem{
+		Kind:               item.Kind,
+		Key:                item.Key,
+		Category:           item.Category,
+		Status:             item.Status,
+		Urgency:            item.Urgency,
+		Title:              item.Title,
+		NextStep:           item.Detail,
+		AIRefined:          item.AIRefined,
+		CardID:             item.CardID,
+		CardKind:           item.CardKind,
+		MessageEventID:     item.MessageEventID,
+		WaitsForApproval:   item.WaitsForApproval,
+		ExecutionStatus:    item.ExecutionStatus,
+		ExecutionStartedAt: item.ExecutionStartedAt,
+		CheckinAt:          item.CheckinAt,
+		CheckinDisabled:    item.CheckinDisabled,
+	}
+}
+
+// buildRenderContent 按当前真实数据构建所有可解析条目（键 → SectionItem）、
+// 完整事项目录与例行视图。目录与正文展示无关：正文可以按判断覆盖去重，
+// 目录必须保留每一条真实事项，前端才能按它算计数、分组与搜索。
 func buildRenderContent(
 	source store.ProjectOverviewSource,
 	facts []Fact,
@@ -280,6 +378,8 @@ func buildRenderContent(
 	aiOK bool,
 ) (map[string]SectionItem, []SectionItem, RoutineView) {
 	items := make(map[string]SectionItem)
+	// catalogKeys 记录目录里的条目顺序：正文按判断覆盖去重不影响这份顺序与完整性。
+	catalogKeys := make([]string, 0, len(facts)+len(set.messageByID))
 	routine := RoutineView{HealthyOngoings: make([]RoutineHealthyItem, 0), Notes: make([]RoutineNoteView, 0)}
 
 	storedItems := make(map[string]StoredItem)
@@ -316,6 +416,12 @@ func buildRenderContent(
 		if !card.UpdatedAt.IsZero() {
 			updated := card.UpdatedAt.UTC()
 			item.UpdatedAt = &updated
+		}
+		if fact.WaitsApproval {
+			item.WaitsForApproval = true
+			if fact.Type == "running_attempt" {
+				item.Detail = WaitsApprovalDetail
+			}
 		}
 		if card.CurrentAttemptStatus == StatusRunning || card.CurrentAttemptStatus == StatusQueued {
 			// 真实执行状态随条目展示，只来自当前 Attempt，不从卡片状态推断。
@@ -420,6 +526,7 @@ func buildRenderContent(
 			item.CheckinAt = &checked
 		}
 		items[item.Key] = item
+		catalogKeys = append(catalogKeys, item.Key)
 	}
 
 	for _, fact := range BuildRunningFacts(source) {
@@ -437,12 +544,17 @@ func buildRenderContent(
 			ExecutionStatus: card.CurrentAttemptStatus,
 			Actions:         []string{ActionOpenCard},
 		}
+		if fact.WaitsApproval {
+			item.WaitsForApproval = true
+			item.Detail = WaitsApprovalDetail
+		}
 		if !card.CurrentAttemptStartedAt.IsZero() {
 			started := card.CurrentAttemptStartedAt.UTC()
 			item.ExecutionStartedAt = &started
 			item.UpdatedAt = &started
 		}
 		items[fact.Key] = item
+		catalogKeys = append(catalogKeys, fact.Key)
 	}
 
 	healthyCards := make([]store.OverviewCard, 0, len(set.routineHealthyByID))
@@ -477,6 +589,7 @@ func buildRenderContent(
 			item.UpdatedAt = &updated
 		}
 		items[key] = item
+		catalogKeys = append(catalogKeys, key)
 	}
 
 	if aiOK {
@@ -540,6 +653,7 @@ func buildRenderContent(
 				item.UpdatedAt = &updated
 			}
 			items[key] = item
+			catalogKeys = append(catalogKeys, key)
 		}
 	}
 	sort.SliceStable(attention, func(i, j int) bool {
@@ -558,11 +672,25 @@ func buildRenderContent(
 		}
 		return attention[i].item.Key < attention[j].item.Key
 	})
-	ordered := make([]SectionItem, 0, len(attention))
-	for _, entry := range attention {
-		ordered = append(ordered, entry.item)
+	// 目录按真实身份（key）去重：先输出排序好的待处理事项，再补巡检/运行/例行事项。
+	// 巡检、运行与例行不能因为正文被判断覆盖就从目录里消失，它们仍要能被计数与检索。
+	catalog := make([]SectionItem, 0, len(items))
+	seenKeys := make(map[string]bool, len(items))
+	appendCatalog := func(key string) {
+		item, ok := items[key]
+		if !ok || seenKeys[key] {
+			return
+		}
+		seenKeys[key] = true
+		catalog = append(catalog, item)
 	}
-	return items, ordered, routine
+	for _, entry := range attention {
+		appendCatalog(entry.item.Key)
+	}
+	for _, key := range catalogKeys {
+		appendCatalog(key)
+	}
+	return items, catalog, routine
 }
 
 func cardFactKey(facts []Fact, cardID uuid.UUID) string {
@@ -933,6 +1061,166 @@ func resolveActions(spec ComponentSpec, requested []string, item SectionItem) []
 		return allowed
 	}
 	return out
+}
+
+// resolveAssessment 把持久化的判断解析成可展示视图：每条证据都必须命中当前真实条目，
+// 命不中的引用被丢弃；证据全丢的条目不展示（只剩文字没有可核实依据）。
+// action_needed 却拿不出任何一条可核实证据时整块判断不展示，退回旧的摘要口径。
+func resolveAssessment(raw *Assessment, items map[string]SectionItem) *ViewAssessment {
+	if raw == nil || strings.TrimSpace(raw.Headline) == "" {
+		return nil
+	}
+	resolveEntries := func(entries []AssessmentEntry) []ViewAssessmentEntry {
+		out := make([]ViewAssessmentEntry, 0, len(entries))
+		for _, entry := range entries {
+			evidence := make([]ViewEvidence, 0, len(entry.EvidenceIDs))
+			for _, id := range entry.EvidenceIDs {
+				item, ok := items[id]
+				if !ok {
+					continue
+				}
+				evidence = append(evidence, ViewEvidence{
+					Key:              item.Key,
+					Title:            item.Title,
+					Kind:             item.Kind,
+					Category:         item.Category,
+					Status:           item.Status,
+					CardID:           item.CardID,
+					CardKind:         item.CardKind,
+					MessageEventID:   item.MessageEventID,
+					WaitsForApproval: item.WaitsForApproval,
+				})
+			}
+			if len(evidence) == 0 {
+				continue
+			}
+			out = append(out, ViewAssessmentEntry{
+				Title:    entry.Title,
+				Why:      entry.Why,
+				Impact:   entry.Impact,
+				NextStep: entry.NextStep,
+				Owner:    entry.Owner,
+				Evidence: evidence,
+			})
+		}
+		return out
+	}
+	priorities := resolveEntries(raw.Priorities)
+	if raw.Verdict == VerdictActionNeeded && len(priorities) == 0 {
+		return nil
+	}
+	return &ViewAssessment{
+		Verdict:    raw.Verdict,
+		Headline:   raw.Headline,
+		Priorities: priorities,
+		Handling:   resolveEntries(raw.Handling),
+		Watch:      resolveEntries(raw.Watch),
+		Limits:     raw.Limits,
+	}
+}
+
+// assessmentCoverage 返回判断里已经讲清楚的事项键：判断是整页的观念核心，同一件事再作为
+// 一条待办出现在正文或可追溯区块里，就成了用户报告的「上面合成一件事、下面又拆开列一遍」。
+// 把这些键当作「已展示」跳过，原卡入口仍留在判断的证据胶囊上，独立的事项一条都不动。
+func assessmentCoverage(assessment *ViewAssessment) map[string]bool {
+	if assessment == nil {
+		return nil
+	}
+	covered := make(map[string]bool)
+	for _, group := range [][]ViewAssessmentEntry{assessment.Priorities, assessment.Handling, assessment.Watch} {
+		for _, entry := range group {
+			for _, evidence := range entry.Evidence {
+				if evidence.Key != "" {
+					covered[evidence.Key] = true
+				}
+			}
+		}
+	}
+	if len(covered) == 0 {
+		return nil
+	}
+	return covered
+}
+
+// supplementSections 是「有判断」时的正文补全：正文由 AI 精选，这里只兜住两件事——
+//  1. AI 没提到的待处理事实、新回复与运行中条目不能消失：合并进一个紧凑的
+//     「其余事项（可追溯）」时间线区块，保留原卡入口；同一张卡只出现一次。
+//  2. 实时计数条仍是必需组件（前端也按同一规则补），缺失时补一个紧凑计数条。
+//
+// 例行正常巡检与无害的巡检状态不在这里逐卡铺开：它们只体现在计数与例行区，
+// 不再把每张健康卡摆到首屏。真正需要留意的巡检异常已经在 facts 里，会进上面的可追溯区块。
+func supplementSections(facts []Fact, runningFacts []Fact, items map[string]SectionItem, placed map[string]bool, covered map[string]bool) []ViewSection {
+	sections := make([]ViewSection, 0, 2)
+	keys := make([]string, 0, len(facts)+len(runningFacts))
+	for _, fact := range facts {
+		if !placed[fact.Key] && !covered[fact.Key] {
+			keys = append(keys, fact.Key)
+		}
+	}
+	messageKeys := make([]string, 0)
+	for key, item := range items {
+		if item.Kind == "attention" && item.Category == CategoryMessage && !placed[key] && !covered[key] {
+			messageKeys = append(messageKeys, key)
+		}
+	}
+	sort.Slice(messageKeys, func(i, j int) bool {
+		left, right := items[messageKeys[i]], items[messageKeys[j]]
+		if left.UpdatedAt != nil && right.UpdatedAt != nil && !left.UpdatedAt.Equal(*right.UpdatedAt) {
+			return left.UpdatedAt.After(*right.UpdatedAt)
+		}
+		return messageKeys[i] < messageKeys[j]
+	})
+	keys = append(keys, messageKeys...)
+	for _, fact := range runningFacts {
+		if !placed[fact.Key] && !covered[fact.Key] {
+			keys = append(keys, fact.Key)
+		}
+	}
+
+	spec, _ := componentSpec(ComponentTimeline)
+	restItems := make([]SectionItem, 0, len(keys))
+	seenCards := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		item, ok := items[key]
+		if !ok {
+			continue
+		}
+		if item.CardID != "" {
+			if seenCards[item.CardID] {
+				continue
+			}
+			seenCards[item.CardID] = true
+		}
+		item.Actions = resolveActions(spec, nil, item)
+		restItems = append(restItems, item)
+	}
+	if len(restItems) > 0 {
+		if len(restItems) > maxSectionItems {
+			restItems = restItems[:maxSectionItems]
+		}
+		sections = append(sections, ViewSection{
+			Component: ComponentTimeline,
+			Emphasis:  EmphasisCompact,
+			Width:     WidthFull,
+			Height:    HeightNormal,
+			Title:     "其余事项（可追溯）",
+			AISourced: false,
+			Items:     restItems,
+		})
+	}
+	if !placed[ComponentStatStrip] {
+		sections = append(sections, ViewSection{
+			Component: ComponentStatStrip,
+			Emphasis:  EmphasisCompact,
+			Width:     WidthFull,
+			Height:    HeightShort,
+			Title:     "实时计数",
+			AISourced: false,
+			Items:     make([]SectionItem, 0),
+		})
+		placed[ComponentStatStrip] = true
+	}
+	return sections
 }
 
 // programSections 生成确定性的程序布局（AI 不可用时的完整回退，或补齐 AI 遗漏的事实）。

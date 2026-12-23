@@ -924,7 +924,197 @@ const mixedCounts = {
   attention_total: 3,
 };
 
+function assessmentOverview(projectID) {
+  // 跨卡判断夹具：首屏先给结论与优先项，正文只留支撑判断的区块，其余事实收进可追溯区块。
+  // 数据刻意覆盖三件事：① 判断里的证据（磁盘告警 + 清理脚本放行）在正文里仍被布局重复列出；
+  // ② 清理脚本的运行态条目写着「正在执行」，但它的具体操作其实停在等人工放行；
+  // ③ 另有一条独立紧急告警（构建产物体积）和一条独立待放行脚本，都不属于判断覆盖范围。
+  const reviewItem = {
+    key: "review_waiting:review:todo-2",
+    kind: "attention",
+    category: "review",
+    status: "review",
+    urgency: "normal",
+    title: "磁盘扩容脚本待验收",
+    detail: "任务已到待验收，确认后才算完成。",
+    card_id: "todo-2",
+    card_kind: "todo",
+    updated_at: minutesAgo(12),
+    actions: ["open_card"],
+  };
+  // 与判断覆盖无关的独立运行中任务：真的在跑，由执行负责人看着。
+  const runningItem = {
+    key: "running_attempt:running:todo-4",
+    kind: "running",
+    status: "running",
+    title: "日报导出任务正在执行",
+    detail: "当前执行正在运行，已持续 3 分钟。",
+    card_id: "todo-4",
+    card_kind: "todo",
+    execution_status: "running",
+    execution_started_at: minutesAgo(3),
+    updated_at: minutesAgo(3),
+    actions: ["open_card"],
+  };
+  // 独立紧急告警：不在判断里，必须照常出现在正文。
+  const clipAlertItem = {
+    key: "ongoing_alert:warning:ongoing-5",
+    kind: "attention",
+    category: "alert",
+    status: "warning",
+    urgency: "high",
+    title: "构建产物体积超阈值，等你确认口径",
+    detail: "巡检连续两次报超阈值，阈值口径还没定。",
+    card_id: "ongoing-5",
+    card_kind: "ongoing",
+    updated_at: minutesAgo(8),
+    actions: ["open_card"],
+  };
+  // 独立待放行脚本：任务在跑，但操作停在等人工放行，正文条目应显示「等待放行」而不是「运行中」。
+  const otherPendingItem = {
+    key: "pending_approval:pending:todo-6",
+    kind: "attention",
+    category: "approval",
+    status: "pending",
+    urgency: "high",
+    title: "等你放行备份脚本",
+    detail: "挂起的设备命令在等人工确认，Agent 停在这里。",
+    card_id: "todo-6",
+    card_kind: "todo",
+    updated_at: minutesAgo(5),
+    execution_status: "running",
+    execution_started_at: minutesAgo(5),
+    waits_for_approval: true,
+    actions: ["open_card"],
+  };
+  const blockedApprovalItem = {
+    ...approvalItem,
+    detail: "前半段命令已跑完，最后一条设备命令在等人工确认放行。",
+    waits_for_approval: true,
+  };
+  const evidence = (item) => ({
+    key: item.key,
+    kind: item.kind || "attention",
+    category: item.category,
+    status: item.status,
+    title: item.title,
+    card_id: item.card_id,
+    card_kind: item.card_kind,
+    message_event_id: item.message_event_id,
+    waits_for_approval: Boolean(item.waits_for_approval),
+  });
+  // 完整事项目录（后端新口径）：正文按判断覆盖去重后只剩一部分，但分类计数与搜索必须按整份目录算。
+  // 目录刻意多放两条正文里看不到的真实事项——同卡的巡检项、以及运行中那项任务上另一处待放行动作，
+  // 用来证明「不在正文、也没被判断引用」的事项同样要能被数到、搜到、点得开。
+  const checkinItem = {
+    key: "checkin:ongoing-1",
+    kind: "checkin",
+    status: "critical",
+    title: "每天检查服务器健康",
+    card_id: "ongoing-1",
+    card_kind: "ongoing",
+    checkin_at: minutesAgo(6),
+    updated_at: minutesAgo(6),
+    actions: ["open_card"],
+  };
+  const sameCardPendingItem = {
+    key: "pending_approval:pending:todo-4",
+    kind: "attention",
+    category: "approval",
+    status: "pending",
+    urgency: "high",
+    title: "等你放行日报导出的推送命令",
+    detail: "日报导出跑完后还有一条推送命令在等人工放行。",
+    card_id: "todo-4",
+    card_kind: "todo",
+    updated_at: minutesAgo(3),
+    waits_for_approval: true,
+    actions: ["open_card"],
+  };
+  const catalog = [
+    alertItem,
+    clipAlertItem,
+    blockedApprovalItem,
+    runningItem,
+    sameCardPendingItem,
+    otherPendingItem,
+    replyItem,
+    reviewItem,
+    checkinItem,
+  ];
+  return {
+    project_id: projectID,
+    state: "ready",
+    summary: "磁盘异常卡着清理脚本的放行；另有两条独立事项等你看。",
+    summary_source: "ai",
+    generated_at: minutesAgo(4),
+    facts_as_of: minutesAgo(1),
+    refreshing: false,
+    layout: {
+      version: 1,
+      source: "ai",
+      sections: [
+        overviewSection("summary", "hero", "概要"),
+        overviewSection("attention_list", "primary", "先处理", [alertItem, clipAlertItem, blockedApprovalItem]),
+        overviewSection("timeline", "compact", "其余事项（可追溯）", [runningItem, otherPendingItem, replyItem, reviewItem]),
+        overviewSection("stat_strip", "compact", "实时计数", [], { ai_sourced: false }),
+      ],
+    },
+    assessment: {
+      verdict: "action_needed",
+      headline: "先确认磁盘告警，再放行清理脚本最后那条设备命令。",
+      priorities: [
+        {
+          title: "磁盘占用 92% 卡住了清理脚本的放行",
+          why: "存储节点磁盘巡检报异常且还没确认；清理脚本前半段命令已跑完，最后一条设备命令停在等你放行，不是还在自主执行。",
+          impact: "不处理可能影响写入，清理脚本会一直停在最后一步。",
+          next_step: "先确认磁盘告警，再放行清理脚本最后那条设备命令。",
+          evidence: [evidence(alertItem), evidence(blockedApprovalItem)],
+        },
+      ],
+      handling: [
+        {
+          title: "日报导出正在后台跑",
+          owner: "已有执行在跑，已持续 3 分钟",
+          next_step: "不用你操作，等这一轮跑完看结果",
+          evidence: [evidence(runningItem)],
+        },
+      ],
+      watch: [
+        {
+          title: "服务器巡检计划有新回复",
+          why: "讨论里在等你决定是否沿用当前检查范围。",
+          evidence: [evidence(replyItem)],
+        },
+      ],
+      limits: "",
+    },
+    counts: { ...mixedCounts, warning: 1, pending_approvals: 2, attention_total: 5 },
+    items: mixedCountsItems(),
+    catalog,
+    routine: { healthy_ongoings: [], notes: [] },
+  };
+}
+
+function mixedCountsItems() {
+  return [alertItem, approvalItem, replyItem].map((item) => ({
+    key: item.key,
+    category: item.category,
+    status: item.status,
+    urgency: item.urgency,
+    title: item.title,
+    next_step: item.detail,
+    ai_refined: true,
+    card_id: item.card_id,
+    card_kind: item.card_kind,
+    message_event_id: item.message_event_id,
+  }));
+}
+
 function mockOverview(projectID) {
+  if (overviewMode === "assessment") {
+    return assessmentOverview(projectID);
+  }
   // 「refresh」场景复用默认混排内容，只把概要文本改成与手动生成次数相关，
   // 让冒烟能验证生成结束后页面自动更新，而不是停在旧内容。
   if (overviewMode === "refresh") {

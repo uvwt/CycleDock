@@ -24,9 +24,9 @@ const { isAllowedSiteHref, parseMarkdown, parseMarkdownInline } = await server.s
 );
 
 const {
+  buildResultSections,
   COMPONENT_REGISTRY,
   filterWorkbenchEntries,
-  filterWorkbenchSections,
   MAX_SECTION_ITEMS,
   MAX_WORKBENCH_BULLETS,
   resolveWorkbench,
@@ -391,7 +391,7 @@ test("分组筛选按真实桶互不重复计数，并保留筛选后的区块�
 
   const onlyPending = filterWorkbenchEntries(model.entries, "pending", "");
   assert.deepEqual(onlyPending.map((e) => e.key), ["fact:pending"]);
-  const sections = filterWorkbenchSections(model.sections, onlyPending);
+  const sections = buildResultSections(onlyPending);
   const itemSections = sections.filter((s) => COMPONENT_REGISTRY[s.component].itemKind);
   assert.equal(itemSections.length, 1);
   assert.equal(itemSections[0].component, "attention_list");

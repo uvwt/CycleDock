@@ -985,6 +985,8 @@ export type OverviewSectionItem = {
   updated_at?: string;
   execution_status?: string;
   execution_started_at?: string;
+  /** 执行停在等待人工放行的工具调用上：这是「卡在等你」的阶段，不是正在推进。 */
+  waits_for_approval?: boolean;
   checkin_at?: string;
   checkin_disabled?: boolean;
   ai_refined?: boolean;
@@ -1032,6 +1034,58 @@ export type OverviewRefresh = {
   last_attempt?: OverviewRefreshAttempt;
 };
 
+/** 判断里的一条证据：标题、状态与归属卡片都由后端从当前真实条目解析。 */
+export type OverviewEvidence = {
+  key: string;
+  title: string;
+  kind: "attention" | "checkin" | "running" | "routine" | string;
+  category?: OverviewItemCategory | string;
+  status: OverviewResolvedStatus | string;
+  card_id?: string;
+  card_kind?: CardKind;
+  message_event_id?: string;
+  waits_for_approval?: boolean;
+};
+/** 判断条目：优先处理项 / 已有负责人处理的急事 / 值得关注的变化。 */
+export type OverviewAssessmentEntry = {
+  title: string;
+  why?: string;
+  impact?: string;
+  next_step?: string;
+  owner?: string;
+  evidence: OverviewEvidence[];
+};
+/** 跨卡局势判断：先回答要不要用户出手、先处理什么，再说明整体局势。 */
+export type OverviewAssessment = {
+  verdict: "action_needed" | "watch" | "all_clear" | "insufficient_info" | string;
+  headline: string;
+  priorities?: OverviewAssessmentEntry[];
+  handling?: OverviewAssessmentEntry[];
+  watch?: OverviewAssessmentEntry[];
+  limits?: string;
+};
+/**
+ * 完整事项目录里的一条：后端按真实身份（key）去重后下发，与正文展示无关。
+ * 首页的分类计数、分组、关键词检索都按它算，避免被判断引用过的事项在侧栏里消失。
+ */
+export type ProjectOverviewCatalogItem = {
+  key: string;
+  kind?: OverviewSectionItem["kind"] | string;
+  category?: OverviewItemCategory | string;
+  status: OverviewResolvedStatus | string;
+  urgency?: OverviewItemUrgency | string;
+  title?: string;
+  next_step?: string;
+  ai_refined?: boolean;
+  card_id?: string;
+  card_kind?: CardKind;
+  message_event_id?: string;
+  waits_for_approval?: boolean;
+  execution_status?: string;
+  execution_started_at?: string;
+  checkin_at?: string;
+  checkin_disabled?: boolean;
+};
 export type ProjectOverviewItem = {
   key: string;
   category: OverviewItemCategory;
@@ -1071,6 +1125,13 @@ export type ProjectOverview = {
   };
   counts: OverviewCounts;
   items: ProjectOverviewItem[];
+  /**
+   * 完整可检索事项目录：正文允许按判断覆盖去重展示，但真实存在的事项不能因此消失。
+   * 旧接口没有这个字段时，前端退回按正文条目计数（口径与升级前一致）。
+   */
+  catalog?: ProjectOverviewCatalogItem[];
+  /** 旧快照或程序回退时没有判断字段，前端退回旧的摘要展示。 */
+  assessment?: OverviewAssessment;
   routine: {
     healthy_ongoings: Array<{ card_id: string; title: string }>;
     notes: Array<{
