@@ -985,6 +985,8 @@ export type OverviewSectionItem = {
   updated_at?: string;
   execution_status?: string;
   execution_started_at?: string;
+  /** 执行停在等待人工放行的工具调用上：这是「卡在等你」的阶段，不是正在推进。 */
+  waits_for_approval?: boolean;
   checkin_at?: string;
   checkin_disabled?: boolean;
   ai_refined?: boolean;
@@ -1042,6 +1044,7 @@ export type OverviewEvidence = {
   card_id?: string;
   card_kind?: CardKind;
   message_event_id?: string;
+  waits_for_approval?: boolean;
 };
 /** 判断条目：优先处理项 / 已有负责人处理的急事 / 值得关注的变化。 */
 export type OverviewAssessmentEntry = {

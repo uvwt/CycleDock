@@ -25,10 +25,10 @@ import (
 // 三个聚合量与生产失败日志一致（生产 2026-12-20 多次手动刷新：input_items 63–66、
 // input_messages 8、input_bytes 34550–34750）。全部内容为合成占位文本，不含任何真实卡片内容。
 //
-// 字节区间在 2026-12-22 随跨卡判断契约上移：每条的 card_state、消息的 created_at、
-// assessment_verdicts 与判断上限表让同一份夹具从 32576–32726 涨到 34600–34670（实测三次
-// 34602 / 34639 / 34662）。条目数仍锁 66——上界同步抬高后条目不再被裁，覆盖全部事实这条
-// 不变式继续由这里的 trimmed=false 断言守住。
+// 字节区间在 2026-12-22 两次随跨卡判断契约上移：每条的 card_state、消息的 created_at、
+// assessment_verdicts 与判断上限表先把同一份夹具从 32576–32726 涨到约 34640；运行态条目
+// 再带上 waits_for_approval 标记后实测 35034（区间 34950–35250）。条目数仍锁 66——
+// 上界同步抬高后条目不再被裁，覆盖全部事实这条不变式继续由这里的 trimmed=false 断言守住。
 func syntheticProductionScaleSource(t *testing.T) store.ProjectOverviewSource {
 	t.Helper()
 	now := time.Date(2026, 12, 20, 12, 55, 0, 0, time.UTC)
@@ -149,8 +149,8 @@ func TestSyntheticProductionScaleInputShape(t *testing.T) {
 	if len(input.ContextMessages) != 8 {
 		t.Fatalf("synthetic context messages=%d, want 8 to match production logs", len(input.ContextMessages))
 	}
-	if len(payload) < 34550 || len(payload) > 34750 {
-		t.Fatalf("synthetic payload=%d bytes, want within fixture 34550–34750 (production-scale with judgement contract)", len(payload))
+	if len(payload) < 34950 || len(payload) > 35250 {
+		t.Fatalf("synthetic payload=%d bytes, want within fixture 34950–35250 (production-scale with judgement contract)", len(payload))
 	}
 	// 组件目录与限制表必须完整：它们是校验语义，任何规模下都不能缺。
 	if len(input.Limits) == 0 || len(input.Components) == 0 {
@@ -563,7 +563,7 @@ func TestSyntheticProductionScaleLayoutRejectionDetail(t *testing.T) {
 	input, payload, _ := syntheticProductionScaleInput(source)
 	facts := overview.BuildFacts(source)
 	// 每次运行的 UUID 不同，字节数会在几十字节内浮动；这里只锁区间，不锁单次具体值。
-	if len(input.Items) != 66 || len(input.ContextMessages) != 8 || len(payload) < 34550 || len(payload) > 34750 {
+	if len(input.Items) != 66 || len(input.ContextMessages) != 8 || len(payload) < 34950 || len(payload) > 35250 {
 		t.Fatalf("scale fixture drifted: items=%d messages=%d bytes=%d", len(input.Items), len(input.ContextMessages), len(payload))
 	}
 	staleID := "msg:" + uuid.NewString()

@@ -926,6 +926,9 @@ const mixedCounts = {
 
 function assessmentOverview(projectID) {
   // 跨卡判断夹具：首屏先给结论与优先项，正文只留支撑判断的区块，其余事实收进可追溯区块。
+  // 数据刻意覆盖三件事：① 判断里的证据（磁盘告警 + 清理脚本放行）在正文里仍被布局重复列出；
+  // ② 清理脚本的运行态条目写着「正在执行」，但它的具体操作其实停在等人工放行；
+  // ③ 另有一条独立紧急告警（构建产物体积）和一条独立待放行脚本，都不属于判断覆盖范围。
   const reviewItem = {
     key: "review_waiting:review:todo-2",
     kind: "attention",
@@ -939,18 +942,55 @@ function assessmentOverview(projectID) {
     updated_at: minutesAgo(12),
     actions: ["open_card"],
   };
+  // 与判断覆盖无关的独立运行中任务：真的在跑，由执行负责人看着。
   const runningItem = {
-    key: "running_attempt:running:todo-1",
+    key: "running_attempt:running:todo-4",
     kind: "running",
     status: "running",
-    title: "清理脚本正在执行",
+    title: "日报导出任务正在执行",
     detail: "当前执行正在运行，已持续 3 分钟。",
-    card_id: "todo-1",
+    card_id: "todo-4",
     card_kind: "todo",
     execution_status: "running",
     execution_started_at: minutesAgo(3),
     updated_at: minutesAgo(3),
     actions: ["open_card"],
+  };
+  // 独立紧急告警：不在判断里，必须照常出现在正文。
+  const clipAlertItem = {
+    key: "ongoing_alert:warning:ongoing-5",
+    kind: "attention",
+    category: "alert",
+    status: "warning",
+    urgency: "high",
+    title: "构建产物体积超阈值，等你确认口径",
+    detail: "巡检连续两次报超阈值，阈值口径还没定。",
+    card_id: "ongoing-5",
+    card_kind: "ongoing",
+    updated_at: minutesAgo(8),
+    actions: ["open_card"],
+  };
+  // 独立待放行脚本：任务在跑，但操作停在等人工放行，正文条目应显示「等待放行」而不是「运行中」。
+  const otherPendingItem = {
+    key: "pending_approval:pending:todo-6",
+    kind: "attention",
+    category: "approval",
+    status: "pending",
+    urgency: "high",
+    title: "等你放行备份脚本",
+    detail: "挂起的设备命令在等人工确认，Agent 停在这里。",
+    card_id: "todo-6",
+    card_kind: "todo",
+    updated_at: minutesAgo(5),
+    execution_status: "running",
+    execution_started_at: minutesAgo(5),
+    waits_for_approval: true,
+    actions: ["open_card"],
+  };
+  const blockedApprovalItem = {
+    ...approvalItem,
+    detail: "前半段命令已跑完，最后一条设备命令在等人工确认放行。",
+    waits_for_approval: true,
   };
   const evidence = (item) => ({
     key: item.key,
@@ -961,11 +1001,12 @@ function assessmentOverview(projectID) {
     card_id: item.card_id,
     card_kind: item.card_kind,
     message_event_id: item.message_event_id,
+    waits_for_approval: Boolean(item.waits_for_approval),
   });
   return {
     project_id: projectID,
     state: "ready",
-    summary: "磁盘异常卡着清理脚本，另有 1 个工具调用等你放行。",
+    summary: "磁盘异常卡着清理脚本的放行；另有两条独立事项等你看。",
     summary_source: "ai",
     generated_at: minutesAgo(4),
     facts_as_of: minutesAgo(1),
@@ -975,28 +1016,28 @@ function assessmentOverview(projectID) {
       source: "ai",
       sections: [
         overviewSection("summary", "hero", "概要"),
-        overviewSection("attention_list", "primary", "先处理", [alertItem, approvalItem]),
-        overviewSection("timeline", "compact", "其余事项（可追溯）", [reviewItem, replyItem, runningItem]),
+        overviewSection("attention_list", "primary", "先处理", [alertItem, clipAlertItem, blockedApprovalItem]),
+        overviewSection("timeline", "compact", "其余事项（可追溯）", [runningItem, otherPendingItem, replyItem, reviewItem]),
         overviewSection("stat_strip", "compact", "实时计数", [], { ai_sourced: false }),
       ],
     },
     assessment: {
       verdict: "action_needed",
-      headline: "先确认磁盘告警，再放行清理脚本的 1 个工具调用。",
+      headline: "先确认磁盘告警，再放行清理脚本最后那条设备命令。",
       priorities: [
         {
-          title: "磁盘占用 92% 卡住了清理脚本",
-          why: "存储节点磁盘巡检报异常且还没确认；清理脚本有 1 个工具调用正等人工放行。",
-          impact: "不处理可能影响写入，清理脚本也一直停着。",
-          next_step: "先确认磁盘告警，再放行清理脚本。",
-          evidence: [evidence(alertItem), evidence(approvalItem)],
+          title: "磁盘占用 92% 卡住了清理脚本的放行",
+          why: "存储节点磁盘巡检报异常且还没确认；清理脚本前半段命令已跑完，最后一条设备命令停在等你放行，不是还在自主执行。",
+          impact: "不处理可能影响写入，清理脚本会一直停在最后一步。",
+          next_step: "先确认磁盘告警，再放行清理脚本最后那条设备命令。",
+          evidence: [evidence(alertItem), evidence(blockedApprovalItem)],
         },
       ],
       handling: [
         {
-          title: "清理脚本正在自主运行",
-          owner: "当前执行运行中，已持续 3 分钟",
-          next_step: "等这一轮跑完看结果",
+          title: "日报导出正在后台跑",
+          owner: "已有执行在跑，已持续 3 分钟",
+          next_step: "不用你操作，等这一轮跑完看结果",
           evidence: [evidence(runningItem)],
         },
       ],
@@ -1009,7 +1050,7 @@ function assessmentOverview(projectID) {
       ],
       limits: "",
     },
-    counts: { ...mixedCounts },
+    counts: { ...mixedCounts, warning: 1, pending_approvals: 2, attention_total: 5 },
     items: mixedCountsItems(),
     routine: { healthy_ongoings: [], notes: [] },
   };

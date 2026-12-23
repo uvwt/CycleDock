@@ -90,12 +90,16 @@ function curatedLayout() {
     source: "ai",
     sections: [
       section("summary", "hero", "概要"),
+      // 布局里既有已经被判断引用的证据（fact:alert / fact:pending / fact:running），
+      // 也有不在判断覆盖范围内的独立事项（fact:independent / fact:review / message:card-discussion）。
       section("attention_list", "primary", "先处理", [
         item("fact:alert", "attention", "critical", { card_kind: "ongoing" }),
+        item("fact:independent", "attention", "warning", { card_kind: "ongoing" }),
         item("fact:pending", "attention", "pending"),
       ]),
       section("timeline", "compact", "其余事项（可追溯）", [
         item("fact:review", "attention", "review", { card_kind: "todo" }),
+        item("fact:running", "running", "running", { card_kind: "todo", execution_status: "running" }),
         item("message:card-discussion", "attention", "new_reply", {
           card_kind: "discussion",
           message_event_id: "event-9",
@@ -180,11 +184,80 @@ test("有判断时工作台走精选布局，证据保留原卡入口与消息�
   // 正文只含 AI 选中区块与可追溯区块，不再按类别补齐巡检/例行。
   const components = model.sections.map((s) => s.component);
   assert.deepEqual(components, ["summary", "attention_list", "timeline", "stat_strip"]);
+  // 判断里已经用证据讲清的事项不再作为相同待办重复出现；独立事项一条不少。
+  const primary = model.sections.find((s) => s.component === "attention_list");
+  assert.deepEqual(primary.entries.map((entry) => entry.key), ["fact:independent"]);
   const trace = model.sections.find((s) => s.component === "timeline");
   assert.equal(trace.title, "其余事项（可追溯）");
-  assert.equal(trace.entries.length, 2);
+  assert.deepEqual(trace.entries.map((entry) => entry.key), ["fact:review", "message:card-discussion"]);
   const replyEntry = trace.entries.find((entry) => entry.key === "message:card-discussion");
   assert.equal(replyEntry?.messageEventID, "event-9");
+});
+
+test("去重按证据与动作：同卡同动作也被判断收走，整块被收完的区块不留空壳", () => {
+  // 判断引用的是 pending_approval 键；布局里用另一种写法描述同一张卡的同一种待放行动作。
+  const model = resolveWorkbench(
+    overview({
+      layout: {
+        version: 1,
+        source: "ai",
+        sections: [
+          section("summary", "hero", "概要"),
+          section("attention_list", "primary", "先处理", [
+            item("pending_approval:pending:card-fact:pending", "attention", "pending", {
+              card_id: "card-fact:pending",
+            }),
+          ]),
+          section("timeline", "compact", "其余事项（可追溯）", [
+            item("review_waiting:review:card-other", "attention", "review", { card_kind: "todo" }),
+          ]),
+          section("stat_strip", "compact", "实时计数"),
+        ],
+      },
+    }),
+  );
+  // 全部被判断收走：不再出现空壳区块，也不退回逐卡程序布局。
+  assert.deepEqual(model.sections.map((s) => s.component), ["summary", "timeline", "stat_strip"]);
+  const trace = model.sections.find((s) => s.component === "timeline");
+  assert.deepEqual(trace.entries.map((entry) => entry.key), ["review_waiting:review:card-other"]);
+  // 这不是布局损坏，不应提示「有无效内容」。
+  assert.equal(model.corrected, false);
+});
+
+test("同卡不同动作不算同一件事：独立告警不被判断的放行证据吞掉", () => {
+  const model = resolveWorkbench(
+    overview({
+      layout: {
+        version: 1,
+        source: "ai",
+        sections: [
+          section("summary", "hero", "概要"),
+          section("attention_list", "primary", "先处理", [
+            // 同一张卡的独立告警（critical），与判断里引用的 pending 动作不是同一件事。
+            item("ongoing_alert:critical:card-fact:pending", "attention", "critical", { card_kind: "ongoing" }),
+          ]),
+          section("stat_strip", "compact", "实时计数"),
+        ],
+      },
+    }),
+  );
+  const primary = model.sections.find((s) => s.component === "attention_list");
+  assert.deepEqual(primary.entries.map((entry) => entry.key), ["ongoing_alert:critical:card-fact:pending"]);
+});
+
+test("判断不可展示时不做任何去重：正文口径与旧行为一致", () => {
+  const model = resolveWorkbench(
+    overview({
+      assessment: assessment({
+        priorities: [{ title: "无证据优先项", next_step: "去看看", evidence: [] }],
+      }),
+    }),
+  );
+  assert.equal(model.assessment, null);
+  const primary = model.sections.find((s) => s.component === "attention_list");
+  assert.deepEqual(primary.entries.map((entry) => entry.key), ["fact:alert", "fact:independent", "fact:pending"]);
+  const trace = model.sections.find((s) => s.component === "timeline");
+  assert.deepEqual(trace.entries.map((entry) => entry.key), ["fact:review", "fact:running", "message:card-discussion"]);
 });
 
 test("旧快照没有判断时保持原展示口径，不凭空出现判断块", () => {
@@ -196,6 +269,9 @@ test("旧快照没有判断时保持原展示口径，不凭空出现判断块",
     model.sections.map((s) => s.component),
     ["summary", "attention_list", "timeline", "stat_strip"],
   );
+  // 没有判断就没有覆盖关系：所有条目照旧全部展示。
+  assert.equal(model.sections.find((s) => s.component === "attention_list").entries.length, 3);
+  assert.equal(model.sections.find((s) => s.component === "timeline").entries.length, 3);
 
   // 程序回退布局（state 非 ready / layout.source 非 ai）即使带判断字段也不展示。
   const fallback = resolveWorkbench({

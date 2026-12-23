@@ -132,6 +132,39 @@ func buildCandidateSet(source store.ProjectOverviewSource, facts []Fact) candida
 	return set
 }
 
+// evidenceCardID 返回某个候选条目所属的卡片 id：判断里的「同一件事」按卡片归并，
+// 消息、巡检、例行条目都各自挂在唯一的卡上，不存在跨卡歧义。
+func (set candidateSet) evidenceCardID(id string) (string, bool) {
+	if fact, ok := set.attentionByID[id]; ok {
+		return fact.CardID.String(), true
+	}
+	if fact, ok := set.runningByID[id]; ok {
+		return fact.CardID.String(), true
+	}
+	if card, ok := set.messageByID[id]; ok {
+		return card.ID.String(), true
+	}
+	if card, ok := set.checkinByID[id]; ok {
+		return card.ID.String(), true
+	}
+	if card, ok := set.routineHealthyByID[id]; ok {
+		return card.ID.String(), true
+	}
+	return "", false
+}
+
+// evidenceWaitsApproval 表示这条证据的执行停在等待人工放行：它是「卡在等你」的阶段，
+// 既不能被说成已执行，也不能被算进「已有负责人处理」。
+func (set candidateSet) evidenceWaitsApproval(id string) bool {
+	if fact, ok := set.attentionByID[id]; ok && fact.WaitsApproval {
+		return true
+	}
+	if fact, ok := set.runningByID[id]; ok && fact.WaitsApproval {
+		return true
+	}
+	return false
+}
+
 // allowsAnyItemID 供 timeline 使用：任何来源的真实候选条目都可以进入时间线。
 func (set candidateSet) allowsAnyItemID(id string) bool {
 	if _, ok := set.attentionByID[id]; ok {
@@ -238,6 +271,9 @@ type ModelItem struct {
 	ExecutionStatus string `json:"execution_status,omitempty"`
 	StartedAt       string `json:"started_at,omitempty"`
 	UpdatedAt       string `json:"updated_at,omitempty"`
+	// WaitsApproval 表示这条条目的执行停在等待人工放行的工具调用上：它是「卡在等你」的
+	// 阶段，不是已经执行完，也不是无人值守地自己推进。模型只能照这个标记描述阶段。
+	WaitsApproval bool `json:"waits_for_approval,omitempty"`
 }
 
 // ModelCheckin 是巡检看板候选：只给程序核实的有效状态与时间，不给关闭/已确认冲突项。
@@ -429,6 +465,8 @@ func BuildModelInput(source store.ProjectOverviewSource, facts []Fact, previous 
 				CardState: card.State,
 				Detail:    fact.Detail,
 				UpdatedAt: fact.UpdatedAt.UTC().Format(time.RFC3339),
+				// 待放行事实本身的 type 就写着 pending_approval，不再额外给标记；
+				// 真正需要标记的是「在跑但卡在放行」的运行态条目。
 			})
 			continue
 		}
@@ -444,6 +482,7 @@ func BuildModelInput(source store.ProjectOverviewSource, facts []Fact, previous 
 				CardState:       card.State,
 				ExecutionStatus: card.CurrentAttemptStatus,
 				UpdatedAt:       fact.UpdatedAt.UTC().Format(time.RFC3339),
+				WaitsApproval:   fact.WaitsApproval,
 			}
 			if !card.CurrentAttemptStartedAt.IsZero() {
 				item.StartedAt = card.CurrentAttemptStartedAt.UTC().Format(time.RFC3339)
@@ -966,6 +1005,15 @@ const overviewSystemPromptHead = "You are the home workbench analyst for a proje
 	"and describe overall progress, the main bottleneck or a notable change; do not claim all_clear or insufficient_info while " +
 	"unacknowledged check-in alerts or pending tool approvals exist, and use action_needed whenever a tool approval is waiting " +
 	"or an unacknowledged check-in alert is critical. " +
+	// 运行状态与操作授权是两个不同阶段：把「任务在跑」写成「操作已执行」会让首屏同时出现
+	// 等待放行与自主执行两种说法，用户无法判断到底卡在哪。
+	"Stage rules: an item marked waits_for_approval is a run that stopped on a tool approval, not progress; the operation it " +
+	"authorizes has not run yet, so never describe it as already executed, already started or running unattended, and never " +
+	"present the same card as both waiting for a release and moving on its own; if one stage already ran and the next stage " +
+	"waits for approval, say which stage it is at instead of mixing them; if the input really shows stages that cannot both be " +
+	"true, name the point that needs verification instead of recommending a release; only suggest releasing or approving when " +
+	"that pending approval is among the cited evidence; and keep one card inside a single assessment entry - merge a task and " +
+	"its blocked step into one entry rather than splitting the same cause across priorities and handling. " +
 	"The assessment must account for all input items, but the page body is curated: sections show only blocks that support the " +
 	"judgement or need a decision, and you do not have to place every card. Items left out of sections stay reachable from the " +
 	"compact traceable list the page appends, so omit routine or redundant cards instead of repeating each card. " +

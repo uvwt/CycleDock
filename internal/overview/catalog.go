@@ -137,13 +137,13 @@ var componentCatalog = []ComponentSpec{
 		Description: "程序核实的事实计数条（不引用条目，数量由后端计算）。",
 	},
 	{
-		ID:            ComponentAttentionList,
-		ItemKind:      "attention",
-		AIEnabled:     true,
-		Emphases:      []string{EmphasisPrimary, EmphasisSecondary, EmphasisCompact},
-		Widths:        standardWidths,
-		Heights:       standardHeights,
-		Actions:       []string{ActionOpenCard, ActionOpenMessage},
+		ID:        ComponentAttentionList,
+		ItemKind:  "attention",
+		AIEnabled: true,
+		Emphases:  []string{EmphasisPrimary, EmphasisSecondary, EmphasisCompact},
+		Widths:    standardWidths,
+		Heights:   standardHeights,
+		Actions:   []string{ActionOpenCard, ActionOpenMessage},
 		// 保持 3（2026-12-22 评估过 3→4，未放开）：前端能承载 4 块（已用 12 块夹具截图验证），
 		// 但生产日志里没有「哪个组件重复超限」的频率证据——老日志只有 parse_kind=layout_limit。
 		// 这次只放宽有体积证据的主区块数；等 parse_limit_component 落出数据再决定这一条。

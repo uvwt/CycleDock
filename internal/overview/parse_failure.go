@@ -34,6 +34,9 @@ const (
 	ParseFailureAssessmentVerdict  = "assessment_verdict"
 	ParseFailureAssessmentEvidence = "assessment_evidence"
 	ParseFailureAssessmentLimit    = "assessment_limit"
+	// 判断自相矛盾：同一件事被拆成多条、把等放行说成已有负责人、放行建议没有依据、
+	// 把停在放行的执行说成已完成。与「结论 vs 程序事实」的 verdict 冲突分开归类。
+	ParseFailureAssessmentConflict = "assessment_conflict"
 	ParseFailureUnknown            = "unknown"
 )
 
@@ -57,6 +60,7 @@ var parseFailurePrefixes = []struct {
 	{"overview layout references unknown component", ParseFailureLayoutComponent},
 	{"overview layout uses disallowed emphasis", ParseFailureLayoutEmphasis},
 	{"overview section ", ParseFailureLayoutField},
+	{"overview assessment contradicts", ParseFailureAssessmentConflict},
 	{"overview assessment verdict", ParseFailureAssessmentVerdict},
 	{"overview assessment evidence", ParseFailureAssessmentEvidence},
 	{"overview assessment exceeds", ParseFailureAssessmentLimit},
@@ -182,7 +186,8 @@ func RetryReasonAfterRejection(err error) string {
 		return ParseFailureLayoutLimit
 	case ClassifyParseFailure(err) == ParseFailureAssessmentVerdict,
 		ClassifyParseFailure(err) == ParseFailureAssessmentEvidence,
-		ClassifyParseFailure(err) == ParseFailureAssessmentLimit:
+		ClassifyParseFailure(err) == ParseFailureAssessmentLimit,
+		ClassifyParseFailure(err) == ParseFailureAssessmentConflict:
 		// 判断块的「结论自相矛盾 / 证据不真实 / 条目超上限」属于模型没有遵守已声明契约，
 		// 同一份输入同一份 schema 内允许一次纠正重试；文案非法或含不安全标记与既有文本校验
 		// 一样不重试，避免把不合规内容再送一轮。
@@ -258,6 +263,16 @@ var OverviewAssessmentEvidenceRetryInstruction = fmt.Sprintf("Correction: your p
 	"candidate item ids. Copy 1..%d exact ids from this input for every entry; never invent an id or reuse an id "+
 	"from another run. Return the complete JSON object again.", maxAssessmentEvidence, maxAssessmentEvidence)
 
+// OverviewAssessmentConflictRetryInstruction 针对「同一页两种说法不能同时成立」的纠正说明。
+// 与其它纠正说明一样是固定文案：不回显上一版输出、不复述任何条目或卡片 id，
+// 只重申「同一件事一条、停在放行的阶段要说清楚、放行建议要有依据」。
+var OverviewAssessmentConflictRetryInstruction = "Correction: your previous JSON was rejected because the assessment " +
+	"contradicted itself. Keep one card inside a single entry: merge a task and its blocked step instead of listing the same " +
+	"card under priorities and handling. An item marked waits_for_approval has not run the operation it authorizes yet, so " +
+	"never describe it as already executed or running unattended, and never present the same card as both waiting for a release " +
+	"and moving on its own; say which stage it is at instead. Only suggest releasing or approving when the pending approval is " +
+	"among the cited evidence. Return the complete JSON object again."
+
 // OverviewAssessmentLimitRetryInstruction 针对「判断条目超过上限」的纠正说明。
 var OverviewAssessmentLimitRetryInstruction = fmt.Sprintf("Correction: your previous JSON was rejected because the "+
 	"assessment block exceeded its entry caps. Keep it focused: priorities at most %d entries, handling at most %d, "+
@@ -280,6 +295,8 @@ func OverviewRetryInstructionFor(reason string) string {
 		return OverviewAssessmentEvidenceRetryInstruction
 	case ParseFailureAssessmentLimit:
 		return OverviewAssessmentLimitRetryInstruction
+	case ParseFailureAssessmentConflict:
+		return OverviewAssessmentConflictRetryInstruction
 	default:
 		return ""
 	}

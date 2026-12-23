@@ -20,6 +20,7 @@ import {
   Gauge,
   LayoutGrid,
   LoaderCircle,
+  PauseCircle,
   MessageCircle,
   MessageSquare,
   PowerOff,
@@ -824,9 +825,11 @@ const VERDICT_META: Record<
 function EvidenceChips({
   evidence,
   onOpenEvidence,
+  t,
 }: {
   evidence: WorkbenchEvidence[];
   onOpenEvidence: (evidence: WorkbenchEvidence) => void;
+  t: Translate;
 }) {
   return (
     <div data-testid="overview-evidence-row" className="flex flex-wrap gap-1.5">
@@ -837,12 +840,13 @@ function EvidenceChips({
           data-testid="overview-evidence"
           data-evidence-key={item.key}
           data-evidence-status={item.status}
+          data-evidence-waits-approval={item.waitsForApproval ? "true" : undefined}
           onClick={() => onOpenEvidence(item)}
           title={item.title}
           className="inline-flex max-w-full items-center gap-1 rounded-full border border-line/80 bg-surface px-2 py-0.5 text-[11px] text-muted-foreground transition hover:border-primary/40 hover:text-heading"
         >
           <span className="shrink-0 font-medium text-heading">
-            {overviewStatusMeta(item.status).label}
+            {item.waitsForApproval ? t("等待放行") : overviewStatusMeta(item.status).label}
           </span>
           <span className="truncate">{item.title}</span>
         </button>
@@ -901,7 +905,7 @@ function AssessmentHero({
               {entry.nextStep}
             </p>
           )}
-          <EvidenceChips evidence={entry.evidence} onOpenEvidence={onOpenEvidence} />
+          <EvidenceChips evidence={entry.evidence} onOpenEvidence={onOpenEvidence} t={t} />
         </div>
       </div>
     </li>
@@ -1462,11 +1466,23 @@ function EntryCard({
               <span>{updated}</span>
             </>
           )}
-          {execution && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/10 px-1.5 py-px text-[10px] font-medium text-indigo-600 dark:text-indigo-300">
-              <LoaderCircle className="size-2.5 animate-spin" />
-              {t(execution)}
+          {entry.waitsForApproval ? (
+            // 同一张卡挂着待人工放行时，执行是停在放行前：这里不能再用转圈的「运行中」，
+            // 否则页面一边说等你放行、一边说正在跑。
+            <span
+              data-testid="overview-entry-waits-approval"
+              className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-1.5 py-px text-[10px] font-medium text-amber-700 dark:text-amber-300"
+            >
+              <PauseCircle className="size-2.5" />
+              {t("等待放行")}
             </span>
+          ) : (
+            execution && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/10 px-1.5 py-px text-[10px] font-medium text-indigo-600 dark:text-indigo-300">
+                <LoaderCircle className="size-2.5 animate-spin" />
+                {t(execution)}
+              </span>
+            )
           )}
           {entry.aiRefined && (
             <span className="rounded-full bg-primary/8 px-1.5 py-px text-[10px] font-medium text-primary">

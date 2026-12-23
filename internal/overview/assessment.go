@@ -3,6 +3,7 @@ package overview
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -116,14 +117,18 @@ func validateAssessment(raw *Assessment, set candidateSet, facts []Fact) (*Asses
 	if !assessmentVerdictAllowsFacts(verdict, facts) {
 		return nil, fmt.Errorf("overview assessment verdict contradicts blocking facts")
 	}
-	return &Assessment{
+	assessment := &Assessment{
 		Verdict:    verdict,
 		Headline:   headline,
 		Priorities: priorities,
 		Handling:   handling,
 		Watch:      watch,
 		Limits:     limits,
-	}, nil
+	}
+	if err := validateAssessmentConflicts(assessment, set); err != nil {
+		return nil, err
+	}
+	return assessment, nil
 }
 
 // assessmentVerdictAllowsFacts 判断结论与程序核实事实是否矛盾：
@@ -209,6 +214,97 @@ func validateAssessmentEntries(group string, entries []AssessmentEntry, limit in
 		})
 	}
 	return out, nil
+}
+
+// 判断里「同一页两种说法不能同时成立」的措辞标记。它们是固定的最小词表，只用来配合
+// 程序核实的事实拦住自相矛盾的结论，不判断文风，也不把模型文本当成状态。
+var (
+	// assessmentCompletionMarkers 是把执行说成「已经跑过」的说法。
+	assessmentCompletionMarkers = []string{
+		"已执行", "已经执行", "已跑完", "执行完成", "已开始执行", "自主执行", "自主运行", "无人值守",
+		"already executed", "already ran", "running unattended",
+	}
+	// assessmentWaitAckMarkers 是承认「停在放行前」的说法：同时出现时不算矛盾。
+	assessmentWaitAckMarkers = []string{
+		"等待放行", "待放行", "等放行", "等你放行", "等待人工", "等人工", "等待确认", "等你确认",
+		"停在", "卡在", "暂停", "未放行", "awaiting approval", "waiting for approval", "paused", "blocked",
+	}
+	// assessmentReleaseMarkers 是「放行/批准」这类需要有待放行条目的建议。
+	assessmentReleaseMarkers = []string{
+		"放行", "批准", "同意执行", "approve", "release the approval",
+	}
+)
+
+// assessmentEntryText 把一条判断的全部文案拼成一段，只看我们自己的字段，不含任何外部输入。
+func assessmentEntryText(entry AssessmentEntry) string {
+	return strings.Join([]string{entry.Title, entry.Why, entry.Impact, entry.NextStep, entry.Owner}, " ")
+}
+
+// assessmentTextHasAny 判断文案里是否出现词表里的任意一个标记（大小写不敏感，英文标记转小写比较）。
+func assessmentTextHasAny(text string, markers []string) bool {
+	lowered := strings.ToLower(text)
+	for _, marker := range markers {
+		if strings.Contains(lowered, strings.ToLower(marker)) {
+			return true
+		}
+	}
+	return false
+}
+
+// validateAssessmentConflicts 拦住同一页里不能同时成立的说法。这些不是「看法不同」，
+// 而是把同一件事拆开写、把等放行说成已经处理、或者给出没有依据的放行建议：
+//   - 同一张卡只能出现在一条判断里：一件事被拆成优先项和处理中，页面就会一边催人、
+//     一边说别人已经在做，还各自引用同一张卡的不同表现；
+//   - 处理中（handling）不能引用停在待人工放行的条目：那种状态是在等用户拍板，不是已有人处理；
+//   - 「放行/批准」的建议必须有一条待放行条目做依据（标题也要有），否则就是无依据的建议；
+//   - 停在待放行的执行不能被说成已执行或自主运行，除非同一句里承认它停在放行前。
+func validateAssessmentConflicts(assessment *Assessment, set candidateSet) error {
+	type groupRef struct {
+		group string
+		list  []AssessmentEntry
+	}
+	groups := []groupRef{
+		{"priorities", assessment.Priorities},
+		{"handling", assessment.Handling},
+		{"watch", assessment.Watch},
+	}
+	cardOwner := make(map[string]string)
+	headlineWaits := false
+	for _, ref := range groups {
+		for index, entry := range ref.list {
+			entryKey := ref.group + ":" + strconv.Itoa(index)
+			entryWaits := false
+			for _, id := range entry.EvidenceIDs {
+				if set.evidenceWaitsApproval(id) {
+					entryWaits = true
+					headlineWaits = true
+				}
+				cardID, ok := set.evidenceCardID(id)
+				if !ok {
+					continue
+				}
+				if owner, seen := cardOwner[cardID]; seen && owner != entryKey {
+					return fmt.Errorf("overview assessment contradicts itself: the same card is split into more than one entry")
+				}
+				cardOwner[cardID] = entryKey
+			}
+			if ref.group == "handling" && entryWaits {
+				return fmt.Errorf("overview assessment contradicts itself: a handled item still waits for the user's release")
+			}
+			text := assessmentEntryText(entry)
+			if assessmentTextHasAny(text, assessmentReleaseMarkers) && !entryWaits {
+				return fmt.Errorf("overview assessment contradicts itself: release advice has no pending approval in evidence")
+			}
+			if entryWaits && assessmentTextHasAny(text, assessmentCompletionMarkers) &&
+				!assessmentTextHasAny(text, assessmentWaitAckMarkers) {
+				return fmt.Errorf("overview assessment contradicts itself: a blocked run is described as already executed")
+			}
+		}
+	}
+	if !headlineWaits && assessmentTextHasAny(assessment.Headline, assessmentReleaseMarkers) {
+		return fmt.Errorf("overview assessment contradicts itself: the headline recommends a release without any pending approval")
+	}
+	return nil
 }
 
 // trimExcessAssessment 把判断里超出上限的条目按顺序裁到上限内后重新序列化，

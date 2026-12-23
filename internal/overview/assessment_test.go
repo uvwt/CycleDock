@@ -314,6 +314,8 @@ func TestParseModelOutputRejectsAssessmentContradictionsAndFakeEvidence(t *testi
 func TestFlexibleParseTrimsExcessAssessmentEntries(t *testing.T) {
 	scenario := newAssessmentScenario()
 	facts := BuildFacts(scenario.source)
+	// 四条优先项各引用一件不同的事实：这里要验证的是「超上限能被确定性裁剪」，
+	// 不是同一张卡被拆成多条（那属于判断自相矛盾，另有拦法）。
 	evidence := scenario.alertKey
 	raw := assessmentOutputJSON(fmt.Sprintf(`{
 		"verdict": "action_needed",
@@ -324,7 +326,7 @@ func TestFlexibleParseTrimsExcessAssessmentEntries(t *testing.T) {
 			{"title":"c","next_step":"n","evidence_ids":["%s"]},
 			{"title":"d","next_step":"n","evidence_ids":["%s"]}
 		]
-	}`, evidence, evidence, evidence, evidence), fmt.Sprintf(`[{
+	}`, scenario.alertKey, scenario.approvalKey, scenario.reviewKey, scenario.runningKey), fmt.Sprintf(`[{
 		"component":"attention_list","emphasis":"primary","width":"full","height":"normal",
 		"title":"先处理","item_ids":["%s"]}]`, evidence))
 
@@ -421,7 +423,7 @@ func TestRenderCuratedBodyKeepsUnplacedFactsTraceable(t *testing.T) {
 		t.Fatalf("实时计数条应保留: %v", components)
 	}
 
-	// 没进正文的待处理事实、新回复与运行中事项仍可追溯，并合并进一个紧凑区块。
+	// 没进正文、也没归入判断的独立事项仍可追溯，并合并进一个紧凑区块。
 	trace := sectionByComponent(view, ComponentTimeline)
 	if len(trace) != 1 || trace[0].Emphasis != EmphasisCompact || len(trace[0].Items) == 0 {
 		t.Fatalf("应有且仅有一个紧凑的可追溯区块: %+v", trace)
@@ -430,7 +432,7 @@ func TestRenderCuratedBodyKeepsUnplacedFactsTraceable(t *testing.T) {
 	for _, item := range trace[0].Items {
 		keys[item.Key] = true
 	}
-	for _, want := range []string{scenario.reviewKey, scenario.messageKey, scenario.runningKey} {
+	for _, want := range []string{scenario.reviewKey, scenario.messageKey} {
 		if !keys[want] {
 			t.Fatalf("未进入正文的真实事项 %q 应保留在可追溯区块: %v", want, keys)
 		}
@@ -438,8 +440,98 @@ func TestRenderCuratedBodyKeepsUnplacedFactsTraceable(t *testing.T) {
 	if keys[scenario.routineKey] {
 		t.Fatalf("例行健康巡检不应进入可追溯区块")
 	}
-	if keys[scenario.alertKey] && keys[scenario.approvalKey] {
-		t.Fatalf("已进入正文的条目不应在可追溯区块重复")
+	// 已经归入判断的事项（优先项与处理中）不再作为同一条待办重复展示：
+	// 上面已经讲清楚，原卡入口留在证据胶囊上。
+	covered := assessmentCoverage(view.Assessment)
+	for _, key := range []string{scenario.alertKey, scenario.approvalKey, scenario.runningKey} {
+		if !covered[key] {
+			t.Fatalf("事项 %q 应归入判断", key)
+		}
+		if keys[key] {
+			t.Fatalf("已归入判断的事项 %q 不应在可追溯区块重复列出", key)
+		}
+	}
+}
+
+// 判断只收走它用证据讲清的那几件事：同一张卡上的其他紧急事项、以及与它无关的独立紧急项
+// 必须照常出现在可追溯区块里，不能被去重吞掉。
+func TestRenderKeepsIndependentUrgentFactsOutsideJudgement(t *testing.T) {
+	now := time.Date(2026, 12, 21, 10, 30, 0, 0, time.UTC)
+
+	certCard := newCard("ongoing", "active", "证书过期巡检")
+	certCard.Health = "critical"
+	certCard.LastCheckinAt = now.Add(-30 * time.Minute)
+
+	publishCard := newCard("todo", "working", "生产发布脚本")
+	publishCard.PendingApprovals = 2
+
+	diskCard := newCard("ongoing", "active", "存储节点磁盘告警")
+	diskCard.Health = "critical"
+	diskCard.LastCheckinAt = now.Add(-10 * time.Minute)
+
+	source := newSource(certCard, publishCard, diskCard)
+	alertKey := factKey("ongoing_alert", StatusCritical, certCard.ID)
+	approvalKey := factKey("pending_approval", StatusPending, publishCard.ID)
+	diskKey := factKey("ongoing_alert", StatusCritical, diskCard.ID)
+
+	stored := Stored{
+		Summary: "证书异常卡着发布，另有磁盘告警未确认。",
+		Assessment: &Assessment{
+			Verdict:  VerdictActionNeeded,
+			Headline: "先确认证书异常，再放行发布脚本。",
+			Priorities: []AssessmentEntry{{
+				Title:       "证书到期导致巡检异常并卡住发布",
+				Why:         "证书巡检异常尚未确认，发布脚本有 2 个工具调用在等放行。",
+				Impact:      "不推进则发布验证无法收口。",
+				NextStep:    "先确认证书巡检异常，再放行发布脚本。",
+				EvidenceIDs: []string{alertKey, approvalKey},
+			}},
+		},
+		Sections: []LayoutSection{{
+			Component: ComponentAttentionList,
+			Emphasis:  EmphasisPrimary,
+			Width:     WidthFull,
+			Height:    HeightNormal,
+			Title:     "先处理",
+			ItemIDs:   []string{alertKey, diskKey},
+		}},
+	}
+	snapshot := assessmentSnapshot(t, source, stored, now.Add(-5*time.Minute))
+	view := Render(source, snapshot, true, now)
+	if view.State != StateReady || view.Assessment == nil {
+		t.Fatalf("渲染应就绪并带出判断，状态 %q", view.State)
+	}
+	covered := assessmentCoverage(view.Assessment)
+
+	// 判断引用的两条归入判断；独立磁盘告警与同卡告警都不算归入。
+	for _, key := range []string{alertKey, approvalKey} {
+		if !covered[key] {
+			t.Fatalf("事项 %q 应归入判断", key)
+		}
+	}
+	if covered[diskKey] {
+		t.Fatalf("独立紧急事项 %q 不应被判断覆盖", diskKey)
+	}
+
+	// 正文里只剩独立事项，且一条都不少。
+	var bodyKeys []string
+	for _, section := range view.Layout.Sections {
+		for _, item := range section.Items {
+			bodyKeys = append(bodyKeys, item.Key)
+			if covered[item.Key] {
+				t.Fatalf("已归入判断的事项 %q 仍在正文重复展示", item.Key)
+			}
+		}
+	}
+	found := map[string]bool{}
+	for _, key := range bodyKeys {
+		found[key] = true
+	}
+	if !found[diskKey] {
+		t.Fatalf("独立紧急事项应留在正文可追溯区块: %v", bodyKeys)
+	}
+	if found[alertKey] || found[approvalKey] {
+		t.Fatalf("已归入判断的事项不应留在正文: %v", bodyKeys)
 	}
 }
 

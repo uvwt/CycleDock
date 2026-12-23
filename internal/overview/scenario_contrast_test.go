@@ -429,24 +429,53 @@ func TestScenarioReadableContrast(t *testing.T) {
 		if len(sectionByComponent(view, ComponentCheckinBoard)) != 0 {
 			t.Fatalf("%s 不应再逐块铺巡检面板", sc.Name)
 		}
-		// 除了全无事实的场景，未进正文的真实事项都应在可追溯区块里。
+		// 已归入判断的事项不再作为同一条待办重复列出：正文里只剩真正独立的事项。
+		covered := assessmentCoverage(view.Assessment)
+		for _, section := range view.Layout.Sections {
+			for _, item := range section.Items {
+				if covered[item.Key] {
+					t.Fatalf("%s 已归入判断的事项 %q 不应在正文区块「%s」重复展示", sc.Name, item.Key, section.Title)
+				}
+			}
+		}
+		// 除了全无事实的场景，未进正文、也没归入判断的独立事项都应在可追溯区块里。
 		if sc.Name == "无事" || sc.Name == "信息不足" {
 			if len(sc.BodyKeys) != 0 {
 				t.Fatalf("%s 场景定义不应有正文条目", sc.Name)
 			}
+			// 无事时不该催人：没有优先项，判断里的事项（如值得留意）也不在正文重复。
+			if len(view.Assessment.Priorities) != 0 {
+				t.Fatalf("%s 无急事却列出优先项: %+v", sc.Name, view.Assessment.Priorities)
+			}
 			continue
 		}
 		trace := sectionByComponent(view, ComponentTimeline)
-		leftover := len(sc.BodyKeys) < len(BuildFacts(sc.Source)) || len(BuildRunningFacts(sc.Source)) > 0
-		if !leftover {
-			// 所有真实事项都已进入正文时，不需要再补一个可追溯区块。
+		placedKeys := map[string]bool{}
+		for _, section := range view.Layout.Sections {
+			for _, item := range section.Items {
+				placedKeys[item.Key] = true
+			}
+		}
+		leftover := 0
+		for _, fact := range BuildFacts(sc.Source) {
+			if !covered[fact.Key] && !placedKeys[fact.Key] {
+				leftover++
+			}
+		}
+		for _, fact := range BuildRunningFacts(sc.Source) {
+			if !covered[fact.Key] && !placedKeys[fact.Key] {
+				leftover++
+			}
+		}
+		if leftover == 0 {
+			// 所有真实事项都已进入正文或已归入判断时，不需要再补一个可追溯区块。
 			if len(trace) != 0 {
 				t.Fatalf("%s 没有剩余事项时不应出现多余的可追溯区块: %+v", sc.Name, sectionTitles(view))
 			}
 			continue
 		}
 		if len(trace) != 1 {
-			t.Fatalf("%s 应有可追溯区块: %+v", sc.Name, sectionTitles(view))
+			t.Fatalf("%s 还有 %d 件独立事项未展示，应有可追溯区块: %+v", sc.Name, leftover, sectionTitles(view))
 		}
 		for _, item := range trace[0].Items {
 			if item.CardID == "" {

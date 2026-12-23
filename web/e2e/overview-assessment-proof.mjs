@@ -125,6 +125,7 @@ const readAssessment = `(() => {
     next: txt(el.querySelector('[data-testid="overview-assessment-next-step"]')),
     evidence: q('[data-testid="overview-evidence"]', el).map((b) => ({
       key: b.dataset.evidenceKey, status: b.dataset.evidenceStatus, title: b.getAttribute("title"), text: txt(b),
+      waits: b.dataset.evidenceWaitsApproval === "true",
     })),
   });
   return {
@@ -138,7 +139,10 @@ const readAssessment = `(() => {
     limits: txt(document.querySelector('[data-testid="overview-assessment-limits"]')),
     sections: q('[data-testid="overview-section"]', list).map((el) => ({
       component: el.dataset.component, title: txt(el.querySelector("h2")),
-      entries: q('[data-testid="overview-entry"]', el).length,
+      entries: q('[data-testid="overview-entry"]', el).map((e) => ({
+        key: e.dataset.key, text: txt(e),
+        waits: !!e.querySelector('[data-testid="overview-entry-waits-approval"]'),
+      })),
     })),
     overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
   };
@@ -160,8 +164,42 @@ assert(
   !desktop.sections.some((s) => s.component === "checkin_board" || s.component === "routine_list"),
   "desktop body no longer lays out every routine/checkin block",
 );
+// ① 已归入判断的事项不再作为相同待办在正文重复出现，但独立待办一条都不能少。
+const coveredKeys = [
+  "ongoing_alert:critical:ongoing-1", // 磁盘告警：判断里那件事的因
+  "pending_approval:pending:todo-1",  // 清理脚本放行：同一件事的果
+  "running_attempt:running:todo-4",   // 已有负责人处理中的后台任务
+  "message:discussion-1",             // 值得留意的新回复
+];
+const bodyKeys = desktop.sections.flatMap((s) => s.entries.map((e) => e.key));
+console.log("bodyKeys: " + JSON.stringify(bodyKeys));
+for (const key of coveredKeys) {
+  assert(!bodyKeys.includes(key), "judged item is not repeated as a todo in the body: " + key);
+}
+const primary = desktop.sections.find((s) => s.component === "attention_list");
 const trace = desktop.sections.find((s) => s.component === "timeline");
-assert(!!trace && trace.entries >= 3, "desktop traceable block keeps items left out of the body");
+assert(
+  !!primary && primary.entries.length === 1 && primary.entries[0].key === "ongoing_alert:warning:ongoing-5",
+  "independent urgent alert survives dedup in 先处理: " + JSON.stringify(primary?.entries.map((e) => e.key)),
+);
+assert(
+  !!trace && trace.entries.length === 2 &&
+    trace.entries.some((e) => e.key === "review_waiting:review:todo-2") &&
+    trace.entries.some((e) => e.key === "pending_approval:pending:todo-6"),
+  "traceable block keeps only the independent leftovers: " + JSON.stringify(trace?.entries.map((e) => e.key)),
+);
+
+// ② 任务在跑 ≠ 动作已执行：停在等放行的条目与证据都要标明「等待放行」，不能写成自主运行。
+const approvalEvidence = desktop.priorities[0].evidence.find((e) => e.key === "pending_approval:pending:todo-1");
+assert(!!approvalEvidence && approvalEvidence.waits, "approval evidence is marked as waiting for release");
+assert(
+  !!approvalEvidence && approvalEvidence.text.includes("等待放行") && !approvalEvidence.text.includes("运行中"),
+  "approval evidence reads 等待放行, not 运行中: " + approvalEvidence?.text,
+);
+const pendingEntry = trace?.entries.find((e) => e.key === "pending_approval:pending:todo-6");
+assert(!!pendingEntry && pendingEntry.waits && !pendingEntry.text.includes("运行中"), "pending entry shows 等待放行: " + pendingEntry?.text);
+const judgementText = JSON.stringify([desktop.headline, desktop.priorities, desktop.handling, desktop.watch]);
+assert(!judgementText.includes("自主运行"), "judgement never claims the blocked card is running on its own");
 assert(desktop.overflowX <= 0, "desktop has no horizontal overflow: " + desktop.overflowX);
 await shot("overview-assessment-desktop-1440.png");
 
@@ -180,6 +218,11 @@ const narrow = await evaluate(readAssessment);
 console.log("narrow: " + JSON.stringify(narrow));
 assert(narrow.verdict === "action_needed", "narrow verdict still shown");
 assert(narrow.priorities.length === 1 && narrow.handling.length === 1, "narrow keeps the same judgement entries");
+assert(
+  JSON.stringify(narrow.sections.map((s) => s.entries.map((e) => e.key))) ===
+    JSON.stringify(desktop.sections.map((s) => s.entries.map((e) => e.key))),
+  "narrow renders the same deduped body as desktop (same fixture version)",
+);
 assert(narrow.overflowX <= 0, "narrow has no horizontal overflow: " + narrow.overflowX);
 await shot("overview-assessment-narrow-390.png");
 

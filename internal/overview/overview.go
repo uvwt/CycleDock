@@ -91,6 +91,9 @@ type Fact struct {
 	CardTitle string
 	Detail    string
 	UpdatedAt time.Time
+	// WaitsApproval 表示这条事实对应的执行停在等待人工放行的工具调用上。
+	// 它是「卡在等你」而不是「正在推进」：判断与展示都不能把这种状态说成已执行或自主运行。
+	WaitsApproval bool
 }
 
 // IsTerminal 判断卡片是否已归档/完成；这类卡片不再产生概要事项。
@@ -160,17 +163,18 @@ func BuildFacts(source store.ProjectOverviewSource) []Fact {
 		}
 		if card.PendingApprovals > 0 {
 			facts = append(facts, Fact{
-				Key:       factKey("pending_approval", StatusPending, card.ID),
-				Type:      "pending_approval",
-				Category:  CategoryApproval,
-				Status:    StatusPending,
-				Urgency:   UrgencyHigh,
-				Rank:      1,
-				CardID:    card.ID,
-				CardKind:  card.Kind,
-				CardTitle: card.Title,
-				Detail:    fmt.Sprintf("有 %d 个工具调用等待人工放行或拒绝。", card.PendingApprovals),
-				UpdatedAt: card.UpdatedAt,
+				Key:           factKey("pending_approval", StatusPending, card.ID),
+				Type:          "pending_approval",
+				Category:      CategoryApproval,
+				Status:        StatusPending,
+				Urgency:       UrgencyHigh,
+				Rank:          1,
+				CardID:        card.ID,
+				CardKind:      card.Kind,
+				CardTitle:     card.Title,
+				Detail:        fmt.Sprintf("有 %d 个工具调用等待人工放行或拒绝，执行停在放行前。", card.PendingApprovals),
+				UpdatedAt:     card.UpdatedAt,
+				WaitsApproval: true,
 			})
 		}
 		if card.Kind == "todo" && card.State == "review" {
@@ -350,19 +354,26 @@ func BuildRunningFacts(source store.ProjectOverviewSource) []Fact {
 		if status != StatusRunning && status != StatusQueued {
 			continue
 		}
+		// 同一张卡挂着待人工放行时，执行是停在放行前、不是自己在推进：
+		// 再用「正在执行」描述它，页面就会一边说等待放行、一边说正在跑。
+		waitsApproval := card.PendingApprovals > 0
 		detail := DefaultNextStep(status)
+		if waitsApproval {
+			detail = WaitsApprovalDetail
+		}
 		facts = append(facts, Fact{
-			Key:       factKey("running_attempt", status, card.ID),
-			Type:      "running_attempt",
-			Category:  CategoryActivity,
-			Status:    status,
-			Urgency:   UrgencyLow,
-			Rank:      5,
-			CardID:    card.ID,
-			CardKind:  card.Kind,
-			CardTitle: card.Title,
-			Detail:    detail,
-			UpdatedAt: card.CurrentAttemptStartedAt,
+			Key:           factKey("running_attempt", status, card.ID),
+			Type:          "running_attempt",
+			Category:      CategoryActivity,
+			Status:        status,
+			Urgency:       UrgencyLow,
+			Rank:          5,
+			CardID:        card.ID,
+			CardKind:      card.Kind,
+			CardTitle:     card.Title,
+			Detail:        detail,
+			UpdatedAt:     card.CurrentAttemptStartedAt,
+			WaitsApproval: waitsApproval,
 		})
 	}
 	sort.SliceStable(facts, func(i, j int) bool {
