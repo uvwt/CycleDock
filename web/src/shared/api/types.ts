@@ -985,6 +985,8 @@ export type OverviewSectionItem = {
   updated_at?: string;
   execution_status?: string;
   execution_started_at?: string;
+  /** 执行停在等待人工放行的工具调用上：这是「卡在等你」的阶段，不是正在推进。 */
+  waits_for_approval?: boolean;
   checkin_at?: string;
   checkin_disabled?: boolean;
   ai_refined?: boolean;
@@ -1032,6 +1034,36 @@ export type OverviewRefresh = {
   last_attempt?: OverviewRefreshAttempt;
 };
 
+/** 判断里的一条证据：标题、状态与归属卡片都由后端从当前真实条目解析。 */
+export type OverviewEvidence = {
+  key: string;
+  title: string;
+  kind: "attention" | "checkin" | "running" | "routine" | string;
+  category?: OverviewItemCategory | string;
+  status: OverviewResolvedStatus | string;
+  card_id?: string;
+  card_kind?: CardKind;
+  message_event_id?: string;
+  waits_for_approval?: boolean;
+};
+/** 判断条目：优先处理项 / 已有负责人处理的急事 / 值得关注的变化。 */
+export type OverviewAssessmentEntry = {
+  title: string;
+  why?: string;
+  impact?: string;
+  next_step?: string;
+  owner?: string;
+  evidence: OverviewEvidence[];
+};
+/** 跨卡局势判断：先回答要不要用户出手、先处理什么，再说明整体局势。 */
+export type OverviewAssessment = {
+  verdict: "action_needed" | "watch" | "all_clear" | "insufficient_info" | string;
+  headline: string;
+  priorities?: OverviewAssessmentEntry[];
+  handling?: OverviewAssessmentEntry[];
+  watch?: OverviewAssessmentEntry[];
+  limits?: string;
+};
 export type ProjectOverviewItem = {
   key: string;
   category: OverviewItemCategory;
@@ -1071,6 +1103,8 @@ export type ProjectOverview = {
   };
   counts: OverviewCounts;
   items: ProjectOverviewItem[];
+  /** 旧快照或程序回退时没有判断字段，前端退回旧的摘要展示。 */
+  assessment?: OverviewAssessment;
   routine: {
     healthy_ongoings: Array<{ card_id: string; title: string }>;
     notes: Array<{
