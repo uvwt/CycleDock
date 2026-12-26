@@ -35,6 +35,7 @@ import { keys } from "../../app/query";
 import { useProject } from "../../app/project-context";
 import { Skeleton } from "../../shared/ui/components";
 import { useSwipeUpGesture } from "../../shared/lib/useSwipeGesture";
+import { useNarrowViewport } from "../../shared/lib/useNarrowViewport";
 import { DiscussionStartComposer } from "../chat/DiscussionStartComposer";
 import {
   attemptStatusLabel,
@@ -258,6 +259,10 @@ export default function OverviewPage() {
   }, [visibleSections]);
   const hasAnyEntries = model.entries.length > 0;
   const hasData = Boolean(data);
+
+  // 手机端输入区只在窄屏挂载：md:hidden 的隐藏组件在桌面仍会挂载并跑草稿读写副作用，
+  // 这里按与 md 断点一致的窄屏判定决定是否渲染整块手机输入栏。
+  const mountMobileComposer = useNarrowViewport();
 
   // 手机端输入区上滑手势：唤起已在 Shell 挂载的快速切卡面板，不新开第二套抽屉或按钮。
   const composerDockRef = useSwipeUpGesture<HTMLDivElement>({
@@ -806,14 +811,17 @@ export default function OverviewPage() {
       {/* 手机端底部对话输入栏：直接复用首页同一套输入组件，点按即在原位输入。
           单指在输入区上滑沿用同一套手势唤起现有快速切卡面板。
           右侧留出与全局聊天悬浮球等宽的槽位，避免悬浮球压住发送按钮。 */}
-      <div
-        ref={composerDockRef}
-        data-testid="overview-mobile-composer"
-        data-no-swipe="true"
-        className="shrink-0 border-t border-line/70 bg-surface px-3 pt-2 pr-20 pb-[calc(env(safe-area-inset-bottom,0px)+0.5rem)] md:hidden"
-      >
-        <DiscussionStartComposer projectID={projectID} />
-      </div>
+      {mountMobileComposer && (
+        <div
+          ref={composerDockRef}
+          data-testid="overview-mobile-composer"
+          data-no-swipe="true"
+          className="shrink-0 border-t border-line/70 bg-surface px-3 pt-2 pr-20 pb-[calc(env(safe-area-inset-bottom,0px)+0.5rem)] md:hidden"
+        >
+          {/* 与 ChatHome 一致：切换项目时用 key 重新挂载，草稿与待发送状态不会错到别的项目。 */}
+          <DiscussionStartComposer key={projectID} projectID={projectID} />
+        </div>
+      )}
     </main>
   );
 }
