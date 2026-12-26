@@ -104,6 +104,17 @@ async function dismissPrompt() {
   })()`);
   await sleep(150);
 }
+// 窄屏验收要真触摸事件：开启触摸模拟并按 CDP 派发单指上滑（与真机同一套 touchend 判定）。
+async function swipeUp({ x, y }) {
+  await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 }, sessionId);
+  await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] }, sessionId);
+  for (let step = 1; step <= 6; step++) {
+    await send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y - step * 8 }] }, sessionId);
+    await sleep(20);
+  }
+  await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }, sessionId);
+}
+
 async function shot(name) {
   const { data } = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false }, sessionId);
   writeFileSync(`${OUT}/${name}`, Buffer.from(data, "base64"));
@@ -225,6 +236,72 @@ assert(
 );
 assert(narrow.overflowX <= 0, "narrow has no horizontal overflow: " + narrow.overflowX);
 await shot("overview-assessment-narrow-390.png");
+
+// ③ 窄屏判断卡宽度：图标与「AI 判断」标识不再贯穿整卡高度，正文与内卡必须用满外卡可用宽度。
+const narrowLayout = await evaluate(`(() => {
+  const root = document.querySelector('[data-testid="overview-assessment"]');
+  const card = root.closest("section");
+  const cs = getComputedStyle(card);
+  const inner = card.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  const width = (el) => (el ? +el.getBoundingClientRect().width.toFixed(1) : 0);
+  return {
+    inner: +inner.toFixed(1),
+    headline: width(document.querySelector('[data-testid="overview-summary"]')),
+    entry: width(document.querySelector('li[data-testid="overview-assessment-priority"]')),
+    entryText: width(document.querySelector('li[data-testid="overview-assessment-priority"] > div > div > p')),
+  };
+})()`);
+console.log("narrowLayout: " + JSON.stringify(narrowLayout));
+assert(narrowLayout.headline >= narrowLayout.inner - 1, "窄屏判断句用满外卡宽度");
+assert(narrowLayout.entry >= narrowLayout.inner - 1, "窄屏内卡用满外卡宽度");
+assert(narrowLayout.entryText >= narrowLayout.inner * 0.75, "窄屏序号不过度挤压正文");
+
+// ④ 底部输入栏与上滑切卡：复用现有输入组件与现有面板，不新开按钮或第二套手势。
+const dock = await evaluate(`(() => {
+  const r = (el) => { if (!el) return null; const b = el.getBoundingClientRect(); return { x: +b.x.toFixed(1), y: +b.y.toFixed(1), w: +b.width.toFixed(1), right: +b.right.toFixed(1) }; };
+  const composer = document.querySelector('[data-testid="overview-mobile-composer"]');
+  const form = composer && composer.querySelector("form");
+  const bubble = Array.from(document.querySelectorAll("img[src='/cycledock-logo.png']"))
+    .map((el) => el.closest("button"))
+    .find((el) => el && el.getBoundingClientRect().width > 40);
+  return { composer: r(composer), form: r(form), bubble: r(bubble) };
+})()`);
+console.log("dock: " + JSON.stringify(dock));
+assert(!!dock.form, "手机工作台有底部对话输入栏: " + JSON.stringify(dock));
+assert(dock.form.right < dock.bubble.x, "输入栏不被聊天悬浮球压住");
+
+const composerFocused = await evaluate(`(() => {
+  const textarea = document.querySelector('[data-testid="overview-mobile-composer"] textarea');
+  textarea.focus();
+  return document.activeElement === textarea;
+})()`);
+assert(composerFocused, "点按底部输入区即可输入");
+
+const dialogOpen = `Array.from(document.querySelectorAll('[role="dialog"]'))
+  .some((el) => el.getBoundingClientRect().height > 200 && el.textContent.includes("快速切换"))`;
+
+await swipeUp({ x: Math.round(dock.form.x + dock.form.w / 2), y: Math.round(dock.form.y + 24) });
+await sleep(400);
+assert(await evaluate(dialogOpen), "输入区上滑唤起现有快速切卡面板");
+await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }, sessionId);
+await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }, sessionId);
+await sleep(300);
+assert(!(await evaluate(dialogOpen)), "快速切卡面板可正常关闭");
+
+const listPoint = await evaluate(`(() => {
+  const b = document.querySelector('[data-testid="overview-list"]').getBoundingClientRect();
+  return { x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) };
+})()`);
+await swipeUp(listPoint);
+await sleep(350);
+const afterScrollSwipe = await evaluate(`(() => ({
+  opened: Array.from(document.querySelectorAll('[role="dialog"]'))
+    .some((el) => el.getBoundingClientRect().height > 200),
+  scrollTop: document.querySelector('[data-testid="overview-list"]').scrollTop,
+}))()`);
+assert(!afterScrollSwipe.opened, "正文上滑滚动不误触切卡面板: " + JSON.stringify(afterScrollSwipe));
+assert(afterScrollSwipe.scrollTop > 0, "正文可以正常滚动");
+await shot("overview-assessment-narrow-390-scrolled.png");
 
 const failed = results.filter((r) => !r.ok);
 console.log(`checks: ${results.length}, failed: ${failed.length}`);
