@@ -34,6 +34,8 @@ import { APIError, api } from "../../shared/api/client";
 import { keys } from "../../app/query";
 import { useProject } from "../../app/project-context";
 import { Skeleton } from "../../shared/ui/components";
+import { useSwipeUpGesture } from "../../shared/lib/useSwipeGesture";
+import { DiscussionStartComposer } from "../chat/DiscussionStartComposer";
 import {
   attemptStatusLabel,
   formatOverviewUpdatedAt,
@@ -256,6 +258,13 @@ export default function OverviewPage() {
   }, [visibleSections]);
   const hasAnyEntries = model.entries.length > 0;
   const hasData = Boolean(data);
+
+  // 手机端输入区上滑手势：唤起已在 Shell 挂载的快速切卡面板，不新开第二套抽屉或按钮。
+  const composerDockRef = useSwipeUpGesture<HTMLDivElement>({
+    onSwipeUp: () => {
+      window.dispatchEvent(new CustomEvent("cycledock:open-quick-switcher"));
+    },
+  });
 
   // 手动刷新是显式写操作：POST 只负责受理，真实忙态来自服务端租约（refresh.in_flight）。
   // 不能拿 refreshing 当在途状态——那只表示「按规则应该生成一次」。
@@ -793,6 +802,18 @@ export default function OverviewPage() {
           </aside>
         )}
       </div>
+
+      {/* 手机端底部对话输入栏：直接复用首页同一套输入组件，点按即在原位输入。
+          单指在输入区上滑沿用同一套手势唤起现有快速切卡面板。
+          右侧留出与全局聊天悬浮球等宽的槽位，避免悬浮球压住发送按钮。 */}
+      <div
+        ref={composerDockRef}
+        data-testid="overview-mobile-composer"
+        data-no-swipe="true"
+        className="shrink-0 border-t border-line/70 bg-surface px-3 pt-2 pr-20 pb-[calc(env(safe-area-inset-bottom,0px)+0.5rem)] md:hidden"
+      >
+        <DiscussionStartComposer projectID={projectID} />
+      </div>
     </main>
   );
 }
@@ -859,7 +880,87 @@ function EvidenceChips({
   );
 }
 
-function AssessmentHero({
+type AssessmentEntryMode = "priority" | "handling" | "watch";
+
+// 判断条目的统一排版：优先项带序号，处理中与值得关注不编号，
+// 用文案（「已有负责人处理中」）而不是催促语气区分。
+function AssessmentEntry({
+  entry,
+  index,
+  mode,
+  onOpenEvidence,
+  t,
+}: {
+  entry: WorkbenchAssessmentEntry;
+  index: number;
+  mode: AssessmentEntryMode;
+  onOpenEvidence: (evidence: WorkbenchEvidence) => void;
+  t: Translate;
+}) {
+  return (
+    <li
+      data-testid={`overview-assessment-${mode}`}
+      className="rounded-xl border border-line/70 bg-canvas/50 px-2.5 py-2"
+    >
+      <div className="flex items-start gap-1.5 md:gap-2">
+        {mode === "priority" && (
+          <span className="mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[11px] font-semibold text-primary">
+            {index + 1}
+          </span>
+        )}
+        <div className="min-w-0 flex-1 space-y-1">
+          <p className="text-[13px] font-semibold text-heading">{entry.title}</p>
+          {entry.owner && (
+            <p
+              data-testid="overview-assessment-owner"
+              className="text-[12px] font-medium text-muted-foreground"
+            >
+              {entry.owner}
+            </p>
+          )}
+          {entry.why && (
+            <p className="text-[12px] text-muted-foreground">{entry.why}</p>
+          )}
+          {entry.impact && (
+            <p className="text-[12px] text-amber-700 dark:text-amber-300">
+              <span className="font-medium">
+                {mode === "priority" ? t("拖延后果") : t("影响")}：
+              </span>
+              {entry.impact}
+            </p>
+          )}
+          {entry.nextStep && (
+            <p
+              data-testid="overview-assessment-next-step"
+              className="text-[12px] text-heading"
+            >
+              <span className="font-medium">
+                {mode === "priority" ? t("下一步") : t("进展")}：
+              </span>
+              {entry.nextStep}
+            </p>
+          )}
+          <EvidenceChips
+            evidence={entry.evidence}
+            onOpenEvidence={onOpenEvidence}
+            t={t}
+          />
+        </div>
+      </div>
+    </li>
+  );
+}
+
+/**
+ * AI 判断卡片本体：结论标识行、三组条目与信息局限。
+ *
+ * 窄屏曾把星光图标固定在左、[AI 判断] 标识固定在右，两者贯穿整卡高度，
+ * 长中文正文与每组内卡只能挤在中间一窄列。这里改为：
+ * 窄屏下图标、结论徽标和标识收进顶部紧凑一行（放不下时自然换行），
+ * 判断句独占下一整行，分组与内卡一律用满外卡可用宽度；
+ * 宽屏仍保持图标在左、判断句与徽标同行、标识在右的原有排布。
+ */
+function AssessmentCard({
   assessment,
   onOpenEvidence,
   t,
@@ -870,103 +971,101 @@ function AssessmentHero({
 }) {
   const verdict = VERDICT_META[assessment.verdict] ?? VERDICT_META.insufficient_info;
   const VerdictIcon = verdict.icon;
+  const groups: {
+    testID: string;
+    mode: AssessmentEntryMode;
+    label: string;
+    ordered: boolean;
+    entries: WorkbenchAssessmentEntry[];
+  }[] = [
+    {
+      testID: "overview-assessment-priorities",
+      mode: "priority",
+      label: t("先处理这些（按顺序）"),
+      ordered: true,
+      entries: assessment.priorities,
+    },
+    {
+      testID: "overview-assessment-handling",
+      mode: "handling",
+      label: t("已有负责人处理中（说明状态，无需你接手）"),
+      ordered: false,
+      entries: assessment.handling,
+    },
+    {
+      testID: "overview-assessment-watch",
+      mode: "watch",
+      label: t("值得关注"),
+      ordered: false,
+      entries: assessment.watch,
+    },
+  ];
 
-  // 同一套条目排版服务三组判断：优先项带序号，处理中与值得关注不编号，
-  // 用文案（「已有负责人处理中」）而不是催促语气区分。
-  const renderEntry = (
-    entry: WorkbenchAssessmentEntry,
-    index: number,
-    mode: "priority" | "handling" | "watch",
-  ) => (
-    <li
-      key={`${mode}-${index}-${entry.title}`}
-      data-testid={`overview-assessment-${mode}`}
-      className="rounded-xl border border-line/70 bg-canvas/50 px-2.5 py-2"
-    >
-      <div className="flex items-start gap-2">
-        {mode === "priority" && (
-          <span className="mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[11px] font-semibold text-primary">
-            {index + 1}
-          </span>
+  const renderGroup = (group: (typeof groups)[number]) => {
+    if (group.entries.length === 0) return null;
+    const items = group.entries.map((entry, index) => (
+      <AssessmentEntry
+        key={`${group.mode}-${index}-${entry.title}`}
+        entry={entry}
+        index={index}
+        mode={group.mode}
+        onOpenEvidence={onOpenEvidence}
+        t={t}
+      />
+    ));
+    return (
+      <div key={group.testID} data-testid={group.testID} className="space-y-1.5">
+        <p className="text-[11px] font-medium text-muted-foreground">
+          {group.label}
+        </p>
+        {group.ordered ? (
+          <ol className="space-y-1.5">{items}</ol>
+        ) : (
+          <ul className="space-y-1.5">{items}</ul>
         )}
-        <div className="min-w-0 flex-1 space-y-1">
-          <p className="text-[13px] font-semibold text-heading">{entry.title}</p>
-          {entry.owner && (
-            <p data-testid="overview-assessment-owner" className="text-[12px] font-medium text-muted-foreground">
-              {entry.owner}
-            </p>
-          )}
-          {entry.why && <p className="text-[12px] text-muted-foreground">{entry.why}</p>}
-          {entry.impact && (
-            <p className="text-[12px] text-amber-700 dark:text-amber-300">
-              <span className="font-medium">{mode === "priority" ? t("拖延后果") : t("影响")}：</span>
-              {entry.impact}
-            </p>
-          )}
-          {entry.nextStep && (
-            <p data-testid="overview-assessment-next-step" className="text-[12px] text-heading">
-              <span className="font-medium">{mode === "priority" ? t("下一步") : t("进展")}：</span>
-              {entry.nextStep}
-            </p>
-          )}
-          <EvidenceChips evidence={entry.evidence} onOpenEvidence={onOpenEvidence} t={t} />
-        </div>
       </div>
-    </li>
-  );
+    );
+  };
 
   return (
-    <div data-testid="overview-assessment" data-verdict={assessment.verdict} className="space-y-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <span
-          data-testid="overview-assessment-verdict"
-          className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${verdict.chip}`}
-        >
-          <VerdictIcon className="size-3.5" />
-          {t(verdict.label)}
+    <div data-testid="overview-assessment" data-verdict={assessment.verdict}>
+      {/* 宽屏仍是「图标 | 结论与条目 | 判断标识」三栏；窄屏用 contents 把这两层拆开，
+          让图标、徽标与标识收进顶部紧凑一行，判断句与分组内卡各占满外卡可用宽度。 */}
+      <div className="flex flex-wrap items-start gap-x-2 gap-y-1.5 md:flex-nowrap md:gap-2.5">
+        <Sparkles className="mt-0.5 size-4 shrink-0 text-primary max-md:mt-0" />
+        <div className="contents md:block md:min-w-0 md:flex-1">
+          <div className="contents md:flex md:items-center md:gap-2">
+            <span
+              data-testid="overview-assessment-verdict"
+              className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold max-md:order-2 ${verdict.chip}`}
+            >
+              <VerdictIcon className="size-3.5" />
+              {t(verdict.label)}
+            </span>
+            <p
+              data-testid="overview-summary"
+              className="min-w-0 text-[15px] leading-relaxed font-medium text-heading max-md:order-4 max-md:basis-full md:flex-1"
+            >
+              {assessment.headline}
+            </p>
+          </div>
+          <div className="mt-2 space-y-2 max-md:order-5 max-md:basis-full">
+            {groups.map(renderGroup)}
+            {assessment.limits && (
+              <p
+                data-testid="overview-assessment-limits"
+                className="rounded-lg bg-muted/60 px-2.5 py-1.5 text-[12px] text-muted-foreground"
+              >
+                <span className="font-medium">{t("信息局限")}：</span>
+                {assessment.limits}
+              </p>
+            )}
+          </div>
+        </div>
+        <span className="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary max-md:order-3 max-md:ml-auto">
+          {t("AI 判断")}
         </span>
-        <p
-          data-testid="overview-summary"
-          className="min-w-0 flex-1 text-[15px] leading-relaxed font-medium text-heading"
-        >
-          {assessment.headline}
-        </p>
       </div>
-      {assessment.priorities.length > 0 && (
-        <div data-testid="overview-assessment-priorities" className="space-y-1.5">
-          <p className="text-[11px] font-medium text-muted-foreground">{t("先处理这些（按顺序）")}</p>
-          <ol className="space-y-1.5">
-            {assessment.priorities.map((entry, index) => renderEntry(entry, index, "priority"))}
-          </ol>
-        </div>
-      )}
-      {assessment.handling.length > 0 && (
-        <div data-testid="overview-assessment-handling" className="space-y-1.5">
-          <p className="text-[11px] font-medium text-muted-foreground">
-            {t("已有负责人处理中（说明状态，无需你接手）")}
-          </p>
-          <ul className="space-y-1.5">
-            {assessment.handling.map((entry, index) => renderEntry(entry, index, "handling"))}
-          </ul>
-        </div>
-      )}
-      {assessment.watch.length > 0 && (
-        <div data-testid="overview-assessment-watch" className="space-y-1.5">
-          <p className="text-[11px] font-medium text-muted-foreground">{t("值得关注")}</p>
-          <ul className="space-y-1.5">
-            {assessment.watch.map((entry, index) => renderEntry(entry, index, "watch"))}
-          </ul>
-        </div>
-      )}
-      {assessment.limits && (
-        <p
-          data-testid="overview-assessment-limits"
-          className="rounded-lg bg-muted/60 px-2.5 py-1.5 text-[12px] text-muted-foreground"
-        >
-          <span className="font-medium">{t("信息局限")}：</span>
-          {assessment.limits}
-        </p>
-      )}
     </div>
   );
 }
@@ -1032,24 +1131,14 @@ function SectionBlock(props: {
         data-height={height}
         data-source={aiSourced ? "ai" : "program"}
         data-assessment-verdict={assessment ? assessment.verdict : "none"}
-        className="rounded-2xl border border-line/80 bg-surface px-4 py-3.5 shadow-2xs"
+        className="rounded-2xl border border-line/80 bg-surface px-4 py-3.5 shadow-2xs max-md:px-3"
       >
         {assessment ? (
-          <>
-            <div className="flex items-start gap-2.5">
-              <Sparkles className="mt-0.5 size-4 shrink-0 text-primary" />
-              <div className="min-w-0 flex-1">
-                <AssessmentHero
-                  assessment={assessment}
-                  onOpenEvidence={onOpenEvidence}
-                  t={t}
-                />
-              </div>
-              <span className="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
-                {t("AI 判断")}
-              </span>
-            </div>
-          </>
+          <AssessmentCard
+            assessment={assessment}
+            onOpenEvidence={onOpenEvidence}
+            t={t}
+          />
         ) : (
           <div className="flex items-start gap-2.5">
             <Sparkles className="mt-0.5 size-4 shrink-0 text-primary" />
