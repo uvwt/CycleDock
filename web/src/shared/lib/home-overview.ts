@@ -1,8 +1,4 @@
-import type {
-  CardKind,
-  OverviewCounts,
-  ProjectOverview,
-} from "../api/types.ts";
+import type { CardKind, ProjectOverview } from "../api/types.ts";
 
 export type OverviewTranslate = (
   key: string,
@@ -10,12 +6,15 @@ export type OverviewTranslate = (
 ) => string;
 
 // 概要状态提示：生成中、过期、失败/无模型都要明说，避免让缺数据看起来像“一切正常”。
+// 已有上一版 AI 概览时，失败/无模型只说清「仍显示上次 AI 概览」，页面上不再被程序内容顶掉。
 export const OVERVIEW_STATE_NOTICE = {
   generating: "正在整理你的项目近况…",
   outdated: "有新变化，正在刷新…",
-  stale: "刷新失败，显示已核实的事项",
-  failed: "概要生成失败，先显示已核实的事项",
+  stale: "刷新失败，先看已核实的事项",
+  staleWithPrevious: "上次刷新失败，仍显示上次 AI 概览",
+  failed: "概要生成失败，暂时没有可用的 AI 概览",
   no_model: "未配置模型，仅显示已核实的事项",
+  noModelWithPrevious: "未配置模型，无法刷新，仍显示上次 AI 概览",
 } as const;
 
 export type OverviewNoticeTone = "muted" | "warn";
@@ -133,10 +132,15 @@ export function overviewKindKey(kind: CardKind): string {
   return "卡片";
 }
 
-/** 概要状态提示；ready 时保持安静，不额外占据首屏。 */
+/**
+ * 概要状态提示；ready 时保持安静，不额外占据首屏。
+ * 页面上还留着上一版 AI 概览时（summary_source=ai），失败与无模型都说清「仍显示上次 AI 概览」，
+ * 不能让用户以为内容被换成了程序结果，也不能把上一版说成刚刚生成。
+ */
 export function overviewStateNotice(
-  data: Pick<ProjectOverview, "state" | "refreshing">,
+  data: Pick<ProjectOverview, "state" | "refreshing" | "summary_source">,
 ): OverviewNotice | null {
+  const hasPreviousAI = data.summary_source === "ai";
   switch (data.state) {
     case "generating":
       return { key: OVERVIEW_STATE_NOTICE.generating, spin: false, tone: "muted" };
@@ -144,74 +148,61 @@ export function overviewStateNotice(
       if (data.refreshing) {
         return { key: OVERVIEW_STATE_NOTICE.outdated, spin: true, tone: "muted" };
       }
-      return { key: OVERVIEW_STATE_NOTICE.stale, spin: false, tone: "warn" };
+      return {
+        key: hasPreviousAI ? OVERVIEW_STATE_NOTICE.staleWithPrevious : OVERVIEW_STATE_NOTICE.stale,
+        spin: false,
+        tone: "warn",
+      };
     case "failed":
       return { key: OVERVIEW_STATE_NOTICE.failed, spin: false, tone: "warn" };
     case "no_model":
-      return { key: OVERVIEW_STATE_NOTICE.no_model, spin: false, tone: "muted" };
+      return {
+        key: hasPreviousAI ? OVERVIEW_STATE_NOTICE.noModelWithPrevious : OVERVIEW_STATE_NOTICE.no_model,
+        spin: false,
+        tone: "muted",
+      };
     default:
       return null;
   }
 }
 
-const EMPTY_COUNTS: OverviewCounts = {
-  critical: 0,
-  warning: 0,
-  pending_approvals: 0,
-  review: 0,
-  new_replies: 0,
-  running: 0,
-  checkin_total: 0,
-  checkin_alerts: 0,
-  routine_healthy: 0,
-  attention_total: 0,
-};
-
-/** 没有可信摘要时的回退句：只用程序计数陈述，不说“一切正常”。 */
-export function overviewFallbackSummary(
-  counts: Partial<OverviewCounts> | undefined,
-  t: OverviewTranslate,
-): string {
-  const merged = { ...EMPTY_COUNTS, ...(counts || {}) };
-  const parts: string[] = [];
-  if (merged.critical > 0) {
-    parts.push(t("{{count}} 项巡检异常待处理", { count: merged.critical }));
-  }
-  if (merged.warning > 0) {
-    parts.push(t("{{count}} 项巡检需留意", { count: merged.warning }));
-  }
-  if (merged.pending_approvals > 0) {
-    parts.push(t("{{count}} 个工具审批待确认", { count: merged.pending_approvals }));
-  }
-  if (merged.review > 0) {
-    parts.push(t("{{count}} 项任务待验收", { count: merged.review }));
-  }
-  if (merged.new_replies > 0) {
-    parts.push(t("{{count}} 个会话有新回复", { count: merged.new_replies }));
-  }
-  if (parts.length === 0) {
-    if (merged.running > 0) {
-      return t("{{count}} 项任务正在运行，当前没有需要你处理的异常或确认事项。", {
-        count: merged.running,
-      });
-    }
-    return t("当前没有需要你处理的异常或确认事项。");
-  }
-  let text = `${parts.join("，")}。`;
-  if (merged.running > 0) {
-    text += t("另有 {{count}} 项任务正在运行。", { count: merged.running });
-  }
-  return text;
-}
-
-/** 当前应展示的一句结论：可信 AI/程序摘要优先，缺失时按实时计数补一句。 */
-export function overviewSummaryText(
-  data: ProjectOverview,
-  t: OverviewTranslate,
-): string {
+/**
+ * 当前应展示的一句结论：只认 AI 生成并保存过的概要。
+ * 没有任何 AI 概览时给一句诚实的等待/失败说明，绝不用计数拼段落冒充总结。
+ */
+export function overviewSummaryText(data: ProjectOverview, t: OverviewTranslate): string {
   const summary = (data.summary || "").trim();
   if (summary) return summary;
-  return overviewFallbackSummary(data.counts, t);
+  switch (data.state) {
+    case "generating":
+      return t("正在生成第一版 AI 概览，稍后自动显示。");
+    case "failed":
+      return t("AI 概览还没有生成成功，稍后会自动重试。");
+    case "no_model":
+      return t("当前工作区没有可用的模型配置，暂时无法生成 AI 概览。");
+    case "outdated":
+      return t("事实有变化，等待刷新 AI 概览。");
+    default:
+      return t("还没有可用的 AI 概览。");
+  }
+}
+
+/**
+ * 头部的时间标签。仍展示上一版 AI 概览、但事实已过期/刷新失败时，
+ * 必须写成「上一版生成于 …」，不能把旧判断伪装成刚刚生成。
+ */
+export function overviewUpdatedLabel(
+  data: Pick<ProjectOverview, "generated_at" | "summary_source" | "state" | "facts_as_of">,
+  t: OverviewTranslate,
+): string {
+  const generatedLabel = formatOverviewUpdatedAt(data.generated_at, t);
+  const factsLabel = formatOverviewUpdatedAt(data.facts_as_of, t);
+  if (data.generated_at && data.summary_source === "ai") {
+    return data.state === "ready"
+      ? t("更新于 {{time}}", { time: generatedLabel })
+      : t("上一版生成于 {{time}}", { time: generatedLabel });
+  }
+  return factsLabel ? t("事实截至 {{time}}", { time: factsLabel }) : "";
 }
 
 /** 相对更新时间：只保留到分钟/小时，超过一天给具体日期时间。 */

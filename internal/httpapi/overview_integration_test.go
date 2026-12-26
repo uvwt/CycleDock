@@ -79,8 +79,9 @@ func TestProjectOverviewEndpoint_NoModelFallbackAndWorkspaceIsolation(t *testing
 	if view.State != overview.StateNoModel || view.SummarySource != overview.SummarySourceProgram || view.Layout.Source != overview.LayoutSourceProgram {
 		t.Fatalf("expected no_model program fallback, got %+v", view)
 	}
-	if view.Summary != "1 项巡检异常待处理，1 项任务待验收。" || view.GeneratedAt != nil {
-		t.Fatalf("no-model summary must be factual and have no AI timestamp: %+v", view)
+	// 没有任何 AI 概览时不再用计数拼一段总述：摘要留空，由前端按 state 给诚实的等待/失败提示。
+	if view.Summary != "" || view.GeneratedAt != nil {
+		t.Fatalf("no-model view must not invent a summary or AI timestamp: %+v", view)
 	}
 	if view.Counts.Critical != 1 || view.Counts.Review != 1 || view.Counts.CheckinTotal != 2 || view.Counts.RoutineHealthy != 1 {
 		t.Fatalf("program counts wrong: %+v", view.Counts)

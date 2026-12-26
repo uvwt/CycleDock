@@ -769,8 +769,9 @@ let failNextDiscussionCreate = false;
 
 // 首页「概要」夹具：默认给出异常 + 待审批 + 讨论新回复的混排，方便视觉与交互冒烟；
 // 通过 /api/v1/__fixture/overview-mode 切换场景：mixed/clear/single/warning/multi（AI 编排夹具）、
-// focus/columns/dashboard（三种版式主题 + 右栏 AI 区块）与 generating/outdated/failed/no_model/invalid/legacy/program_many
-//（降级、旧快照与超量程序条目夹具）。
+// focus/columns/dashboard（三种版式主题 + 右栏 AI 区块）、generating/outdated/failed/no_model（没有任何 AI 概览的
+// 首次等待与失败态）、retain_refreshing/retain_failed/retain_no_model（已有上一版 AI 概览时的刷新中/失败保留）
+// 与 invalid/legacy/program_many（降级、旧快照与超量程序条目夹具）。
 let overviewMode = "mixed";
 let overviewRequestCount = 0;
 // 手动刷新夹具：POST 才算一次显式触发，GET 只读；生成用 600ms 模拟，
@@ -1622,12 +1623,14 @@ function mockOverview(projectID) {
         },
       };
     }
+    // 首次生成中/首次过期/首次失败/未配置模型：从来没有成功保存过 AI 概览，
+    // 摘要留空（不再拿计数拼段落），页面据 state 给出诚实的等待或失败提示。
     case "generating":
       return {
         ...base,
         state: "generating",
         refreshing: true,
-        summary: "1 项巡检异常待处理，1 个工具审批待确认，1 个会话有新回复。另有 1 项任务正在运行。",
+        summary: "",
         summary_source: "program",
         generated_at: undefined,
         counts: mixedCounts,
@@ -1640,7 +1643,7 @@ function mockOverview(projectID) {
         ...base,
         state: "outdated",
         refreshing: true,
-        summary: "1 项巡检异常待处理，1 个工具审批待确认，1 个会话有新回复。另有 1 项任务正在运行。",
+        summary: "",
         summary_source: "program",
         generated_at: undefined,
         counts: mixedCounts,
@@ -1653,7 +1656,7 @@ function mockOverview(projectID) {
         ...base,
         state: "failed",
         error_code: "model_error",
-        summary: "1 项巡检异常待处理，1 个工具审批待确认，1 个会话有新回复。另有 1 项任务正在运行。",
+        summary: "",
         summary_source: "program",
         generated_at: undefined,
         counts: mixedCounts,
@@ -1665,7 +1668,7 @@ function mockOverview(projectID) {
       return {
         ...base,
         state: "no_model",
-        summary: "1 项巡检异常待处理，1 个工具审批待确认，1 个会话有新回复。另有 1 项任务正在运行。",
+        summary: "",
         summary_source: "program",
         generated_at: undefined,
         counts: mixedCounts,
@@ -1673,6 +1676,59 @@ function mockOverview(projectID) {
         routine: mixedRoutine,
         layout: { version: 1, source: "program", sections: mixedProgramSections },
       };
+    // 已有上一版成功 AI 概览：事实变化/刷新中/刷新失败/没有模型都不再把整页换回程序内容。
+    // 摘要是上一版 AI 的原话与真实生成时间，编排沿用上一版；新出现的异常由程序补在末尾。
+    case "retain_refreshing":
+    case "retain_failed":
+    case "retain_no_model": {
+      const newAlert = {
+        ...alertItem,
+        key: "ongoing_alert:critical:new",
+        title: "备份节点磁盘占用 98%，巡检刚报异常",
+        detail: "新出现的异常：先确认备份写入是否已暂停。",
+        card_id: "new-ongoing-1",
+        card_kind: "ongoing",
+        updated_at: minutesAgo(1),
+        ai_refined: false,
+      };
+      const retained = {
+        ...base,
+        summary: "上一版 AI 判断：磁盘告警和一条待审批卡着发布，先处理这两件。",
+        summary_source: "ai",
+        generated_at: minutesAgo(9),
+        counts: { ...mixedCounts, critical: 2, attention_total: 4 },
+        items: [...mixedItems, { ...newAlert, next_step: newAlert.detail }],
+        routine: mixedRoutine,
+        layout: {
+          version: 1,
+          source: "ai",
+          sections: [
+            overviewSection("summary", "hero", "概要"),
+            overviewSection("attention_list", "primary", "上一版优先处理", [alertItem, approvalItem]),
+            overviewSection("checkin_board", "secondary", "巡检状态", [checkinCritical, checkinHealthy]),
+            overviewSection("stat_strip", "compact", "实时计数"),
+            // 只有新出现的事实在 AI 布局里没有位置，由程序补齐（ai_sourced:false），旧判断藏不住它。
+            overviewSection("attention_list", "primary", "新出现的异常", [newAlert], { ai_sourced: false }),
+          ],
+        },
+      };
+      if (overviewMode === "retain_refreshing") {
+        return { ...retained, state: "outdated", refreshing: true };
+      }
+      if (overviewMode === "retain_failed") {
+        return {
+          ...retained,
+          state: "outdated",
+          refreshing: false,
+          error_code: "model_error",
+          refresh: {
+            in_flight: false,
+            last_attempt: { status: "failed", error_code: "model_error", finished_at: minutesAgo(1) },
+          },
+        };
+      }
+      return { ...retained, state: "no_model", refreshing: false };
+    }
     case "program_many": {
       // 修复前的主线后端：程序区块完全不截断，某块条目可能远超每块上限（待验收/新回复/巡检/例行都容易超）。
       // 前端只能截断展示，不能因此报“布局中有无效内容”，也不该把程序布局本身当成错误。

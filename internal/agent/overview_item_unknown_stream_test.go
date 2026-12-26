@@ -670,8 +670,13 @@ func TestStreamingSameScaleConsecutiveItemUnknownKeepsLastSuccess(t *testing.T) 
 	}
 	env.waitLogLine(t, "parse_retry=item_unknown,retry_rejected")
 	view := renderOverviewForTest(t, store.New(env.pool), env.workspaceID, env.projectID)
-	if view.ErrorCode != "invalid_output" || view.SummarySource == "ai" || view.Summary == firstSummary {
+	// 刷新失败不再把整页打回程序内容：上一版 AI 概览继续展示，但状态必须是 outdated、
+	// 生成时间仍是上次成功的真实时间，页面据此标明「上一版生成于」，不假装刚刚生成。
+	if view.State != overview.StateOutdated || view.ErrorCode != "invalid_output" || view.SummarySource != "ai" || view.Summary != firstSummary {
 		t.Fatalf("failed refresh must not present stale AI summary as fresh, got %+v", view)
+	}
+	if view.GeneratedAt == nil || !view.GeneratedAt.Equal(first.GeneratedAt) {
+		t.Fatalf("failed refresh must keep the previous generation time, got %+v", view.GeneratedAt)
 	}
 }
 
@@ -721,8 +726,13 @@ func TestStreamingBudgetInsufficientSkipsItemUnknownRetryAndPreservesLastSuccess
 		t.Fatalf("skipped retry log should expose kind and stay body-free: %s", logLine)
 	}
 	view := renderOverviewForTest(t, store.New(env.pool), env.workspaceID, env.projectID)
-	if view.ErrorCode != "invalid_output" || view.SummarySource == "ai" || view.Summary == firstSummary {
+	// 刷新失败不再把整页打回程序内容：上一版 AI 概览继续展示，但状态必须是 outdated、
+	// 生成时间仍是上次成功的真实时间，页面据此标明「上一版生成于」，不假装刚刚生成。
+	if view.State != overview.StateOutdated || view.ErrorCode != "invalid_output" || view.SummarySource != "ai" || view.Summary != firstSummary {
 		t.Fatalf("reopened read after skipped retry must not present stale AI summary as fresh, got %+v", view)
+	}
+	if view.GeneratedAt == nil || !view.GeneratedAt.Equal(first.GeneratedAt) {
+		t.Fatalf("failed refresh must keep the previous generation time, got %+v", view.GeneratedAt)
 	}
 }
 
@@ -841,8 +851,13 @@ func TestStreamingTrimmedInputDropsStaleReferenceAndNextGoodRecovers(t *testing.
 		t.Fatalf("stale reference log should be strict and retry-free: %s", logLine)
 	}
 	view := renderOverviewForTest(t, store.New(env.pool), env.workspaceID, env.projectID)
-	if view.ErrorCode != "invalid_output" || view.SummarySource == "ai" || view.Summary == firstSummary {
+	// 刷新失败不再把整页打回程序内容：上一版 AI 概览继续展示，但状态必须是 outdated、
+	// 生成时间仍是上次成功的真实时间，页面据此标明「上一版生成于」，不假装刚刚生成。
+	if view.State != overview.StateOutdated || view.ErrorCode != "invalid_output" || view.SummarySource != "ai" || view.Summary != firstSummary {
 		t.Fatalf("reopened read after stale rejection must not present stale AI summary as fresh, got %+v", view)
+	}
+	if view.GeneratedAt == nil || !view.GeneratedAt.Equal(first.GeneratedAt) {
+		t.Fatalf("failed refresh must keep the previous generation time, got %+v", view.GeneratedAt)
 	}
 
 	probe.setScript(func(call int, input overview.ModelInput) string {

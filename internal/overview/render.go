@@ -217,9 +217,13 @@ type attentionEntry struct {
 	order int
 }
 
-// Render 把持久化的 AI 编排与当前程序事实合并成可信视图：
-//   - 只有快照指纹与当前事实完全一致（state=ready）时才使用 AI 摘要与 AI 布局；
-//     否则摘要、计数、布局、状态时间全部来自程序实时解析，避免旧文案与现状冲突。
+// Render 把持久化的 AI 概览与当前程序事实合并成可信视图：
+//   - 快照里只要有上次成功生成并保存的 AI 概览，就继续展示它：事实变化、正在刷新、
+//     重试、超时或上次生成失败都不再把整页打回程序默认布局和计数总述。事实已经变化的
+//     差别由 state 表达（页面据此标明「上一版」与真实生成时间），不把旧判断说成刚刚生成。
+//   - 只有快照里从来没有可用的 AI 概览（首次生成中/首次失败/未配置模型）才不展示概要
+//     正文：摘要留空，由前端按 state 给出诚实的等待或失败提示，不拿计数拼段总述。
+//     计数、事项目录与布局仍然全部来自当前真实事实。
 //   - AI 布局里的条目 ID 逐个按当前真实数据重新解析；已消失/越权/已处理的条目被丢弃，
 //     模型没有提及但仍需要用户处理的事实由程序补到布局末尾，漏报不会让事实消失。
 func Render(source store.ProjectOverviewSource, snapshot store.ProjectOverviewSnapshot, modelReady bool, now time.Time) View {
@@ -227,10 +231,11 @@ func Render(source store.ProjectOverviewSource, snapshot store.ProjectOverviewSn
 	runningFacts := BuildRunningFacts(source)
 	fingerprint := FingerprintSource(source)
 	state := Evaluate(snapshot, fingerprint, modelReady, now)
-	aiOK := state.State == StateReady
+	// 只要快照里有上次成功的 AI 概览就继续展示；是否新鲜只影响 state 与提示，不影响用不用它。
+	aiAvailable := hasAIOverview(snapshot)
 
 	set := buildCandidateSet(source, facts)
-	sectionItems, catalog, routine := buildRenderContent(source, facts, set, snapshot, aiOK)
+	sectionItems, catalog, routine := buildRenderContent(source, facts, set, snapshot, aiAvailable)
 	resolver := buildMarkdownResolver(source)
 
 	view := View{
@@ -256,7 +261,7 @@ func Render(source store.ProjectOverviewSource, snapshot store.ProjectOverviewSn
 		}
 	}
 
-	if aiOK {
+	if aiAvailable {
 		if !snapshot.GeneratedAt.IsZero() {
 			generatedAt := snapshot.GeneratedAt.UTC()
 			view.GeneratedAt = &generatedAt
@@ -264,7 +269,9 @@ func Render(source store.ProjectOverviewSource, snapshot store.ProjectOverviewSn
 		view.Summary = snapshot.Summary
 		view.SummarySource = SummarySourceAI
 	} else {
-		view.Summary = programSummary(view.Counts)
+		// 没有可用 AI 概览时不再用计数拼一段总述：宁可留空，由前端按 state 说清楚是还在
+		// 等待生成、上次生成失败还是未配置模型，也不编造一句 AI 结论。
+		view.Summary = ""
 		view.SummarySource = SummarySourceProgram
 	}
 
@@ -272,7 +279,7 @@ func Render(source store.ProjectOverviewSource, snapshot store.ProjectOverviewSn
 	// covered 是判断里已展示的事项键；没有判断时为空，旧的程序布局与旧快照口径完全不变。
 	var covered map[string]bool
 	doc := DecodeStoredLayout(snapshot.LayoutJSON)
-	if aiOK {
+	if aiAvailable {
 		if intro, err := sanitizeMarkdown("intro", doc.Intro, maxIntroRunes, resolver); err == nil {
 			view.Layout.Intro = intro
 		}
@@ -296,7 +303,7 @@ func Render(source store.ProjectOverviewSource, snapshot store.ProjectOverviewSn
 		Width:     WidthFull,
 		Height:    HeightNormal,
 		Title:     "概要",
-		AISourced: aiOK,
+		AISourced: aiAvailable,
 		Items:     make([]SectionItem, 0),
 	}}
 	if len(aiSections) > 0 {
@@ -313,16 +320,17 @@ func Render(source store.ProjectOverviewSource, snapshot store.ProjectOverviewSn
 	} else {
 		view.Layout.Source = LayoutSourceProgram
 	}
-	if aiOK && view.Assessment != nil {
+	if aiAvailable && view.Assessment != nil {
 		// 有判断时正文走精选：分析覆盖全部事实，正文只保留 AI 选中的区块；
 		// 没进正文的待处理事实与运行态集中进一个紧凑的可追溯区块，不再按类别逐块补齐。
 		layoutSections = append(layoutSections, supplementSections(facts, runningFacts, sectionItems, placed, covered)...)
 	} else {
-		// 程序回退或旧快照（没有判断）：保持确定性完整程序布局，已存概要的显示口径不变。
+		// 没有判断（含上一版快照没有判断、或从来没有 AI 概览）：AI 区块之外的事项按类别
+		// 完整补齐，新出现的真实告警不会因为没有判断而被藏起来。
 		layoutSections = append(layoutSections, programSections(facts, runningFacts, sectionItems, placed)...)
 	}
 	view.Layout.Sections = layoutSections
-	if aiOK {
+	if aiAvailable {
 		// 右栏只放主区没有的辅助区块：整页已出现（含已归入判断）的条目不再重复渲染，
 		// 避免同一事项出现两处。
 		asideSkip := make(map[string]bool, len(placed)+len(covered))
@@ -342,6 +350,14 @@ func Render(source store.ProjectOverviewSource, snapshot store.ProjectOverviewSn
 		)
 	}
 	return view
+}
+
+// hasAIOverview 判断快照里是否有上次成功生成并保存的 AI 概览。
+// 只看快照本身：事实指纹是否还一致、上次尝试是否失败、当前有没有可用模型，都只决定
+// 「要不要再刷新」和页面提示，不决定要不要把上一版 AI 概览藏起来。
+// 快照按（工作区, 项目）一行读取，因此这里不会跨项目或跨工作区复用别处的旧内容。
+func hasAIOverview(snapshot store.ProjectOverviewSnapshot) bool {
+	return snapshot.Exists && !snapshot.GeneratedAt.IsZero() && strings.TrimSpace(snapshot.Summary) != ""
 }
 
 // toViewItem 把目录条目投影成对外事项：状态、时间与卡片入口全部来自当前事实，
@@ -762,37 +778,6 @@ func computeCounts(source store.ProjectOverviewSource, facts []Fact, items map[s
 		}
 	}
 	return counts
-}
-
-// programSummary 是程序实时生成的中性事实摘要：只在 AI 结论不可用/过期时使用，不含任何猜测。
-func programSummary(counts ViewCounts) string {
-	parts := make([]string, 0, 4)
-	if counts.Critical > 0 {
-		parts = append(parts, fmt.Sprintf("%d 项巡检异常待处理", counts.Critical))
-	}
-	if counts.Warning > 0 {
-		parts = append(parts, fmt.Sprintf("%d 项巡检需留意", counts.Warning))
-	}
-	if counts.PendingApprovals > 0 {
-		parts = append(parts, fmt.Sprintf("%d 个工具审批待确认", counts.PendingApprovals))
-	}
-	if counts.Review > 0 {
-		parts = append(parts, fmt.Sprintf("%d 项任务待验收", counts.Review))
-	}
-	if counts.NewReplies > 0 {
-		parts = append(parts, fmt.Sprintf("%d 个会话有新回复", counts.NewReplies))
-	}
-	if len(parts) == 0 {
-		if counts.Running > 0 {
-			return fmt.Sprintf("%d 项任务正在运行，当前没有需要你处理的异常或确认事项。", counts.Running)
-		}
-		return "当前没有需要你处理的异常或确认事项。"
-	}
-	text := strings.Join(parts, "，") + "。"
-	if counts.Running > 0 {
-		text += fmt.Sprintf("另有 %d 项任务正在运行。", counts.Running)
-	}
-	return text
 }
 
 // buildMetricViews 把程序实时计算的计数转换成单数字卡候选值；模型只能引用其中的键。
