@@ -12,7 +12,7 @@ const {
   attemptStatusLabel,
   formatOverviewUpdatedAt,
   overviewCardPath,
-  overviewFallbackSummary,
+
   overviewMessagePath,
   overviewStateNotice,
   overviewStatusMeta,
@@ -115,28 +115,40 @@ function makeOverview(overrides = {}) {
   };
 }
 
-test("可信摘要优先；缺失时只用程序计数陈述，不说一切正常", () => {
+test("摘要只认 AI 生成过的内容；没有 AI 概览时给诚实的等待/失败提示，绝不拿计数拼段落", () => {
   const ai = makeOverview();
   assert.equal(overviewSummaryText(ai, t), ai.summary);
 
-  const fallback = makeOverview({
-    state: "failed",
-    summary: "",
-    summary_source: "program",
-    counts: { ...emptyCounts, critical: 1, warning: 2, pending_approvals: 1, review: 1, new_replies: 1, running: 1 },
+  // 上一版 AI 概览仍在时（summary_source=ai）照常显示它，计数变化不影响正文。
+  const staleAI = makeOverview({
+    state: "outdated",
+    refreshing: true,
+    summary: "上一版 AI 判断：先处理磁盘告警。",
+    summary_source: "ai",
+    counts: { ...emptyCounts, critical: 3, warning: 2, pending_approvals: 1, review: 1, new_replies: 1 },
   });
+  assert.equal(overviewSummaryText(staleAI, t), "上一版 AI 判断：先处理磁盘告警。");
+
+  // 从来没有生成成功过：给一句诚实的提示，不出现任何计数拼出来的“总述”。
+  const counts = { ...emptyCounts, critical: 1, warning: 2, pending_approvals: 1, review: 1, new_replies: 1, running: 1 };
+  const failed = makeOverview({ state: "failed", summary: "", summary_source: "program", counts });
+  const failedText = overviewSummaryText(failed, t);
+  assert.equal(failedText, "AI 概览还没有生成成功，稍后会自动重试。");
+  for (const fragment of ["项巡检异常", "项巡检需留意", "工具审批待确认", "项任务待验收", "会话有新回复", "正在运行"]) {
+    assert.ok(!failedText.includes(fragment), `failed hint must not aggregate counts: ${failedText}`);
+  }
+
   assert.equal(
-    overviewSummaryText(fallback, t),
-    "1 项巡检异常待处理，2 项巡检需留意，1 个工具审批待确认，1 项任务待验收，1 个会话有新回复。另有 1 项任务正在运行。",
+    overviewSummaryText(makeOverview({ state: "generating", summary: "", summary_source: "program", counts }), t),
+    "正在生成第一版 AI 概览，稍后自动显示。",
   );
-
-  const empty = overviewFallbackSummary(emptyCounts, t);
-  assert.equal(empty, "当前没有需要你处理的异常或确认事项。");
-
-  const runningOnly = overviewFallbackSummary({ ...emptyCounts, running: 2 }, t);
   assert.equal(
-    runningOnly,
-    "2 项任务正在运行，当前没有需要你处理的异常或确认事项。",
+    overviewSummaryText(makeOverview({ state: "no_model", summary: "", summary_source: "program", counts }), t),
+    "当前工作区没有可用的模型配置，暂时无法生成 AI 概览。",
+  );
+  assert.equal(
+    overviewSummaryText(makeOverview({ state: "ready", summary: "", summary_source: "program", counts }), t),
+    "还没有可用的 AI 概览。",
   );
 });
 
@@ -163,12 +175,28 @@ test("状态提示覆盖生成中、过期、失败与无模型，ready 保持�
   assert.equal(refreshing?.key, "有新变化，正在刷新…");
   assert.equal(refreshing?.spin, true);
 
+  // 页面上仍有上一版 AI 概览时，失败与无模型都说清「仍显示上次 AI 概览」。
   const stale = overviewStateNotice(makeOverview({ state: "outdated", refreshing: false }));
-  assert.equal(stale?.key, "刷新失败，显示已核实的事项");
+  assert.equal(stale?.key, "上次刷新失败，仍显示上次 AI 概览");
   assert.equal(stale?.tone, "warn");
 
-  assert.equal(overviewStateNotice(makeOverview({ state: "failed" }))?.key, "概要生成失败，先显示已核实的事项");
-  assert.equal(overviewStateNotice(makeOverview({ state: "no_model" }))?.key, "未配置模型，仅显示已核实的事项");
+  const staleNoAI = overviewStateNotice(
+    makeOverview({ state: "outdated", refreshing: false, summary_source: "program" }),
+  );
+  assert.equal(staleNoAI?.key, "刷新失败，先看已核实的事项");
+
+  assert.equal(
+    overviewStateNotice(makeOverview({ state: "failed", summary_source: "program" }))?.key,
+    "概要生成失败，暂时没有可用的 AI 概览",
+  );
+  assert.equal(
+    overviewStateNotice(makeOverview({ state: "no_model", summary_source: "program" }))?.key,
+    "未配置模型，仅显示已核实的事项",
+  );
+  assert.equal(
+    overviewStateNotice(makeOverview({ state: "no_model", summary_source: "ai" }))?.key,
+    "未配置模型，无法刷新，仍显示上次 AI 概览",
+  );
 });
 
 test("时间与入口路径", () => {

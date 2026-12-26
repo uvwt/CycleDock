@@ -451,8 +451,13 @@ func TestOverviewRefresh_BackgroundPipelineAndFallbacks(t *testing.T) {
 	if view.State != overview.StateOutdated || view.ErrorCode != "model_error" || view.Refreshing {
 		t.Fatalf("expected outdated+model_error after upstream failure: %+v", view)
 	}
-	if view.SummarySource == "ai" || view.Layout.Source != "program" || len(view.Items) != 3 {
-		t.Fatalf("failure must fall back to program facts and layout: %+v", view)
+	// 事实已变（巡检被确认）但新结果没生成成功：整页继续展示上一版 AI 概览，
+	// 计数与条目按当前事实重算（已确认的异常不再留在待办里）。
+	if view.SummarySource != "ai" || view.Layout.Source != "ai" || view.Summary == "" {
+		t.Fatalf("failure must keep the previous AI overview: %+v", view)
+	}
+	if len(view.Items) != 3 || view.GeneratedAt.IsZero() || view.GeneratedAt.After(view.FactsAsOf) {
+		t.Fatalf("previous AI overview must keep its real generation time and live items: %+v", view)
 	}
 	if view.Counts.PendingApprovals != 1 || view.Counts.Review != 1 || view.Counts.NewReplies != 1 {
 		t.Fatalf("failure fallback counts wrong: %+v", view.Counts)
@@ -672,15 +677,29 @@ func TestOverviewRefresh_ReloadAfterSaveSeparatesAIStaleCacheAndProgramFallback(
 	}
 	lastSuccess := saved.GeneratedAt
 
-	// 2) 旧缓存：事实又变了（新消息进来）。旧 AI 记录留在库里可查，但页面退回程序事实。
-	insertOverviewComment(t, pool, workspace.ID, discussionCard.ID, human.ID, "补充一下，明早能上吗？")
+	// 2) 事实又变了（新消息进来）：上一版 AI 概览继续展示，state 标记为过期/刷新中，
+	// 生成时间仍是真实的上一版时间，新回复这类新事实要在条目里立即可见。
+	newCommentID := insertOverviewComment(t, pool, workspace.ID, discussionCard.ID, human.ID, "补充一下，明早能上吗？")
 	stale := renderOverviewForTest(t, dataStore, workspace.ID, project.ID)
-	if stale.State != overview.StateOutdated || stale.SummarySource != overview.SummarySourceProgram ||
-		stale.Layout.Source != overview.LayoutSourceProgram || stale.GeneratedAt != nil {
-		t.Fatalf("changed facts must retire the stale AI overview: %+v", stale)
+	if stale.State != overview.StateOutdated || stale.SummarySource != overview.SummarySourceAI ||
+		stale.Layout.Source != overview.LayoutSourceAI || stale.GeneratedAt == nil {
+		t.Fatalf("changed facts must keep showing the previous AI overview as outdated: %+v", stale)
 	}
-	if strings.Contains(stale.Summary, "AI 概要：") || stale.Summary == reopened.Summary {
-		t.Fatalf("stale AI summary must not be displayed as current: %q", stale.Summary)
+	if !stale.GeneratedAt.Equal(lastSuccess) {
+		t.Fatalf("previous AI overview must keep its real generation time %v, got %v", lastSuccess, stale.GeneratedAt)
+	}
+	if stale.Summary != reopened.Summary {
+		t.Fatalf("previous AI summary must stay unchanged until a new valid result is saved: %q vs %q", stale.Summary, reopened.Summary)
+	}
+	// 旧判断不能把新事实藏起来：新回复必须作为真实条目出现在页面上。
+	sawNewReply := false
+	for _, item := range stale.Items {
+		if item.MessageEventID == newCommentID.String() {
+			sawNewReply = true
+		}
+	}
+	if !sawNewReply {
+		t.Fatalf("previous AI overview must not hide the new reply %s: %+v", newCommentID, stale.Items)
 	}
 	staleSnapshot, err := dataStore.GetProjectOverviewSnapshot(ctx, workspace.ID, project.ID)
 	if err != nil {
@@ -690,14 +709,15 @@ func TestOverviewRefresh_ReloadAfterSaveSeparatesAIStaleCacheAndProgramFallback(
 		t.Fatalf("last successful generation must stay readable while facts moved on: %+v", staleSnapshot)
 	}
 
-	// 3) 上游失败：刷新终态入库，页面仍是程序兜底，且不改写"最近一次成功"的记录。
+	// 3) 上游失败：刷新终态入库，页面继续展示上一版 AI 概览，且不改写"最近一次成功"的记录。
 	eventsBeforeFailure := countAllEvents(t, pool)
 	probe.setMode("error")
 	dispatcher.refreshOverviews(ctx)
 	failed := renderOverviewForTest(t, dataStore, workspace.ID, project.ID)
-	if failed.ErrorCode == "" || failed.SummarySource != overview.SummarySourceProgram ||
-		failed.Layout.Source != overview.LayoutSourceProgram || failed.GeneratedAt != nil {
-		t.Fatalf("failed refresh must report an error code and fall back to program facts: %+v", failed)
+	if failed.ErrorCode == "" || failed.SummarySource != overview.SummarySourceAI ||
+		failed.Layout.Source != overview.LayoutSourceAI || failed.GeneratedAt == nil ||
+		!failed.GeneratedAt.Equal(lastSuccess) {
+		t.Fatalf("failed refresh must keep the previous AI overview with its real time: %+v", failed)
 	}
 	// 已有成功记录时，失败只加失败终态，状态仍是"过期"，不是"从未生成"。
 	if failed.State != overview.StateOutdated || failed.Refreshing {

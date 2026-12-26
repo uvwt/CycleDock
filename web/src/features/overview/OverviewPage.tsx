@@ -48,6 +48,7 @@ import {
   overviewStateNotice,
   overviewStatusMeta,
   overviewSummaryText,
+  overviewUpdatedLabel,
 } from "../../shared/lib/home-overview";
 import type {
   OverviewCounts,
@@ -446,6 +447,7 @@ export default function OverviewPage() {
   const summaryText = overviewSummaryText(data, t);
   const generatedLabel = formatOverviewUpdatedAt(data.generated_at, t);
   const factsLabel = formatOverviewUpdatedAt(data.facts_as_of, t);
+  const updatedLabel = overviewUpdatedLabel(data, t);
   const layoutSource = data.layout?.source === "ai" && model.source === "ai" ? "ai" : "program";
 
   // data-degraded 只表示“布局里有非法内容被校正”；AI 不可用/过期回退程序布局见 data-layout-fallback。
@@ -470,13 +472,7 @@ export default function OverviewPage() {
               <span className="mx-1.5 opacity-40">·</span>
               {layoutSource === "ai" ? t("AI 编排布局") : t("程序默认布局")}
               <span className="mx-1.5 opacity-40">·</span>
-              <span data-testid="overview-updated">
-                {data.generated_at && data.summary_source === "ai"
-                  ? t("更新于 {{time}}", { time: generatedLabel })
-                  : factsLabel
-                    ? t("事实截至 {{time}}", { time: factsLabel })
-                    : ""}
-              </span>
+              <span data-testid="overview-updated">{updatedLabel}</span>
             </p>
           </div>
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
@@ -1163,7 +1159,7 @@ function SectionBlock(props: {
                   : "bg-muted text-muted-foreground"
               }`}
             >
-              {summarySource === "ai" ? t("AI 结论") : t("程序事实")}
+              {summarySource === "ai" ? t("AI 结论") : t("AI 概览未就绪")}
             </span>
           </div>
         )}

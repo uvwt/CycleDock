@@ -3121,17 +3121,17 @@ class CycleDockSmoke(unittest.TestCase):
         expect(self.page.get_by_test_id("overview-status")).to_contain_text(
             "正在整理你的项目近况"
         )
-        # 程序摘要按真实计数拼出，不是模型编的：1 巡检异常 + 1 待审批 + 1 新回复 + 1 运行中。
+        # 从来没有生成过 AI 概览：只说清还在等，绝不把计数拼成一段“总述”。
         expect(self.page.get_by_test_id("overview-summary")).to_contain_text(
-            "1 项巡检异常待处理，1 个工具审批待确认，1 个会话有新回复。另有 1 项任务正在运行。"
+            "正在生成第一版 AI 概览"
         )
         expect(self.page.get_by_test_id("overview-entry")).to_have_count(7)
         self.assert_unique_entry_keys()
 
         # 失败/未配置模型：状态明说，已核实的异常与待确认不消失。
-        for mode, notice in (
-            ("failed", "概要生成失败，先显示已核实的事项"),
-            ("no_model", "未配置模型，仅显示已核实的事项"),
+        for mode, notice, hint in (
+            ("failed", "概要生成失败，暂时没有可用的 AI 概览", "AI 概览还没有生成成功"),
+            ("no_model", "未配置模型，仅显示已核实的事项", "没有可用的模型配置"),
         ):
             self.set_overview_mode(mode)
             self.page.reload()
@@ -3139,12 +3139,72 @@ class CycleDockSmoke(unittest.TestCase):
                 "data-state", mode
             )
             expect(self.page.get_by_test_id("overview-status")).to_contain_text(notice)
+            expect(self.page.get_by_test_id("overview-summary")).to_contain_text(hint)
             expect(self.page.get_by_test_id("overview-entry")).to_have_count(7)
             self.assert_unique_entry_keys()
             expect(self.page.get_by_test_id("overview-entry").nth(0)).to_have_attribute(
                 "data-status", "critical"
             )
         self.set_overview_mode("mixed")
+
+    def test_workbench_keeps_last_ai_overview_until_new_result_saves(self):
+        """已有上一版 AI 概览时，事实变化/刷新中/刷新失败/没有模型都继续展示上一版。"""
+        # 刷新中：整页仍是上一版 AI 编排与摘要，状态只说清了「有新变化，正在刷新」。
+        self.set_overview_mode("retain_refreshing")
+        self.page.goto(BASE + "/overview/demo-project")
+        workbench = self.page.get_by_test_id("overview-workbench")
+        workbench.wait_for()
+        expect(workbench).to_have_attribute("data-state", "outdated")
+        expect(workbench).to_have_attribute("data-layout-source", "ai")
+        expect(self.page.get_by_test_id("overview-summary")).to_contain_text(
+            "上一版 AI 判断：磁盘告警和一条待审批卡着发布，先处理这两件。"
+        )
+        expect(self.page.get_by_test_id("overview-updated")).to_contain_text("上一版生成于")
+        expect(self.page.get_by_test_id("overview-status")).to_contain_text(
+            "有新变化，正在刷新"
+        )
+        # 旧判断不能把新变化藏起来：新出现的异常照样在页面上，分组计数也按当前事实。
+        expect(
+            self.page.locator('[data-testid="overview-entry"][data-key="ongoing_alert:critical:new"]')
+        ).to_have_count(1)
+        expect(
+            self.page.locator('[data-testid="overview-group"][data-group="critical"]')
+        ).to_contain_text("2")
+        self.assert_unique_entry_keys()
+
+        # 刷新失败：仍展示上一版，提示写明是「上次 AI 概览」而不是刚刚生成的。
+        self.set_overview_mode("retain_failed")
+        self.page.reload()
+        workbench = self.page.get_by_test_id("overview-workbench")
+        workbench.wait_for()
+        expect(workbench).to_have_attribute("data-layout-source", "ai")
+        expect(self.page.get_by_test_id("overview-summary")).to_contain_text("上一版 AI 判断")
+        expect(self.page.get_by_test_id("overview-updated")).to_contain_text("上一版生成于")
+        expect(self.page.get_by_test_id("overview-status")).to_contain_text(
+            "上次刷新失败，仍显示上次 AI 概览"
+        )
+
+        # 没有可用模型：仍展示上一版，不闪回程序默认布局与计数总述。
+        self.set_overview_mode("retain_no_model")
+        self.page.reload()
+        expect(self.page.get_by_test_id("overview-workbench")).to_have_attribute(
+            "data-layout-source", "ai"
+        )
+        expect(self.page.get_by_test_id("overview-summary")).to_contain_text("上一版 AI 判断")
+        expect(self.page.get_by_test_id("overview-status")).to_contain_text(
+            "未配置模型，无法刷新，仍显示上次 AI 概览"
+        )
+
+        # 新结果通过校验并保存后才整体替换。
+        self.set_overview_mode("mixed")
+        self.page.reload()
+        expect(self.page.get_by_test_id("overview-workbench")).to_have_attribute(
+            "data-state", "ready"
+        )
+        expect(self.page.get_by_test_id("overview-summary")).to_contain_text(
+            "磁盘告警和一条待审批卡着发布，先处理这两件。"
+        )
+        expect(self.page.get_by_test_id("overview-updated")).to_contain_text("更新于")
 
     def test_workbench_background_refresh_updates_frontend(self):
         self.set_overview_mode("generating")
