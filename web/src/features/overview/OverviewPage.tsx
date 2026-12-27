@@ -198,7 +198,7 @@ export default function OverviewPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const listRef = useRef<HTMLDivElement>(null);
 
-  // 直达根路径或切换项目后，把当前项目写回地址栏，刷新/分享都落在同一项目的工作台。
+  // 直达 /overview 或切换项目后，把当前项目写回地址栏，刷新/分享都落在同一项目的工作台。
   useEffect(() => {
     if (!projectID || pathProjectID === projectID) return;
     navigate(`/overview/${encodeURIComponent(projectID)}${location.search}`, {

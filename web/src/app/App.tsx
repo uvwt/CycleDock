@@ -20,6 +20,7 @@ import {
 import { createPendingNavigationConsumer } from "../shared/realtime/pendingNavigation";
 import { Shell } from "../layouts/Shell";
 import { ProjectProvider } from "./ProjectContext";
+import { HOME_PATH } from "./home-route";
 import { useProject } from "./project-context";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
@@ -263,7 +264,7 @@ function Authenticated() {
               path="/projects/:projectID"
               element={<LegacyBoardRedirect />}
             />
-            <Route path="*" element={<Navigate to="/chat" replace />} />
+            <Route path="*" element={<Navigate to={HOME_PATH} replace />} />
           </Routes>
         </Suspense>
       </Shell>
@@ -281,7 +282,7 @@ function LegacyBoardRedirect() {
 function RootRoute({ ready }: { ready: boolean }) {
   const { t } = useTranslation();
   // 当通知深链已通过 history.replaceState 改写浏览器地址、React Router 仍在提交 transition 时，
-  // 保持加载态，绝不渲染 <Navigate to="/chat" replace /> 将目标深链冲回首页。
+  // 保持加载态，绝不渲染首页跳转把目标深链冲回默认页。
   const deepLinkInFlight =
     typeof window !== "undefined" && window.location.pathname !== "/";
   if (!ready || deepLinkInFlight) {
@@ -291,7 +292,7 @@ function RootRoute({ ready }: { ready: boolean }) {
       </main>
     );
   }
-  return <Navigate to="/overview" replace />;
+  return <Navigate to={HOME_PATH} replace />;
 }
 function LegacyCardRedirect() {
   const location = useLocation();
