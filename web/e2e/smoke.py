@@ -2945,7 +2945,10 @@ class CycleDockSmoke(unittest.TestCase):
 
     def test_workbench_home_page_is_independent_from_chat(self):
         self.set_overview_mode("mixed")
-        self.page.goto(BASE + "/")
+        # 概要不是默认首页（根路径默认进新建会话，由
+        # test_default_home_is_new_session_with_overview_entry 覆盖）。
+        # 这里从显式 /overview 入口进入，并继续验证它把当前项目解析进地址栏。
+        self.page.goto(BASE + "/overview")
         self.page.wait_for_url("**/overview/demo-project")
         workbench = self.page.get_by_test_id("overview-workbench")
         workbench.wait_for()
