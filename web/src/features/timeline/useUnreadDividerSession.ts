@@ -8,7 +8,9 @@ import {
   computeLatestVisibleMessageSequence,
   mergeCardReadSnapshots,
   resolveIncomingUnreadDividerAnchor,
+  resolveInitialReadTargetSequence,
   resolveInitialUnreadDividerAnchor,
+  shouldDeferStayAutoRead,
   shouldTriggerStayAutoRead,
 } from "./unreadDivider";
 
@@ -24,6 +26,8 @@ interface UseUnreadDividerSessionOptions {
   detailFetching: boolean;
   /** 详情查询是否已有可用数据。 */
   detailReady: boolean;
+  /** 快速切换带过来的人工回复定位序号：只读到该序号，不误清后续自动消息。 */
+  readThroughSequence?: number | null;
 }
 
 export interface UnreadDividerSession {
@@ -60,6 +64,7 @@ export function useUnreadDividerSession({
   active,
   detailFetching,
   detailReady,
+  readThroughSequence = null,
 }: UseUnreadDividerSessionOptions): UnreadDividerSession {
   const sessionKey = active && cardID ? `${cardID}:open` : "";
   const [anchorState, setAnchorState] = useState<{
@@ -96,7 +101,12 @@ export function useUnreadDividerSession({
   );
 
   const markCurrentCardRead = useCallback(
-    (targetCardID?: string, targetProjectID?: string, markedSequence?: number) => {
+    (
+      targetCardID?: string,
+      targetProjectID?: string,
+      markedSequence?: number,
+      upToSequence?: number,
+    ) => {
       const resolvedCardID = targetCardID || cardID;
       const resolvedProjectID = targetProjectID || projectID;
       if (!resolvedCardID) return;
@@ -110,7 +120,7 @@ export function useUnreadDividerSession({
       }
 
       void api
-        .markCardRead(resolvedCardID)
+        .markCardRead(resolvedCardID, upToSequence)
         .then((result) => {
           if (
             resolvedCardID === cardID &&
@@ -118,10 +128,12 @@ export function useUnreadDividerSession({
           ) {
             lastMarkedSeqRef.current = result.last_read_message_sequence;
           }
+          // 按上限标记时后端会如实返回 unread：若人工回复之后还有自动消息，仍保持未读，
+          // 不能在这里一律写回 false 把后续消息误清。
           patchCachedCard(queryClient, resolvedCardID, resolvedProjectID || undefined, {
             last_read_message_sequence: result.last_read_message_sequence,
-            unread: false,
-            marked_unread: false,
+            unread: result.unread,
+            marked_unread: result.marked_unread,
           });
           if (!resolvedProjectID) return;
           return Promise.all([
@@ -203,7 +215,12 @@ export function useUnreadDividerSession({
         )
       ) {
         lastMarkedSeqRef.current = effectiveLatestSeq;
-        markCurrentCardRead(cardID, effectiveProjectID, effectiveLatestSeq);
+        markCurrentCardRead(
+          cardID,
+          effectiveProjectID,
+          effectiveLatestSeq,
+          resolveInitialReadTargetSequence(effectiveLatestSeq, readThroughSequence),
+        );
       }
       return;
     }
@@ -258,8 +275,19 @@ export function useUnreadDividerSession({
     });
 
     if (needsMarkRead) {
-      lastMarkedSeqRef.current = effectiveLatestSeq;
-      markCurrentCardRead(cardID, effectiveProjectID, effectiveLatestSeq);
+      if (
+        shouldDeferStayAutoRead({
+          nearBottom: isNearBottomRef.current,
+          readThroughSequence,
+        })
+      ) {
+        // 用户仍停留在较早的人工回复位置向上/中间查看，新到的后续消息不能自动清掉；
+        // 只推进本地去重水位，等服务端保持未读。
+        lastMarkedSeqRef.current = effectiveLatestSeq;
+      } else {
+        lastMarkedSeqRef.current = effectiveLatestSeq;
+        markCurrentCardRead(cardID, effectiveProjectID, effectiveLatestSeq);
+      }
     }
   }, [
     active,
@@ -272,6 +300,7 @@ export function useUnreadDividerSession({
     timeline,
     latestVisibleMessageSequence,
     visibilityTick,
+    readThroughSequence,
     markCurrentCardRead,
     setAnchor,
   ]);

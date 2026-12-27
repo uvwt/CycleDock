@@ -14,10 +14,12 @@ import (
 
 // CardReadState summarizes one human source's read cursor and unread flag for a single Card.
 type CardReadState struct {
-	LatestMessageSequence   int64
-	LastReadMessageSequence int64
-	MarkedUnread            bool
-	Unread                  bool
+	LatestMessageSequence    int64
+	LastReadMessageSequence  int64
+	MarkedUnread             bool
+	Unread                   bool
+	UnreadHumanReplyEventID  string
+	UnreadHumanReplySequence int64
 }
 
 // GetCardReadState loads one human source's current read cursor and unread state for a Card.
@@ -37,10 +39,12 @@ func (s *Store) GetCardReadState(
 		return CardReadState{}, err
 	}
 	return CardReadState{
-		LatestMessageSequence:   row.LatestMessageSequence,
-		LastReadMessageSequence: row.LastReadMessageSequence,
-		MarkedUnread:            row.MarkedUnread,
-		Unread:                  row.Unread,
+		LatestMessageSequence:    row.LatestMessageSequence,
+		LastReadMessageSequence:  row.LastReadMessageSequence,
+		MarkedUnread:             row.MarkedUnread,
+		Unread:                   row.Unread,
+		UnreadHumanReplyEventID:  row.UnreadHumanReplyEventID,
+		UnreadHumanReplySequence: row.UnreadHumanReplySequence,
 	}, nil
 }
 
@@ -55,6 +59,26 @@ func (s *Store) MarkCardRead(
 		WorkspaceID: workspaceID,
 		CardID:      cardID,
 		SourceID:    sourceID,
+	})
+	if errors.Is(err, sqldb.ErrNoRows) {
+		return 0, domain.ErrNotFound
+	}
+	return sequence, err
+}
+
+// MarkCardReadUpTo advances one human source's durable read cursor at most to
+// upToSequence, clamped to the newest committed user-visible message. 用于从焦点
+// 定位到较早的人工轮次回复时只读掉该条回复，不把之后新到的自动回复一并清掉。
+func (s *Store) MarkCardReadUpTo(
+	ctx context.Context,
+	workspaceID, cardID, sourceID uuid.UUID,
+	upToSequence int64,
+) (int64, error) {
+	sequence, err := s.queries.MarkCardReadUpTo(ctx, db.MarkCardReadUpToParams{
+		UpToSequence: upToSequence,
+		WorkspaceID:  workspaceID,
+		CardID:       cardID,
+		SourceID:     sourceID,
 	})
 	if errors.Is(err, sqldb.ErrNoRows) {
 		return 0, domain.ErrNotFound

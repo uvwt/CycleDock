@@ -1,7 +1,12 @@
 import type { Card, RecentChat } from "../api/types";
 
 /** 「最近」一行需要的定位信息：本人那条发言在 Timeline 里的事件 ID 与事件序号。 */
-export type RecentChatFocus = { eventID: string; sequence: number };
+export type RecentChatFocus = {
+  eventID: string;
+  sequence: number;
+  /** 只把已读游标推进到该人工回复序号，避免误清之后到达的自动消息。 */
+  readThroughSequence?: number;
+};
 
 /**
  * 把接口返回的本人发言按卡片归并。

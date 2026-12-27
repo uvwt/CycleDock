@@ -2035,6 +2035,258 @@ const cardPendingTurns = {
     },
   ],
 };
+// 快速切换「免打扰卡人工运行/未读回复」截图验证专用数据（仅 MUTED_FOCUS_PROOF=1 时启用）。
+if (process.env.MUTED_FOCUS_PROOF === "1") {
+  cards.length = 0;
+  for (const key of Object.keys(events)) delete events[key];
+  cards.push(
+    {
+      id: "muted-approval",
+      project_id: project.id,
+      kind: "todo",
+      title: "免打扰 · 待审批",
+      description: "挂起审批仍穿透静音并优先展示",
+      todo_state: "working",
+      notifications_muted: true,
+      pending_tool_approval_count: 1,
+      current_attempt_status: "running",
+      current_attempt_turn_source: "human",
+      unread: true,
+      unread_human_reply_event_id: "evt-approval-reply",
+      unread_human_reply_sequence: 1,
+      latest_message_sequence: 2,
+      created_at: now(),
+      updated_at: now(),
+    },
+    {
+      id: "muted-human-running",
+      project_id: project.id,
+      kind: "todo",
+      title: "免打扰 · 人工运行中",
+      description: "用户发消息或立即执行后真实 running",
+      todo_state: "working",
+      notifications_muted: true,
+      current_attempt_status: "running",
+      current_attempt_turn_source: "human",
+      current_attempt_started_at: minutesAgo(2),
+      current_attempt_runner_name: "Cycle Agent",
+      current_attempt_runner_kind: "cycle_agent",
+      created_at: now(),
+      updated_at: now(),
+    },
+    {
+      id: "muted-human-queued",
+      project_id: project.id,
+      kind: "todo",
+      title: "免打扰 · 人工排队中",
+      description: "排队不算真实运行，不应进入焦点",
+      todo_state: "working",
+      notifications_muted: true,
+      current_attempt_status: "queued",
+      current_attempt_turn_source: "human",
+      created_at: now(),
+      updated_at: now(),
+    },
+    {
+      id: "muted-auto-running",
+      project_id: project.id,
+      kind: "todo",
+      title: "免打扰 · 定时运行中",
+      description: "自动来源运行不进入焦点",
+      todo_state: "working",
+      notifications_muted: true,
+      current_attempt_status: "running",
+      current_attempt_turn_source: "schedule",
+      created_at: now(),
+      updated_at: now(),
+    },
+    {
+      id: "muted-working-only",
+      project_id: project.id,
+      kind: "todo",
+      title: "免打扰 · 仅 Working",
+      description: "没有真实运行和人工未读，不进入焦点",
+      todo_state: "working",
+      notifications_muted: true,
+      created_at: now(),
+      updated_at: now(),
+    },
+    {
+      id: "muted-human-unread",
+      project_id: project.id,
+      kind: "todo",
+      title: "免打扰 · 人工回复未读",
+      description: "人工回复未读后又有自动运行与报告",
+      todo_state: "working",
+      notifications_muted: true,
+      current_attempt_status: "running",
+      current_attempt_turn_source: "system",
+      unread: true,
+      marked_unread: false,
+      last_read_message_sequence: 2,
+      latest_message_sequence: 8,
+      unread_human_reply_event_id: "evt-proof-human-reply",
+      unread_human_reply_sequence: 5,
+      created_at: now(),
+      updated_at: now(),
+    },
+    {
+      id: "muted-auto-unread",
+      project_id: project.id,
+      kind: "todo",
+      title: "免打扰 · 自动未读",
+      description: "普通/自动未读不进入焦点",
+      todo_state: "working",
+      notifications_muted: true,
+      unread: true,
+      last_read_message_sequence: 0,
+      latest_message_sequence: 3,
+      created_at: now(),
+      updated_at: now(),
+    },
+    {
+      id: "muted-pinned",
+      project_id: project.id,
+      kind: "todo",
+      title: "免打扰 · 置顶常驻",
+      description: "保留置顶豁免，状态点为 idle",
+      todo_state: "working",
+      notifications_muted: true,
+      pinned_at: minutesAgo(30),
+      created_at: now(),
+      updated_at: now(),
+    },
+    {
+      id: "normal-human-queued",
+      project_id: project.id,
+      kind: "todo",
+      title: "非免打扰 · 人工排队",
+      description: "非静音卡原有排队运行语义不变",
+      todo_state: "working",
+      notifications_muted: false,
+      current_attempt_status: "queued",
+      current_attempt_turn_source: "human",
+      created_at: now(),
+      updated_at: now(),
+    },
+  );
+  events["muted-human-unread"] = [
+    {
+      id: "evt-proof-human-old",
+      sequence: 1,
+      type: "comment",
+      content: "最早的人工问题（已读）",
+      actor_kind: "human",
+      actor_name: "测试用户",
+      created_at: hoursAgo(2),
+    },
+    {
+      id: "evt-proof-old-reply",
+      sequence: 2,
+      type: "comment",
+      content: "更早的自动回复（已读）",
+      actor_kind: "cycle_agent",
+      actor_name: "Cycle Agent",
+      created_at: hoursAgo(2),
+    },
+    {
+      id: "evt-proof-system",
+      sequence: 3,
+      type: "status_change",
+      content: "系统唤醒前状态",
+      actor_kind: "cycle_agent",
+      actor_name: "Cycle Agent",
+      created_at: hoursAgo(1),
+    },
+    {
+      id: "evt-proof-human-request",
+      sequence: 4,
+      type: "comment",
+      content: "人工追问：请检查磁盘并给结论",
+      actor_kind: "human",
+      actor_name: "测试用户",
+      created_at: hoursAgo(1),
+    },
+    {
+      id: "evt-proof-human-reply",
+      sequence: 5,
+      type: "comment",
+      content: "人工轮次的 Agent 回复：磁盘还剩 18%，建议清理缓存。",
+      actor_kind: "cycle_agent",
+      actor_name: "Cycle Agent",
+      created_at: minutesAgo(40),
+    },
+    {
+      id: "evt-proof-auto-run",
+      sequence: 6,
+      type: "comment",
+      content: "自动定时运行后续报告：缓存目录又增长了。",
+      actor_kind: "cycle_agent",
+      actor_name: "Cycle Agent",
+      created_at: minutesAgo(30),
+    },
+    {
+      id: "evt-proof-auto-new",
+      sequence: 7,
+      type: "finding",
+      content: "系统触发的后续新消息（不应被误清）。",
+      actor_kind: "cycle_agent",
+      actor_name: "Cycle Agent",
+      created_at: minutesAgo(20),
+    },
+    {
+      id: "evt-proof-auto-latest",
+      sequence: 8,
+      type: "status_change",
+      content: "自动轮次已结束",
+      actor_kind: "cycle_agent",
+      actor_name: "Cycle Agent",
+      created_at: minutesAgo(10),
+    },
+  ];
+  events["muted-approval"] = [
+    {
+      id: "evt-approval-human",
+      sequence: 1,
+      type: "comment",
+      content: "请执行清理脚本",
+      actor_kind: "human",
+      actor_name: "测试用户",
+      created_at: minutesAgo(15),
+    },
+    {
+      id: "evt-approval-reply",
+      sequence: 2,
+      type: "comment",
+      content: "脚本已准备好，等待人工放行。",
+      actor_kind: "cycle_agent",
+      actor_name: "Cycle Agent",
+      created_at: minutesAgo(14),
+    },
+  ];
+  events["muted-human-running"] = [
+    {
+      id: "evt-running-human",
+      sequence: 1,
+      type: "comment",
+      content: "手动立即执行检查",
+      actor_kind: "human",
+      actor_name: "测试用户",
+      created_at: minutesAgo(2),
+    },
+  ];
+  events["normal-human-queued"] = [
+    {
+      id: "evt-normal-human",
+      sequence: 1,
+      type: "comment",
+      content: "非静音卡的人工排队请求",
+      actor_kind: "human",
+      actor_name: "测试用户",
+      created_at: minutesAgo(5),
+    },
+  ];
+}
 function details(id) {
   const card = cards.find((x) => x.id === id);
   if (!card) return null;
@@ -2839,6 +3091,26 @@ http
               (max, item) => Math.max(max, item.sequence || 0),
               0,
             );
+            if (process.env.MUTED_FOCUS_PROOF === "1") {
+              const rawUpTo = Number(url.searchParams.get("up_to_sequence") || 0);
+              const upTo =
+                Number.isFinite(rawUpTo) && rawUpTo > 0
+                  ? Math.min(latestSeq, rawUpTo)
+                  : latestSeq;
+              card.last_read_message_sequence = upTo;
+              card.marked_unread = false;
+              const humanSeq = card.unread_human_reply_sequence || 0;
+              if (humanSeq > 0 && upTo >= humanSeq) {
+                delete card.unread_human_reply_event_id;
+                delete card.unread_human_reply_sequence;
+              }
+              card.unread = latestSeq > upTo;
+              return data(res, {
+                last_read_message_sequence: upTo,
+                marked_unread: false,
+                unread: card.unread,
+              });
+            }
             card.last_read_message_sequence = latestSeq;
             card.marked_unread = false;
             card.unread = false;

@@ -102,7 +102,47 @@ SELECT
           ), 0) > COALESCE(read_cursor.last_read_message_sequence, 0)
         THEN true
         ELSE false
-    END)::boolean AS unread
+    END)::boolean AS unread,
+    COALESCE((
+        SELECT e.id::text
+        FROM events e
+        JOIN turn_attempts human_attempt
+          ON human_attempt.workspace_id = e.workspace_id
+         AND human_attempt.card_id = e.card_id
+         AND human_attempt.id = e.attempt_id
+        JOIN card_turns human_turn
+          ON human_turn.workspace_id = human_attempt.workspace_id
+         AND human_turn.card_id = human_attempt.card_id
+         AND human_turn.id = human_attempt.turn_id
+        WHERE e.workspace_id = c.workspace_id
+          AND e.card_id = c.id
+          AND e.event_type = 'message'
+          AND e.actor_source_id <> $1
+          AND human_turn.source = 'human'
+          AND e.sequence > COALESCE(read_cursor.last_read_message_sequence, 0)
+        ORDER BY e.sequence DESC
+        LIMIT 1
+    ), '')::text AS unread_human_reply_event_id,
+    COALESCE((
+        SELECT e.sequence
+        FROM events e
+        JOIN turn_attempts human_attempt
+          ON human_attempt.workspace_id = e.workspace_id
+         AND human_attempt.card_id = e.card_id
+         AND human_attempt.id = e.attempt_id
+        JOIN card_turns human_turn
+          ON human_turn.workspace_id = human_attempt.workspace_id
+         AND human_turn.card_id = human_attempt.card_id
+         AND human_turn.id = human_attempt.turn_id
+        WHERE e.workspace_id = c.workspace_id
+          AND e.card_id = c.id
+          AND e.event_type = 'message'
+          AND e.actor_source_id <> $1
+          AND human_turn.source = 'human'
+          AND e.sequence > COALESCE(read_cursor.last_read_message_sequence, 0)
+        ORDER BY e.sequence DESC
+        LIMIT 1
+    ), 0)::bigint AS unread_human_reply_sequence
 FROM cards c
 LEFT JOIN card_read_cursors read_cursor
   ON read_cursor.workspace_id = c.workspace_id
@@ -119,10 +159,12 @@ type GetCardReadStateParams struct {
 }
 
 type GetCardReadStateRow struct {
-	LatestMessageSequence   int64 `json:"latest_message_sequence"`
-	LastReadMessageSequence int64 `json:"last_read_message_sequence"`
-	MarkedUnread            bool  `json:"marked_unread"`
-	Unread                  bool  `json:"unread"`
+	LatestMessageSequence    int64  `json:"latest_message_sequence"`
+	LastReadMessageSequence  int64  `json:"last_read_message_sequence"`
+	MarkedUnread             bool   `json:"marked_unread"`
+	Unread                   bool   `json:"unread"`
+	UnreadHumanReplyEventID  string `json:"unread_human_reply_event_id"`
+	UnreadHumanReplySequence int64  `json:"unread_human_reply_sequence"`
 }
 
 func (q *Queries) GetCardReadState(ctx context.Context, arg GetCardReadStateParams) (GetCardReadStateRow, error) {
@@ -133,6 +175,8 @@ func (q *Queries) GetCardReadState(ctx context.Context, arg GetCardReadStatePara
 		&i.LastReadMessageSequence,
 		&i.MarkedUnread,
 		&i.Unread,
+		&i.UnreadHumanReplyEventID,
+		&i.UnreadHumanReplySequence,
 	)
 	return i, err
 }
@@ -579,6 +623,47 @@ SELECT
     current_attempt.started_at AS current_attempt_started_at,
     current_attempt_runner.name AS current_attempt_runner_name,
     current_attempt_runner.kind AS current_attempt_runner_kind,
+    COALESCE(current_turn.source, '')::text AS current_attempt_turn_source,
+    COALESCE((
+        SELECT e.id::text
+        FROM events e
+        JOIN turn_attempts human_attempt
+          ON human_attempt.workspace_id = e.workspace_id
+         AND human_attempt.card_id = e.card_id
+         AND human_attempt.id = e.attempt_id
+        JOIN card_turns human_turn
+          ON human_turn.workspace_id = human_attempt.workspace_id
+         AND human_turn.card_id = human_attempt.card_id
+         AND human_turn.id = human_attempt.turn_id
+        WHERE e.workspace_id = c.workspace_id
+          AND e.card_id = c.id
+          AND e.event_type = 'message'
+          AND e.actor_source_id <> $1
+          AND human_turn.source = 'human'
+          AND e.sequence > COALESCE(read_cursor.last_read_message_sequence, 0)
+        ORDER BY e.sequence DESC
+        LIMIT 1
+    ), '')::text AS unread_human_reply_event_id,
+    COALESCE((
+        SELECT e.sequence
+        FROM events e
+        JOIN turn_attempts human_attempt
+          ON human_attempt.workspace_id = e.workspace_id
+         AND human_attempt.card_id = e.card_id
+         AND human_attempt.id = e.attempt_id
+        JOIN card_turns human_turn
+          ON human_turn.workspace_id = human_attempt.workspace_id
+         AND human_turn.card_id = human_attempt.card_id
+         AND human_turn.id = human_attempt.turn_id
+        WHERE e.workspace_id = c.workspace_id
+          AND e.card_id = c.id
+          AND e.event_type = 'message'
+          AND e.actor_source_id <> $1
+          AND human_turn.source = 'human'
+          AND e.sequence > COALESCE(read_cursor.last_read_message_sequence, 0)
+        ORDER BY e.sequence DESC
+        LIMIT 1
+    ), 0)::bigint AS unread_human_reply_sequence,
     COALESCE((
         SELECT a.status
         FROM turn_attempts a
@@ -630,6 +715,10 @@ LEFT JOIN turn_attempts current_attempt
 LEFT JOIN sources current_attempt_runner
   ON current_attempt_runner.workspace_id = current_attempt.workspace_id
  AND current_attempt_runner.id = current_attempt.runner_source_id
+LEFT JOIN card_turns current_turn
+  ON current_turn.workspace_id = current_attempt.workspace_id
+ AND current_turn.card_id = current_attempt.card_id
+ AND current_turn.id = current_attempt.turn_id
 LEFT JOIN card_read_cursors read_cursor
   ON read_cursor.workspace_id = c.workspace_id
  AND read_cursor.card_id = c.id
@@ -677,6 +766,9 @@ type ListProjectActiveCardSummariesRow struct {
 	CurrentAttemptStartedAt  sqldb.Timestamptz `json:"current_attempt_started_at"`
 	CurrentAttemptRunnerName sqldb.Text        `json:"current_attempt_runner_name"`
 	CurrentAttemptRunnerKind sqldb.Text        `json:"current_attempt_runner_kind"`
+	CurrentAttemptTurnSource string            `json:"current_attempt_turn_source"`
+	UnreadHumanReplyEventID  string            `json:"unread_human_reply_event_id"`
+	UnreadHumanReplySequence int64             `json:"unread_human_reply_sequence"`
 	LatestAttemptStatus      string            `json:"latest_attempt_status"`
 	LatestMessageSequence    int64             `json:"latest_message_sequence"`
 	LastReadMessageSequence  int64             `json:"last_read_message_sequence"`
@@ -726,6 +818,9 @@ func (q *Queries) ListProjectActiveCardSummaries(ctx context.Context, arg ListPr
 			&i.CurrentAttemptStartedAt,
 			&i.CurrentAttemptRunnerName,
 			&i.CurrentAttemptRunnerKind,
+			&i.CurrentAttemptTurnSource,
+			&i.UnreadHumanReplyEventID,
+			&i.UnreadHumanReplySequence,
 			&i.LatestAttemptStatus,
 			&i.LatestMessageSequence,
 			&i.LastReadMessageSequence,
@@ -919,6 +1014,47 @@ SELECT
     current_attempt.started_at AS current_attempt_started_at,
     current_attempt_runner.name AS current_attempt_runner_name,
     current_attempt_runner.kind AS current_attempt_runner_kind,
+    COALESCE(current_turn.source, '')::text AS current_attempt_turn_source,
+    COALESCE((
+        SELECT e.id::text
+        FROM events e
+        JOIN turn_attempts human_attempt
+          ON human_attempt.workspace_id = e.workspace_id
+         AND human_attempt.card_id = e.card_id
+         AND human_attempt.id = e.attempt_id
+        JOIN card_turns human_turn
+          ON human_turn.workspace_id = human_attempt.workspace_id
+         AND human_turn.card_id = human_attempt.card_id
+         AND human_turn.id = human_attempt.turn_id
+        WHERE e.workspace_id = c.workspace_id
+          AND e.card_id = c.id
+          AND e.event_type = 'message'
+          AND e.actor_source_id <> $1
+          AND human_turn.source = 'human'
+          AND e.sequence > COALESCE(read_cursor.last_read_message_sequence, 0)
+        ORDER BY e.sequence DESC
+        LIMIT 1
+    ), '')::text AS unread_human_reply_event_id,
+    COALESCE((
+        SELECT e.sequence
+        FROM events e
+        JOIN turn_attempts human_attempt
+          ON human_attempt.workspace_id = e.workspace_id
+         AND human_attempt.card_id = e.card_id
+         AND human_attempt.id = e.attempt_id
+        JOIN card_turns human_turn
+          ON human_turn.workspace_id = human_attempt.workspace_id
+         AND human_turn.card_id = human_attempt.card_id
+         AND human_turn.id = human_attempt.turn_id
+        WHERE e.workspace_id = c.workspace_id
+          AND e.card_id = c.id
+          AND e.event_type = 'message'
+          AND e.actor_source_id <> $1
+          AND human_turn.source = 'human'
+          AND e.sequence > COALESCE(read_cursor.last_read_message_sequence, 0)
+        ORDER BY e.sequence DESC
+        LIMIT 1
+    ), 0)::bigint AS unread_human_reply_sequence,
     COALESCE((
         SELECT a.status
         FROM turn_attempts a
@@ -970,6 +1106,10 @@ LEFT JOIN turn_attempts current_attempt
 LEFT JOIN sources current_attempt_runner
   ON current_attempt_runner.workspace_id = current_attempt.workspace_id
  AND current_attempt_runner.id = current_attempt.runner_source_id
+LEFT JOIN card_turns current_turn
+  ON current_turn.workspace_id = current_attempt.workspace_id
+ AND current_turn.card_id = current_attempt.card_id
+ AND current_turn.id = current_attempt.turn_id
 LEFT JOIN card_read_cursors read_cursor
   ON read_cursor.workspace_id = c.workspace_id
  AND read_cursor.card_id = c.id
@@ -1016,6 +1156,9 @@ type ListProjectCardSummariesRow struct {
 	CurrentAttemptStartedAt  sqldb.Timestamptz `json:"current_attempt_started_at"`
 	CurrentAttemptRunnerName sqldb.Text        `json:"current_attempt_runner_name"`
 	CurrentAttemptRunnerKind sqldb.Text        `json:"current_attempt_runner_kind"`
+	CurrentAttemptTurnSource string            `json:"current_attempt_turn_source"`
+	UnreadHumanReplyEventID  string            `json:"unread_human_reply_event_id"`
+	UnreadHumanReplySequence int64             `json:"unread_human_reply_sequence"`
 	LatestAttemptStatus      string            `json:"latest_attempt_status"`
 	LatestMessageSequence    int64             `json:"latest_message_sequence"`
 	LastReadMessageSequence  int64             `json:"last_read_message_sequence"`
@@ -1065,6 +1208,9 @@ func (q *Queries) ListProjectCardSummaries(ctx context.Context, arg ListProjectC
 			&i.CurrentAttemptStartedAt,
 			&i.CurrentAttemptRunnerName,
 			&i.CurrentAttemptRunnerKind,
+			&i.CurrentAttemptTurnSource,
+			&i.UnreadHumanReplyEventID,
+			&i.UnreadHumanReplySequence,
 			&i.LatestAttemptStatus,
 			&i.LatestMessageSequence,
 			&i.LastReadMessageSequence,
@@ -1169,6 +1315,47 @@ SELECT
     current_attempt.started_at AS current_attempt_started_at,
     current_attempt_runner.name AS current_attempt_runner_name,
     current_attempt_runner.kind AS current_attempt_runner_kind,
+    COALESCE(current_turn.source, '')::text AS current_attempt_turn_source,
+    COALESCE((
+        SELECT e.id::text
+        FROM events e
+        JOIN turn_attempts human_attempt
+          ON human_attempt.workspace_id = e.workspace_id
+         AND human_attempt.card_id = e.card_id
+         AND human_attempt.id = e.attempt_id
+        JOIN card_turns human_turn
+          ON human_turn.workspace_id = human_attempt.workspace_id
+         AND human_turn.card_id = human_attempt.card_id
+         AND human_turn.id = human_attempt.turn_id
+        WHERE e.workspace_id = c.workspace_id
+          AND e.card_id = c.id
+          AND e.event_type = 'message'
+          AND e.actor_source_id <> $1
+          AND human_turn.source = 'human'
+          AND e.sequence > COALESCE(read_cursor.last_read_message_sequence, 0)
+        ORDER BY e.sequence DESC
+        LIMIT 1
+    ), '')::text AS unread_human_reply_event_id,
+    COALESCE((
+        SELECT e.sequence
+        FROM events e
+        JOIN turn_attempts human_attempt
+          ON human_attempt.workspace_id = e.workspace_id
+         AND human_attempt.card_id = e.card_id
+         AND human_attempt.id = e.attempt_id
+        JOIN card_turns human_turn
+          ON human_turn.workspace_id = human_attempt.workspace_id
+         AND human_turn.card_id = human_attempt.card_id
+         AND human_turn.id = human_attempt.turn_id
+        WHERE e.workspace_id = c.workspace_id
+          AND e.card_id = c.id
+          AND e.event_type = 'message'
+          AND e.actor_source_id <> $1
+          AND human_turn.source = 'human'
+          AND e.sequence > COALESCE(read_cursor.last_read_message_sequence, 0)
+        ORDER BY e.sequence DESC
+        LIMIT 1
+    ), 0)::bigint AS unread_human_reply_sequence,
     COALESCE((
         SELECT a.status
         FROM turn_attempts a
@@ -1220,6 +1407,10 @@ LEFT JOIN turn_attempts current_attempt
 LEFT JOIN sources current_attempt_runner
   ON current_attempt_runner.workspace_id = current_attempt.workspace_id
  AND current_attempt_runner.id = current_attempt.runner_source_id
+LEFT JOIN card_turns current_turn
+  ON current_turn.workspace_id = current_attempt.workspace_id
+ AND current_turn.card_id = current_attempt.card_id
+ AND current_turn.id = current_attempt.turn_id
 LEFT JOIN card_read_cursors read_cursor
   ON read_cursor.workspace_id = c.workspace_id
  AND read_cursor.card_id = c.id
@@ -1271,6 +1462,9 @@ type ListProjectDoneCardsPagedRow struct {
 	CurrentAttemptStartedAt  sqldb.Timestamptz `json:"current_attempt_started_at"`
 	CurrentAttemptRunnerName sqldb.Text        `json:"current_attempt_runner_name"`
 	CurrentAttemptRunnerKind sqldb.Text        `json:"current_attempt_runner_kind"`
+	CurrentAttemptTurnSource string            `json:"current_attempt_turn_source"`
+	UnreadHumanReplyEventID  string            `json:"unread_human_reply_event_id"`
+	UnreadHumanReplySequence int64             `json:"unread_human_reply_sequence"`
 	LatestAttemptStatus      string            `json:"latest_attempt_status"`
 	LatestMessageSequence    int64             `json:"latest_message_sequence"`
 	LastReadMessageSequence  int64             `json:"last_read_message_sequence"`
@@ -1326,6 +1520,9 @@ func (q *Queries) ListProjectDoneCardsPaged(ctx context.Context, arg ListProject
 			&i.CurrentAttemptStartedAt,
 			&i.CurrentAttemptRunnerName,
 			&i.CurrentAttemptRunnerKind,
+			&i.CurrentAttemptTurnSource,
+			&i.UnreadHumanReplyEventID,
+			&i.UnreadHumanReplySequence,
 			&i.LatestAttemptStatus,
 			&i.LatestMessageSequence,
 			&i.LastReadMessageSequence,
@@ -1626,6 +1823,71 @@ type MarkCardReadParams struct {
 
 func (q *Queries) MarkCardRead(ctx context.Context, arg MarkCardReadParams) (int64, error) {
 	row := q.db.QueryRow(ctx, markCardRead, arg.SourceID, arg.WorkspaceID, arg.CardID)
+	var last_read_message_sequence int64
+	err := row.Scan(&last_read_message_sequence)
+	return last_read_message_sequence, err
+}
+
+const markCardReadUpTo = `-- name: MarkCardReadUpTo :one
+INSERT INTO card_read_cursors (
+    workspace_id, source_id, card_id, last_read_message_sequence, marked_unread, updated_at
+)
+SELECT
+    c.workspace_id,
+    s.id,
+    c.id,
+    CASE
+        WHEN $1::bigint > 0 THEN LEAST(
+            COALESCE((
+                SELECT MAX(e.sequence)
+                FROM events e
+                WHERE e.workspace_id = c.workspace_id
+                  AND e.card_id = c.id
+                  AND e.event_type IN ('comment', 'message')
+            ), 0),
+            $1::bigint
+        )
+        ELSE COALESCE((
+            SELECT MAX(e.sequence)
+            FROM events e
+            WHERE e.workspace_id = c.workspace_id
+              AND e.card_id = c.id
+              AND e.event_type IN ('comment', 'message')
+        ), 0)
+    END,
+    false,
+    now()
+FROM cards c
+JOIN sources s
+  ON s.workspace_id = c.workspace_id
+ AND s.id = $2
+ AND s.kind = 'human'
+WHERE c.workspace_id = $3
+  AND c.id = $4
+ON CONFLICT (workspace_id, source_id, card_id) DO UPDATE
+SET last_read_message_sequence = GREATEST(
+        card_read_cursors.last_read_message_sequence,
+        EXCLUDED.last_read_message_sequence
+    ),
+    marked_unread = false,
+    updated_at = now()
+RETURNING last_read_message_sequence
+`
+
+type MarkCardReadUpToParams struct {
+	UpToSequence int64     `json:"up_to_sequence"`
+	SourceID     uuid.UUID `json:"source_id"`
+	WorkspaceID  uuid.UUID `json:"workspace_id"`
+	CardID       uuid.UUID `json:"card_id"`
+}
+
+func (q *Queries) MarkCardReadUpTo(ctx context.Context, arg MarkCardReadUpToParams) (int64, error) {
+	row := q.db.QueryRow(ctx, markCardReadUpTo,
+		arg.UpToSequence,
+		arg.SourceID,
+		arg.WorkspaceID,
+		arg.CardID,
+	)
 	var last_read_message_sequence int64
 	err := row.Scan(&last_read_message_sequence)
 	return last_read_message_sequence, err

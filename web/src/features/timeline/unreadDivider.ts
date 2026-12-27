@@ -261,3 +261,40 @@ export function shouldTriggerStayAutoRead(params: {
   }
   return lastMarkedSequence < 0 || effectiveLatestSequence > lastMarkedSequence;
 }
+
+/**
+ * 快速切换定位到较早的人工回复时，首次进入只把未读游标推进到该回复序号（且不超过当前最新可见消息）。
+ * 没有定位上限时返回 undefined，保持原有的“进入即读到最新”。
+ */
+export function resolveInitialReadTargetSequence(
+  latestSequence: number,
+  readThroughSequence?: number | null,
+): number | undefined {
+  if (
+    typeof readThroughSequence !== "number" ||
+    !Number.isFinite(readThroughSequence) ||
+    readThroughSequence <= 0
+  ) {
+    return undefined;
+  }
+  if (!Number.isFinite(latestSequence) || latestSequence <= 0) {
+    return readThroughSequence;
+  }
+  return Math.min(latestSequence, readThroughSequence);
+}
+
+/**
+ * 带人工回复定位上限且用户尚未滚到底部时，停留期间新到的后续自动消息不应被自动已读清掉。
+ */
+export function shouldDeferStayAutoRead(params: {
+  nearBottom: boolean;
+  readThroughSequence?: number | null;
+}): boolean {
+  const { nearBottom, readThroughSequence } = params;
+  return (
+    !nearBottom &&
+    typeof readThroughSequence === "number" &&
+    Number.isFinite(readThroughSequence) &&
+    readThroughSequence > 0
+  );
+}

@@ -56,13 +56,28 @@ type FocusCardFields = Pick<
   | "ongoing_state"
   | "health"
   | "current_attempt_status"
+  | "current_attempt_turn_source"
   | "marked_unread"
   | "unread"
+  | "unread_human_reply_event_id"
+  | "unread_human_reply_sequence"
   | "pending_tool_approval_count"
   | "notifications_muted"
   | "pinned_at"
   | "checkin_disabled"
 >;
+
+export interface MutedHumanReplyFocus {
+  eventID: string;
+  sequence: number;
+  readThroughSequence: number;
+}
+
+export interface CardFocusMessage {
+  eventID: string;
+  sequence: number;
+  readThroughSequence?: number;
+}
 
 function isArchived(
   card: Pick<Card, "kind" | "discussion_state" | "ongoing_state">,
@@ -94,6 +109,50 @@ function getOngoingAlertReason(
   if (card.health === "critical") return "critical";
   if (card.health === "warning") return "warning";
   return null;
+}
+
+// 免打扰卡的运行焦点只认当前 Attempt 的真实 running 且其 Turn 来源是人类操作
+// （用户发消息或手动「立即执行」）；排队中、仅 Working/Active 或自动/系统/触发器启动都不算。
+function hasMutedHumanRunning(card: FocusCardFields): boolean {
+  return (
+    card.current_attempt_status === "running" &&
+    card.current_attempt_turn_source === "human"
+  );
+}
+
+// 免打扰卡的未读焦点只认人工 Turn 产生、且仍在当前阅读游标之后的 Agent 回复。
+// 自动定时、系统触发轮次的回复以及普通整卡未读都不能让免打扰卡因此进入焦点。
+function hasMutedUnreadHumanReply(card: FocusCardFields): boolean {
+  return (
+    Boolean(card.unread_human_reply_event_id) &&
+    (card.unread_human_reply_sequence ?? 0) > 0
+  );
+}
+
+// 点击免打扰卡的人工回复未读焦点时，定位到那条人工轮次回复，并把已读上限锁定到同一序号。
+export function buildMutedHumanReplyFocus(
+  card: FocusCardFields,
+): MutedHumanReplyFocus | null {
+  if (!card.notifications_muted || !hasMutedUnreadHumanReply(card)) return null;
+  const sequence = card.unread_human_reply_sequence ?? 0;
+  const eventID = card.unread_human_reply_event_id ?? "";
+  if (!eventID || sequence <= 0) return null;
+  return { eventID, sequence, readThroughSequence: sequence };
+}
+
+// 快速切换点击卡片时决定要定位的消息：免打扰卡的人工未读回复优先于「最近」里本人发言定位，
+// 确保即使人工回复后又出现自动运行/新报告，仍能跳到该人工轮次的未读回复。
+export function resolveQuickSwitcherFocusMessage(
+  card: FocusCardFields & Pick<Card, "todo_state">,
+  recentFocus: CardFocusMessage | null | undefined,
+  isActive: boolean = false,
+  activeAttemptStatus?: string,
+): CardFocusMessage | undefined {
+  if (getCardFocusReason(card, isActive, activeAttemptStatus) === "unread") {
+    const mutedFocus = buildMutedHumanReplyFocus(card);
+    if (mutedFocus) return mutedFocus;
+  }
+  return recentFocus ?? undefined;
 }
 
 export function getCardVisualStatus(
@@ -148,10 +207,20 @@ export function getCardFocusReason(
     return ongoingAlert;
   }
 
-  // 已开启静音（关闭消息推送）的卡片视为免打扰，除待人工审批与定时巡检异常/需留意豁免外不再进入全局焦点。
-  // 若卡片已被用户主动置顶且未归档，仍保留 pinned 焦点入口，避免置顶项从焦点列表消失。
+  // 已开启静音（关闭消息推送）的卡片视为免打扰，除待人工审批与定时巡检异常/需留意豁免外，
+  // 仅保留真实 running 的人工轮次（answering）和人工轮次的未读 Agent 回复（unread）；
+  // 自动/系统/定时运行与普通未读都不穿透静音。若卡片未归档且被置顶，仍保留 pinned 入口。
   if (card.notifications_muted) {
-    return card.pinned_at && !isArchived(card) ? "pinned" : null;
+    if (hasMutedHumanRunning(card)) {
+      return "answering";
+    }
+    if (isArchived(card)) {
+      return null;
+    }
+    if (hasMutedUnreadHumanReply(card)) {
+      return "unread";
+    }
+    return card.pinned_at ? "pinned" : null;
   }
 
   // 已归档的讨论或定时任务不再进入日常焦点流，除非其仍有正在运行的 Attempt
@@ -182,8 +251,9 @@ export function getCardFocusReason(
 /**
  * 计算卡片在焦点列表与首页焦点中的视觉状态点。
  * 与普通分类列表不同，焦点视图必须与焦点入选原因保持一致：
- * 已静音卡片仅在触发硬豁免（待确认审批、巡检异常、巡检需留意）时亮起对应状态点；
- * 当其因静音降级为纯置顶（pinned）时返回 idle，避免左侧继续亮起未读蓝点或运行绿点造成视觉冲突。
+ * 已静音卡片在触发硬豁免（待确认审批、巡检异常、巡检需留意）时亮起对应状态点，
+ * 另外仅对真实 running 的人工轮次亮运行绿点、对人工轮次未读回复亮未读蓝点；
+ * 当其因静音降级为纯置顶（pinned）时返回 idle，避免自动/普通未读造成视觉冲突。
  */
 export function getFocusCardVisualStatus(
   card: FocusCardFields,
@@ -194,7 +264,15 @@ export function getFocusCardVisualStatus(
     if (hasPendingApproval(card)) {
       return "approval";
     }
-    return getOngoingAlertReason(card) ?? "idle";
+    const alert = getOngoingAlertReason(card);
+    if (alert) return alert;
+    if (hasMutedHumanRunning(card)) {
+      return "answering";
+    }
+    if (!isArchived(card) && hasMutedUnreadHumanReply(card)) {
+      return "unread";
+    }
+    return "idle";
   }
   return getCardVisualStatus(card, isActive, activeAttemptStatus);
 }
