@@ -75,6 +75,23 @@ class CycleDockSmoke(unittest.TestCase):
         details.wait_for()
         return details
 
+    def test_default_home_is_new_session_with_overview_entry(self):
+        # 默认首页（根路径 / 无明确目的地）直接呈现新建会话输入界面，不再先落概要。
+        self.page.goto(BASE + "/")
+        self.page.wait_for_url(BASE + "/chat")
+        self.page.get_by_role("heading", name="今天想推进什么？").wait_for()
+        self.assertEqual(self.page.get_by_test_id("overview-workbench").count(), 0)
+
+        # 概要保持显式入口：点「工作台」进入独立概要路由。
+        self.page.get_by_role("link", name="工作台").click()
+        self.page.wait_for_url(re.compile(r"/overview/demo-project"))
+        self.page.get_by_test_id("overview-workbench").wait_for()
+
+        # 从概要返回（含浏览器后退）仍落在新建会话首页。
+        self.page.go_back()
+        self.page.wait_for_url(BASE + "/chat")
+        self.page.get_by_role("heading", name="今天想推进什么？").wait_for()
+
     def test_discussion_workbench_composer_and_time_separator(self):
         self.page.goto(BASE + "/chat")
         self.page.get_by_role("heading", name="今天想推进什么？").wait_for()
@@ -2928,7 +2945,10 @@ class CycleDockSmoke(unittest.TestCase):
 
     def test_workbench_home_page_is_independent_from_chat(self):
         self.set_overview_mode("mixed")
-        self.page.goto(BASE + "/")
+        # 概要不是默认首页（根路径默认进新建会话，由
+        # test_default_home_is_new_session_with_overview_entry 覆盖）。
+        # 这里从显式 /overview 入口进入，并继续验证它把当前项目解析进地址栏。
+        self.page.goto(BASE + "/overview")
         self.page.wait_for_url("**/overview/demo-project")
         workbench = self.page.get_by_test_id("overview-workbench")
         workbench.wait_for()

@@ -19,6 +19,7 @@ import {
   Settings,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { resetPathForPathname } from "../app/home-route";
 import { useProject } from "../app/project-context";
 import { keys } from "../app/query";
 import { preloadRouteForPathname } from "../app/route-preload";
@@ -53,28 +54,6 @@ const PlanSidebar = lazy(() =>
     default: m.PlanSidebar,
   })),
 );
-
-function getResetPath(pathname: string, projectID: string): string {
-  if (pathname.startsWith("/overview")) {
-    return projectID ? `/overview/${encodeURIComponent(projectID)}` : "/overview";
-  }
-  if (pathname.startsWith("/board") || pathname.startsWith("/cards/")) {
-    return projectID ? `/board/${encodeURIComponent(projectID)}` : "/board";
-  }
-  if (pathname.startsWith("/plans")) {
-    return projectID ? `/plans/${encodeURIComponent(projectID)}` : "/plans";
-  }
-  if (pathname.startsWith("/activity")) {
-    return projectID ? `/activity/${encodeURIComponent(projectID)}` : "/activity";
-  }
-  if (pathname.startsWith("/nexusdock")) {
-    return "/nexusdock";
-  }
-  if (pathname.startsWith("/settings")) {
-    return "/settings/general";
-  }
-  return projectID ? `/overview/${encodeURIComponent(projectID)}` : "/overview";
-}
 
 export function Shell({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
@@ -256,7 +235,7 @@ export function Shell({ children }: { children: ReactNode }) {
   );
 
   const handleLogoClick = () => {
-    navigate(getResetPath(location.pathname, projectID));
+    navigate(resetPathForPathname(location.pathname, projectID));
   };
 
   return (
