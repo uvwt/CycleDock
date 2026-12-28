@@ -888,8 +888,22 @@ class CycleDockSmoke(unittest.TestCase):
         self.assertNotIn("day_of_month", sent.value.post_data_json)
         self.assertNotIn("day_of_week", sent.value.post_data_json)
         details.get_by_text("每天 09:00", exact=True).first.wait_for()
+        # 单条日程只保留编辑和删除：行内不再有暂停/启用
+        self.assertEqual(details.get_by_role("button", name="暂停", exact=True).count(), 0)
+        self.assertEqual(details.get_by_role("button", name="启用", exact=True).count(), 0)
+        rows_before = details.get_by_role("button", name="删除日程").count()
+        # 删除先弹确认框，取消后不发请求也不影响其他日程
+        details.get_by_role("button", name="删除日程").first.click()
+        confirm = self.page.get_by_role("alertdialog")
+        confirm.wait_for()
+        confirm.get_by_role("button", name="取消").click()
+        confirm.wait_for(state="hidden")
+        self.assertEqual(details.get_by_role("button", name="删除日程").count(), rows_before)
+        details.get_by_role("button", name="删除日程").first.click()
+        confirm = self.page.get_by_role("alertdialog")
+        confirm.wait_for()
         with self.page.expect_request(lambda request: request.method == "DELETE" and "/schedules/" in request.url):
-            details.get_by_role("button", name="删除日程").first.click()
+            confirm.get_by_role("button", name="确认删除").click()
         self.page.get_by_text("日程已移除，历史执行记录保留在时间线中").wait_for()
 
     def test_mcp_validation_token_retention_and_delete_cancel(self):

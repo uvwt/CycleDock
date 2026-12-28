@@ -815,6 +815,7 @@ export function CardHeaderInfoCard({
             <ScheduleEditor
               cardID={card.id}
               schedules={detail.schedules || []}
+              ongoingState={detail.card.ongoing_state ?? card.ongoing_state}
               onChange={onSync}
             />
           </Suspense>

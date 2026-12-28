@@ -2022,6 +2022,43 @@ function createInitialCardSchedules() {
   };
 }
 let cardSchedules = createInitialCardSchedules();
+
+// 定时触发区块的隔离场景（只有截图/校验脚本显式开启，默认 fixture 不变）：
+// - legacy-off：19:00 启用日程 + 11:00 旧数据里单条停用的日程（连带过期下次时间）
+// - paused：整卡暂停，日程仍是启用状态，只是暂停期间不会触发
+// - empty：没有任何日程
+const scheduleVariant = process.env.MOCK_SCHEDULE_VARIANT;
+if (scheduleVariant) {
+  const enabledSchedule = {
+    id: "schedule-demo",
+    enabled: true,
+    frequency: "daily",
+    hour: 19,
+    minute: 0,
+    timezone: "Asia/Shanghai",
+    next_trigger_at: new Date(Date.now() + 86400000).toISOString(),
+  };
+  const legacyDisabledSchedule = {
+    id: "schedule-legacy-off",
+    enabled: false,
+    frequency: "daily",
+    hour: 11,
+    minute: 0,
+    timezone: "Asia/Shanghai",
+    next_trigger_at: new Date(Date.now() - 86400000).toISOString(),
+  };
+  if (scheduleVariant === "legacy-off") {
+    cardSchedules["ongoing-1"] = [enabledSchedule, legacyDisabledSchedule];
+  }
+  if (scheduleVariant === "paused") {
+    cardSchedules["ongoing-1"] = [enabledSchedule, legacyDisabledSchedule];
+    const ongoingCard = cards.find((card) => card.id === "ongoing-1");
+    if (ongoingCard) ongoingCard.ongoing_state = "paused";
+  }
+  if (scheduleVariant === "empty") {
+    cardSchedules["ongoing-1"] = [];
+  }
+}
 const cardPendingTurns = {
   "todo-1": [
     {

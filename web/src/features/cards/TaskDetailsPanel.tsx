@@ -6,6 +6,10 @@ import {
   scheduleFormSchema,
   type ScheduleFormValues,
 } from "./schedule-form";
+import {
+  describeScheduleRows,
+  scheduleCardStateNotice,
+} from "./schedule-row";
 import { useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
@@ -24,11 +28,13 @@ import { api } from "../../shared/api/client";
 import type {
   Card,
   CardDetail,
+  OngoingState,
   Schedule,
   ScheduleInput,
 } from "../../shared/api/types";
 import {
   Button,
+  ConfirmDialog,
   Field,
   HintTooltip,
   Section,
@@ -125,6 +131,7 @@ export function TaskDetailsPanel({
           <ScheduleEditor
             cardID={card.id}
             schedules={detail.schedules}
+            ongoingState={card.ongoing_state}
             onChange={onChange}
           />
         </>
@@ -136,14 +143,22 @@ export function TaskDetailsPanel({
 export function ScheduleEditor({
   cardID,
   schedules,
+  ongoingState,
   onChange,
 }: {
   cardID: string;
   schedules: Schedule[];
+  ongoingState?: OngoingState;
   onChange: () => Promise<void>;
 }) {
   const [editingID, setEditingID] = useState<string | "new" | null>(null);
+  const [deleteID, setDeleteID] = useState<string | null>(null);
   const editing = schedules.find((schedule) => schedule.id === editingID);
+  const deleteTarget = schedules.find((schedule) => schedule.id === deleteID);
+  // 单条日程只保留编辑和删除：暂停/恢复统一由整卡状态控制，
+  // 旧数据里单条停用的规则仍列出来（标注「已停用」），方便继续编辑或删除。
+  const rows = describeScheduleRows(schedules, { ongoingState });
+  const cardStateNotice = scheduleCardStateNotice(ongoingState);
 
   const save = useMutation({
     mutationFn: (input: ScheduleInput) =>
@@ -159,35 +174,15 @@ export function ScheduleEditor({
     onError: showError,
   });
 
-  const toggle = useMutation({
-    mutationFn: (schedule: Schedule) =>
-      api.updateSchedule(cardID, schedule.id, {
-        frequency: schedule.frequency,
-        hour: schedule.hour,
-        minute: schedule.minute,
-        timezone: schedule.timezone,
-        enabled: !schedule.enabled,
-        ...(schedule.day_of_week !== undefined
-          ? { day_of_week: schedule.day_of_week }
-          : {}),
-        ...(schedule.day_of_month !== undefined
-          ? { day_of_month: schedule.day_of_month }
-          : {}),
-        ...(schedule.interval_minutes !== undefined
-          ? { interval_minutes: schedule.interval_minutes }
-          : {}),
-      }),
-    onSuccess: onChange,
-    onError: showError,
-  });
-
   const remove = useMutation({
     mutationFn: (id: string) => api.deleteSchedule(cardID, id),
     onSuccess: async () => {
       await onChange();
       setEditingID(null);
+      setDeleteID(null);
       toast.success("日程已移除，历史执行记录保留在时间线中");
     },
+    // 删除失败时保留确认框与错误提示，用户可以直接重试。
     onError: showError,
   });
 
@@ -196,20 +191,33 @@ export function ScheduleEditor({
       title="定时触发"
       description="日程只负责创建新的 Turn，不会绕过当前执行和排队规则；移除已有执行记录的日程仅停止后续触发并隐藏规则，历史记录仍保留在时间线中。"
     >
+      {cardStateNotice && (
+        <p
+          data-testid="schedule-card-state"
+          className="mb-2 rounded-lg bg-muted/60 px-3 py-2 text-xs leading-5 text-muted-foreground"
+        >
+          {cardStateNotice === "paused"
+            ? "整张定时任务已暂停：日程照常保留，恢复后按规则继续触发。"
+            : "整张定时任务已归档：日程照常保留，但不会触发。"}
+        </p>
+      )}
       <div className="space-y-2">
-        {schedules.length ? (
-          schedules.map((schedule) => (
-            <div key={schedule.id} className="rounded-xl bg-canvas p-3 text-sm">
+        {rows.length ? (
+          rows.map((row) => (
+            <div
+              key={row.id}
+              data-testid="schedule-row"
+              className="rounded-xl bg-canvas p-3 text-sm"
+            >
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="font-semibold text-foreground">
-                    {describeSchedule(schedule)}
-                  </p>
+                  <p className="font-semibold text-foreground">{row.ruleText}</p>
                   <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                    下次 {new Date(schedule.next_trigger_at).toLocaleString()}
-                    {" · "}
-                    {schedule.timezone}
-                    {!schedule.enabled ? " · 已暂停" : ""}
+                    {row.nextTriggerAt
+                      ? `下次 ${new Date(row.nextTriggerAt).toLocaleString()} · `
+                      : ""}
+                    {row.timezone}
+                    {row.disabled ? " · 已停用" : ""}
                   </p>
                 </div>
                 <div className="flex shrink-0 gap-1">
@@ -217,25 +225,20 @@ export function ScheduleEditor({
                     variant="ghost"
                     disabled={save.isPending}
                     onClick={() => {
-                      setEditingID(schedule.id);
+                      setEditingID(row.id);
                     }}
                   >
                     <Pencil className="size-3.5" />
                     编辑
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    disabled={toggle.isPending}
-                    onClick={() => toggle.mutate(schedule)}
-                  >
-                    {schedule.enabled ? "暂停" : "启用"}
                   </Button>
                   <HintTooltip content="删除日程">
                     <Button
                       variant="danger"
                       aria-label="删除日程"
                       disabled={remove.isPending}
-                      onClick={() => remove.mutate(schedule.id)}
+                      onClick={() => {
+                        setDeleteID(row.id);
+                      }}
                     >
                       <Trash2 className="size-4" />
                     </Button>
@@ -268,6 +271,20 @@ export function ScheduleEditor({
           新增日程
         </Button>
       )}
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!open) setDeleteID(null);
+        }}
+        title="删除这条日程？"
+        description="移除后这条日程不再触发，已产生的执行记录仍保留在时间线中，其他日程不受影响。"
+        confirmLabel="确认删除"
+        pending={remove.isPending}
+        onConfirm={() => {
+          if (deleteTarget) remove.mutate(deleteTarget.id);
+        }}
+      />
     </Section>
   );
 }
@@ -300,6 +317,8 @@ function ScheduleForm({
     <form
       noValidate
       onSubmit={handleSubmit((value) => {
+        // 单条日程不再提供启用开关：新建记录默认启用，编辑旧停用规则时沿用原状态，
+        // 避免一次保存把停用的旧规则悄悄启用。
         if (!pending)
           onSave(scheduleFormInput(value, schedule?.enabled ?? true));
       })}
@@ -385,23 +404,6 @@ function ScheduleForm({
       </fieldset>
     </form>
   );
-}
-
-function describeSchedule(schedule: Schedule) {
-  if (schedule.frequency === "interval") {
-    return `每 ${schedule.interval_minutes ?? 5} 分钟`;
-  }
-  const clock = `${String(schedule.hour).padStart(2, "0")}:${String(
-    schedule.minute,
-  ).padStart(2, "0")}`;
-  if (schedule.frequency === "weekly") {
-    const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
-    return `每周${weekdays[schedule.day_of_week ?? 0]} ${clock}`;
-  }
-  if (schedule.frequency === "monthly") {
-    return `每月 ${schedule.day_of_month ?? 1} 日 ${clock}`;
-  }
-  return `每天 ${clock}`;
 }
 
 function showError(error: unknown) {
