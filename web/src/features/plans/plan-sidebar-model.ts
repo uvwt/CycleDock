@@ -416,16 +416,21 @@ export function groupSchedulesByCard(
  * - 无排程：「未设置自动执行时间」；
  * - 全部规则停用：「已停用」（可附带规则）；
  * - 卡片已暂停/已归档：「已暂停」/「已归档」（若配置了规则则附带规则）；
- * - 运行中卡片若存在最近失败，标记 hasFailedAttempt 以便柔和红字提示。
+ * - 运行中卡片若最近一次真实执行失败，标记 hasFailedAttempt 以便柔和红字提示。
  */
 export function buildPlanSidebarSubtitle(
-  card: Pick<Card, "ongoing_state">,
+  card: Pick<Card, "ongoing_state" | "latest_attempt_status">,
   schedules: readonly ScheduleSummaryInput[],
   options: BuildPlanSidebarSubtitleOptions = {},
 ): PlanSidebarSubtitle {
   const { now = new Date(), t = identityTranslate } = options;
   const ongoingState = resolvedOngoingState(card);
-  const summary = summarizePlanSchedules(schedules, { ongoingState, now, t });
+  const summary = summarizePlanSchedules(schedules, {
+    ongoingState,
+    now,
+    t,
+    latestAttemptStatus: card.latest_attempt_status,
+  });
 
   if (ongoingState === "paused" || ongoingState === "archived") {
     const stateLabel =

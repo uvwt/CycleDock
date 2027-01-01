@@ -301,7 +301,7 @@ test("边界场景：部分停用、全部停用、卡片暂停/归档、无规�
     isEmpty: true,
   });
 
-  // 部分停用：忽略停用规则的时间、更早的 next_trigger_at 和失败状态
+  // 部分停用：忽略停用规则的时间与更早的 next_trigger_at
   const partial = summarizePlanSchedules(
     [
       makeSchedule({
@@ -310,7 +310,6 @@ test("边界场景：部分停用、全部停用、卡片暂停/归档、无规�
         hour: 11,
         minute: 0,
         next_trigger_at: localISO(2026, 11, 22, 11, 0),
-        last_attempt_status: "failed",
       }),
       makeSchedule({
         id: "enabled-invalid",
@@ -335,6 +334,7 @@ test("边界场景：部分停用、全部停用、卡片暂停/归档、无规�
   assert.equal(partial.hasFailedAttempt, false);
 
   // 全部停用：不显示“下次”，提示“已停用”
+  // 即使卡片最近一次真实执行失败，停用后也不再提示失败。
   const allDisabled = summarizePlanSchedules(
     [
       makeSchedule({
@@ -343,7 +343,6 @@ test("边界场景：部分停用、全部停用、卡片暂停/归档、无规�
         hour: 9,
         minute: 30,
         next_trigger_at: localISO(2026, 11, 23, 9, 30),
-        last_attempt_status: "failed",
       }),
       makeSchedule({
         id: "off-2",
@@ -353,7 +352,7 @@ test("边界场景：部分停用、全部停用、卡片暂停/归档、无规�
         next_trigger_at: localISO(2026, 11, 22, 19, 0),
       }),
     ],
-    { ongoingState: "active", now },
+    { ongoingState: "active", now, latestAttemptStatus: "failed" },
   );
   assert.equal(allDisabled.rulesText, "每天 09:30、19:00");
   assert.equal(allDisabled.nextTriggerText, null);
@@ -393,7 +392,7 @@ test("边界场景：部分停用、全部停用、卡片暂停/归档、无规�
   assert.equal(archived.nextTriggerText, null);
   assert.equal(archived.statusHint, "已归档");
 
-  // 多条启用规则同时失败：仅返回一次失败标记
+  // 多条启用规则共用同一个失败标记：卡片最近一次真实执行失败时只返回一次 true
   const failed = summarizePlanSchedules(
     [
       makeSchedule({
@@ -401,20 +400,55 @@ test("边界场景：部分停用、全部停用、卡片暂停/归档、无规�
         hour: 8,
         minute: 0,
         next_trigger_at: localISO(2026, 11, 23, 8, 0),
-        last_attempt_status: "failed",
       }),
       makeSchedule({
         id: "f-2",
         hour: 20,
         minute: 0,
         next_trigger_at: localISO(2026, 11, 22, 20, 0),
-        last_attempt_status: "failed",
       }),
     ],
-    { ongoingState: "active", now },
+    { ongoingState: "active", now, latestAttemptStatus: "failed" },
   );
   assert.equal(failed.hasFailedAttempt, true);
   assert.equal(failed.nextTriggerText, "下次 今天 20:00");
+});
+
+test("失败提示只看卡片最近一次真实执行，最新成功即不再显示失败", () => {
+  const now = new Date(2026, 10, 22, 22, 30, 0);
+  // 排程行自己最近一次触发的执行失败过（后端 last_attempt_status 的口径），但卡片其后已有新的真实执行。
+  const schedule = makeSchedule({
+    hour: 22,
+    minute: 0,
+    next_trigger_at: localISO(2026, 11, 23, 22, 0),
+    last_attempt_status: "failed",
+  });
+
+  // 最新一次真实执行成功（比如失败后人工续跑/重试成功）：不再显示「上次执行失败」
+  const recovered = summarizePlanSchedules([schedule], {
+    ongoingState: "active",
+    now,
+    latestAttemptStatus: "completed",
+  });
+  assert.equal(recovered.hasFailedAttempt, false);
+
+  // 最新一次真实执行就是失败：照旧提示
+  const failed = summarizePlanSchedules([schedule], {
+    ongoingState: "active",
+    now,
+    latestAttemptStatus: "failed",
+  });
+  assert.equal(failed.hasFailedAttempt, true);
+
+  // 没有执行记录，或最新一次是被替代/取消/排队中：都不算失败
+  for (const latestAttemptStatus of [undefined, "", "superseded", "cancelled", "queued"]) {
+    const summary = summarizePlanSchedules([schedule], {
+      ongoingState: "active",
+      now,
+      latestAttemptStatus,
+    });
+    assert.equal(summary.hasFailedAttempt, false);
+  }
 });
 
 test("PlanPage 渲染多规则定时卡时每卡仅展示唯一一个「下次」和单次失败提示", () => {
@@ -434,6 +468,7 @@ test("PlanPage 渲染多规则定时卡时每卡仅展示唯一一个「下次�
         description: "",
         ongoing_state: "active",
         health: "warning",
+        latest_attempt_status: "failed",
         created_at: "2026-11-01T00:00:00Z",
         updated_at: "2026-11-22T09:00:00Z",
       },
@@ -459,7 +494,6 @@ test("PlanPage 渲染多规则定时卡时每卡仅展示唯一一个「下次�
         hour: 13,
         minute: 17,
         next_trigger_at: futureA,
-        last_attempt_status: "failed",
       }),
       makeSchedule({
         id: "s2",
@@ -467,7 +501,6 @@ test("PlanPage 渲染多规则定时卡时每卡仅展示唯一一个「下次�
         hour: 20,
         minute: 17,
         next_trigger_at: futureB,
-        last_attempt_status: "failed",
       }),
       makeSchedule({
         id: "s3",
