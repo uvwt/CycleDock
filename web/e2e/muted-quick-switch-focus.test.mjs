@@ -273,35 +273,40 @@ test("定位人工回复时首次已读只读到该回复序号，停留翻旧�
   );
 });
 
-test("快速切换点击静音未读卡优先定位人工轮次回复，不被最近本人发言覆盖", () => {
-  const mutedUnread = makeCard({
+test("同卡本人发言、人工未读与后续定时报告并存，各入口独立定位", () => {
+  const card = makeCard({
+    unread: true,
+    current_attempt_status: "running",
+    current_attempt_turn_source: "schedule",
     unread_human_reply_event_id: "evt-human-reply",
     unread_human_reply_sequence: 5,
     latest_message_sequence: 8,
   });
-  const recentFocus = { eventID: "evt-human-comment", sequence: 4 };
-  assert.deepEqual(
-    resolveQuickSwitcherFocusMessage(mutedUnread, recentFocus),
-    { eventID: "evt-human-reply", sequence: 5, readThroughSequence: 5 },
-  );
-
-  const nonMutedUnread = makeCard({
-    notifications_muted: false,
-    unread: true,
+  const recent = { eventID: "evt-human-comment", sequence: 4 };
+  assert.deepEqual(resolveQuickSwitcherFocusMessage("recent", card, recent), recent);
+  assert.equal(resolveQuickSwitcherFocusMessage("recent", card, null), undefined);
+  assert.deepEqual(resolveQuickSwitcherFocusMessage("focus", card, recent), {
+    eventID: "evt-human-reply", sequence: 5, readThroughSequence: 5,
   });
-  assert.deepEqual(
-    resolveQuickSwitcherFocusMessage(nonMutedUnread, recentFocus),
-    recentFocus,
-  );
+  for (const tab of ["discussion", "ongoing", "todo", "working", "review", "done"]) {
+    assert.equal(resolveQuickSwitcherFocusMessage(tab, card, recent), undefined, tab);
+  }
+});
 
-  const mutedRunning = makeCard({
-    current_attempt_status: "running",
-    current_attempt_turn_source: "human",
-    unread_human_reply_event_id: "evt-human-reply",
-    unread_human_reply_sequence: 5,
-  });
-  assert.deepEqual(
-    resolveQuickSwitcherFocusMessage(mutedRunning, recentFocus),
-    recentFocus,
-  );
+test("非免打扰未读、人工运行和待审批不借用最近或人工未读定位", () => {
+  const recent = { eventID: "evt-human-comment", sequence: 4 };
+  for (const override of [
+    { notifications_muted: false },
+    { current_attempt_status: "running", current_attempt_turn_source: "human" },
+    { pending_tool_approval_count: 1 },
+  ]) {
+    const card = makeCard({
+      unread: true,
+      unread_human_reply_event_id: "evt-human-reply",
+      unread_human_reply_sequence: 5,
+      ...override,
+    });
+    assert.equal(resolveQuickSwitcherFocusMessage("focus", card, recent), undefined);
+    assert.deepEqual(resolveQuickSwitcherFocusMessage("recent", card, recent), recent);
+  }
 });

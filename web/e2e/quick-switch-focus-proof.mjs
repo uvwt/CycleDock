@@ -1,5 +1,7 @@
 // 手动视觉/交互回归证据：验证免打扰卡在首页焦点、快速切换和人工回复定位中的表现。
 // 用法：node e2e/quick-switch-focus-proof.mjs（需先 npm run build；脚本自行启动隔离 mock）。
+import assert from "node:assert/strict";
+import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -10,7 +12,7 @@ const WEB = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CHROME =
   process.env.CHROME ||
   `${process.env.HOME}/.cache/ms-playwright/chromium-1260/chrome-linux64/chrome`;
-const OUT = resolve(WEB, "browser-proof");
+const OUT = resolve(WEB, process.env.PROOF_OUT || "browser-proof");
 mkdirSync(OUT, { recursive: true });
 
 const PORT = Number(process.env.MOCK_PORT || 4198);
@@ -81,9 +83,8 @@ const send = (method, params = {}, sessionId) =>
     ws.send(JSON.stringify({ id, method, params, sessionId }));
   });
 
-async function runViewport(name, width, height, mobile) {
-  const mock = await startMock();
-  const { targetId } = await send("Target.createTarget", { url: "about:blank" });
+async function runEntry(name, width, height, mobile, tab, browserContextId) {
+  const { targetId } = await send("Target.createTarget", { url: "about:blank", browserContextId });
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
   await send("Page.enable", {}, sessionId);
   await send("Runtime.enable", {}, sessionId);
@@ -157,7 +158,7 @@ async function runViewport(name, width, height, mobile) {
   for (const chip of ["1 待确认", "2 运行中", "1 未读", "1 置顶"]) {
     if (!initialFocusText.includes(chip)) throw new Error(`${name} 焦点统计缺少「${chip}」: ${initialFocusText}`);
   }
-  await shot(`muted-quick-switch-focus-${name}-home.png`);
+  if (tab === "focus") await shot(`muted-quick-switch-focus-${name}-home.png`);
 
   // 打开快速切换弹窗。
   const opened = await evaluate(`(() => {
@@ -181,39 +182,59 @@ async function runViewport(name, width, height, mobile) {
   for (const id of ["muted-human-queued", "muted-auto-running", "muted-working-only", "muted-auto-unread"]) {
     if (switcherState.rows.includes(id)) throw new Error(`${name} 快速切换焦点不应包含 ${id}: ${JSON.stringify(switcherState)}`);
   }
-  await shot(`muted-quick-switch-focus-${name}-switcher.png`);
-
-  // 点击人工回复未读卡，应跳到对应人工轮次回复（而非最新自动报告）。
-  const clicked = await evaluate(`(() => {
-    const row = document.querySelector('[data-switcher-card-row="muted-human-unread"]');
-    if (!row) return false;
-    row.click();
-    return true;
-  })()`);
-  if (!clicked) throw new Error(`${name} 未找到人工未读卡行`);
+  const readDetail = `fetch('/api/v1/cards/muted-human-unread').then((r) => r.json())`;
+  const initial = await evaluate(readDetail);
+  assert.equal(initial.card.last_read_message_sequence, 2);
+  assert.equal(initial.card.unread_human_reply_event_id, "evt-proof-human-reply");
+  assert.equal(initial.card.unread_human_reply_sequence, 5);
+  assert.equal(initial.card.latest_message_sequence, 8);
+  assert.equal(initial.card.unread, true);
+  const row = `document.querySelector('[data-switcher-card-row="muted-human-unread"]')`;
+  await evaluate(`document.querySelector('[data-switcher-tab="${tab}"]').click()`);
+  await waitFor(`!!document.querySelector('[data-switcher-tab="${tab}"][data-state="active"]')`);
+  await waitFor(`!!${row}`);
+  if (tab === "recent") await waitFor(`${row}?.innerText.includes('人工追问')`);
+  if (tab === "focus") await shot(`muted-quick-switch-focus-${name}-switcher.png`);
+  await evaluate(`${row}.click()`);
   await waitFor(`location.pathname.endsWith('/muted-human-unread')`);
-  await waitFor(`!!document.querySelector('[data-event-id="evt-proof-human-reply"]')`);
-  await sleep(1800);
-  const located = await evaluate(`(() => {
-    const el = document.querySelector('[data-event-id="evt-proof-human-reply"]');
-    const rect = el.getBoundingClientRect();
-    const auto = document.querySelector('[data-event-id="evt-proof-auto-new"]');
-    return {
-      path: location.pathname,
-      text: el.innerText,
-      visible: rect.top >= 0 && rect.bottom <= window.innerHeight,
-      top: Math.round(rect.top),
-      autoExists: !!auto,
-      bodyHasAuto: document.body.innerText.includes('系统触发的后续新消息'),
-    };
-  })()`);
-  if (!located.visible) throw new Error(`${name} 人工回复未滚动到可视区域: ${JSON.stringify(located)}`);
-  if (!located.text.includes("磁盘还剩 18%")) throw new Error(`${name} 定位事件不是人工回复: ${JSON.stringify(located)}`);
-  if (!located.autoExists) throw new Error(`${name} 后续自动消息不存在: ${JSON.stringify(located)}`);
+  await waitFor(`!!document.querySelector('[data-event-id="evt-proof-auto-run"]')`);
+
+  // 短会话中两条消息可能同时可见，必须断言滚动后实际高亮的 DOM 节点。
+  async function checkLanding() {
+    await waitFor(`!!document.querySelector('.quote-jump-highlight')`, 4000);
+    await sleep(600);
+    const target = await evaluate(`(() => {
+      const el = document.querySelector('.quote-jump-highlight');
+      const rect = el.getBoundingClientRect();
+      return {
+        id: el.dataset.eventId,
+        text: el.innerText,
+        visible: rect.top >= 0 && rect.bottom <= innerHeight && rect.height > 0 &&
+          el.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)),
+      };
+    })()`);
+    const recent = tab === "recent";
+    assert.equal(target.id, recent ? "evt-proof-human-request" : "evt-proof-human-reply", `${name} ${tab} 实际落点 ${target.id}`);
+    assert.ok(target.text.includes(recent ? "人工追问" : "磁盘还剩 18%"));
+    assert.ok(target.visible, `${name} ${tab} 落点不可见`);
+    return target;
+  }
+  if (tab === "working") {
+    await sleep(800);
+    assert.equal(await evaluate(`!!history.state?.usr?.focusMessage || !!document.querySelector('.quote-jump-highlight')`), false);
+    assert.equal((await evaluate(readDetail)).card.last_read_message_sequence, 8);
+    return { tab, direct: true };
+  }
+  const located = await checkLanding();
+  if (tab === "recent") {
+    await shot(`muted-quick-switch-focus-${name}-recent.png`);
+    assert.equal((await evaluate(readDetail)).card.last_read_message_sequence, 8);
+    return { tab, located };
+  }
   await shot(`muted-quick-switch-focus-${name}-located.png`);
 
   // 服务端标已读只应推进到人工回复序号 5，后续自动消息仍未读且仍存在。
-  const detail = await evaluate(`fetch('/api/v1/cards/muted-human-unread').then((r) => r.json())`);
+  const detail = await evaluate(readDetail);
   const card = detail.card || detail;
   if (card.last_read_message_sequence !== 5) throw new Error(`${name} 已读游标应停在 5，实际 ${card.last_read_message_sequence}`);
   if (card.unread !== true) throw new Error(`${name} 后续自动消息应保持 unread=true: ${JSON.stringify(card)}`);
@@ -226,15 +247,8 @@ async function runViewport(name, width, height, mobile) {
   await send("Page.reload", { ignoreCache: true }, sessionId);
   await waitFor('document.readyState === "complete"');
   await waitFor(`!!document.querySelector('[data-event-id="evt-proof-human-reply"]')`);
-  await sleep(1800);
-  const reloadLocated = await evaluate(`(() => {
-    const el = document.querySelector('[data-event-id="evt-proof-human-reply"]');
-    const rect = el.getBoundingClientRect();
-    return { path: location.pathname, visible: rect.top >= 0 && rect.bottom <= window.innerHeight, text: el.innerText };
-  })()`);
-  if (!reloadLocated.visible || !reloadLocated.text.includes("磁盘还剩 18%")) {
-    throw new Error(`${name} 刷新后未重新定位人工回复: ${JSON.stringify(reloadLocated)}`);
-  }
+  const reloadLocated = await checkLanding();
+  assert.equal((await evaluate(readDetail)).card.last_read_message_sequence, 5);
   await shot(`muted-quick-switch-focus-${name}-reload-located.png`);
 
   // 刷新回首页：应从服务端状态得出人工回复已读，仅剩自动未读时不再占焦点。
@@ -254,6 +268,11 @@ async function runViewport(name, width, height, mobile) {
   }
   await shot(`muted-quick-switch-focus-${name}-after-read.png`);
 
+  await evaluate(`window.dispatchEvent(new CustomEvent('cycledock:open-quick-switcher'))`);
+  await waitFor(`!!document.querySelector('[data-switcher-tab="focus"][data-state="active"]')`);
+  await waitFor(`!!document.querySelector('[data-switcher-card-row="muted-human-running"]')`);
+  assert.equal(await evaluate(`!!${row}`), false, "仅余自动未读时应退出快速切换焦点");
+
   const result = {
     name,
     viewport: { width, height, mobile },
@@ -270,10 +289,27 @@ async function runViewport(name, width, height, mobile) {
       timelineCount: detail.timeline?.length,
     },
   };
-  await send("Page.close", {}, sessionId).catch(() => {});
-  mock.kill("SIGKILL");
-  await sleep(300);
   return result;
+}
+
+async function runViewport(name, width, height, mobile) {
+  const results = {};
+  // 每次点击使用相同初始数据的新服务和新浏览器上下文，不继承上次的已读游标或缓存。
+  for (const tab of ["recent", "focus", "working"]) {
+    const { browserContextId } = await send("Target.createBrowserContext");
+    const mock = await startMock();
+    try {
+      results[tab] = await runEntry(name, width, height, mobile, tab, browserContextId);
+      console.error(name, tab, results[tab].located?.id ?? "direct");
+    } finally {
+      if (mock.exitCode === null && mock.signalCode === null) {
+        mock.kill();
+        await once(mock, "exit");
+      }
+      await send("Target.disposeBrowserContext", { browserContextId });
+    }
+  }
+  return results;
 }
 
 try {

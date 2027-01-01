@@ -1,4 +1,6 @@
 import type { Card, CardKind } from "../api/types.ts";
+import type { RecentChatFocus } from "./quick-switcher-recent";
+import type { SwitcherTab } from "./quick-switcher-tabs";
 
 // 卡片状态点：answering 绿色呼吸点、approval 橙色点、critical 红色点、warning 琥珀黄点、unread 蓝点。
 // 同一张卡片同时满足多种状态时，按 实时运行 > 等待人工确认 > 巡检异常 > 巡检需留意 > 未读 优先展示。
@@ -140,19 +142,20 @@ export function buildMutedHumanReplyFocus(
   return { eventID, sequence, readThroughSequence: sequence };
 }
 
-// 快速切换点击卡片时决定要定位的消息：免打扰卡的人工未读回复优先于「最近」里本人发言定位，
-// 确保即使人工回复后又出现自动运行/新报告，仍能跳到该人工轮次的未读回复。
+// 定位意图由入口决定。同一张卡既有本人发言又有人工未读时，两种定位不能互相兜底。
 export function resolveQuickSwitcherFocusMessage(
+  tab: SwitcherTab,
   card: FocusCardFields & Pick<Card, "todo_state">,
-  recentFocus: CardFocusMessage | null | undefined,
+  recentFocus: RecentChatFocus | null,
   isActive: boolean = false,
   activeAttemptStatus?: string,
 ): CardFocusMessage | undefined {
-  if (getCardFocusReason(card, isActive, activeAttemptStatus) === "unread") {
-    const mutedFocus = buildMutedHumanReplyFocus(card);
-    if (mutedFocus) return mutedFocus;
+  if (tab === "recent") return recentFocus ?? undefined;
+  if (tab !== "focus") return undefined;
+  if (getCardFocusReason(card, isActive, activeAttemptStatus) !== "unread") {
+    return undefined;
   }
-  return recentFocus ?? undefined;
+  return buildMutedHumanReplyFocus(card) ?? undefined;
 }
 
 export function getCardVisualStatus(

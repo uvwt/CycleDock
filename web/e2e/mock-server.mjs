@@ -2380,6 +2380,17 @@ http
           });
         }
         if (route === "/me") return data(res, session);
+        if (process.env.MUTED_FOCUS_PROOF === "1" && route === `/projects/${project.id}/recent-chats`) {
+          const cardID = "muted-human-unread";
+          const last = events[cardID].findLast((event) => event.actor_kind === "human");
+          return data(res, [{
+            card_id: cardID,
+            message_id: last.id,
+            sequence: last.sequence,
+            preview: last.content,
+            occurred_at: last.created_at,
+          }]);
+        }
         if (route === "/workspaces" && req.method === "GET")
           return data(res, workspaces);
         const workspaceSwitch = route.match(/^\/workspaces\/([^/]+)\/switch$/);
