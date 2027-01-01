@@ -179,6 +179,14 @@ export const api = {
     ),
   projectOverview: (project: string) =>
     request<ProjectOverview>(`/projects/${project}/overview`),
+  // 工作台「刷新」的显式写入口：只受理一次生成请求，不等待模型返回；
+  // 只读的 projectOverview 永远不触发生成。
+  refreshProjectOverview: (project: string) =>
+    request<{ status: "started" | "in_flight" }>(
+      `/projects/${project}/overview/refresh`,
+      "POST",
+      {},
+    ),
   projectSchedules: (project: string) =>
     request<ProjectSchedule[]>(`/projects/${project}/schedules`),
   activityAgents: (project: string) =>
@@ -272,6 +280,13 @@ export const api = {
       unread: boolean;
       marked_unread: boolean;
     }>(`/cards/${id}/read`, "POST", {}),
+  // 批量已读走一次请求：后端在同一语句里完成整批 upsert，返回真正发生变化的卡片数量。
+  markCardsRead: (projectID: string, cardIDs: readonly string[]) =>
+    request<{ updated_count: number; updated_card_ids: string[] }>(
+      `/projects/${projectID}/cards/read`,
+      "POST",
+      { card_ids: cardIDs },
+    ),
   markCardUnread: (id: string) =>
     request<{
       last_read_message_sequence: number;

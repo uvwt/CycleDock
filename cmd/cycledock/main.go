@@ -259,39 +259,6 @@ func main() {
 	channelManager.SetAttachmentsService(attachmentsService)
 	channelDispatcher := channels.NewDispatcher(dataStore, channelManager, logger, publicURL)
 
-	apiServer := httpapi.New(pool, dataStore, authService, httpapi.Config{
-		SecureCookie:        secureCookie,
-		WebDir:              os.Getenv("WEB_DIR"),
-		PublicURL:           publicURL,
-		Logger:              logger,
-		OAuth:               oauthService,
-		NexusDock:           nexusDockService,
-		Attachments:         attachmentsService,
-		MCP:                 mcpHandlers.MCP,
-		MCPMetadata:         mcpHandlers.ProtectedResourceMetadata,
-		ModelAuth:           modelAuthService,
-		ModelClient:         modelClient,
-		Live:                live,
-		Push:                pushSender,
-		ChannelManager:      channelManager,
-		WebSearch:           webSearchService,
-		DisableBuiltInAgent: !builtInAgentEnabled,
-	})
-
-	server := &http.Server{
-		Addr:              envOr("HTTP_ADDR", ":8080"),
-		Handler:           apiServer.Handler(),
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	go attachmentsService.RunBackgroundCleanup(ctx)
-	if err := channelManager.Start(ctx); err != nil {
-		logger.Warn("start remote channels manager failed", "error", err)
-	}
-	defer channelManager.Stop()
-	go channelDispatcher.Run(ctx, 0, live)
 	artifactService := agentartifact.NewPostgresService(pool)
 	dispatcher := agent.NewDispatcher(dataStore, modelClient, logger, agent.DispatcherConfig{
 		DisableBuiltInAgent:       !builtInAgentEnabled,
@@ -311,6 +278,41 @@ func main() {
 			FallbackDiscussionID: stalledTodoFallbackDiscussionID,
 		},
 	})
+
+	apiServer := httpapi.New(pool, dataStore, authService, httpapi.Config{
+		SecureCookie:        secureCookie,
+		WebDir:              os.Getenv("WEB_DIR"),
+		PublicURL:           publicURL,
+		Logger:              logger,
+		OAuth:               oauthService,
+		NexusDock:           nexusDockService,
+		Attachments:         attachmentsService,
+		MCP:                 mcpHandlers.MCP,
+		MCPMetadata:         mcpHandlers.ProtectedResourceMetadata,
+		ModelAuth:           modelAuthService,
+		ModelClient:         modelClient,
+		Live:                live,
+		Push:                pushSender,
+		ChannelManager:      channelManager,
+		WebSearch:           webSearchService,
+		OverviewRefresh:     dispatcher,
+		DisableBuiltInAgent: !builtInAgentEnabled,
+	})
+
+	server := &http.Server{
+		Addr:              envOr("HTTP_ADDR", ":8080"),
+		Handler:           apiServer.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	go attachmentsService.RunBackgroundCleanup(ctx)
+	if err := channelManager.Start(ctx); err != nil {
+		logger.Warn("start remote channels manager failed", "error", err)
+	}
+	defer channelManager.Stop()
+	go channelDispatcher.Run(ctx, 0, live)
 	dataStore.SetWorkReadyNotifier(dispatcher.Wake)
 	dataStore.SetWorkspaceChangedNotifier(live.NotifyWorkspace)
 	retentionCleaner := retention.NewCleaner(pool, retentionCfg, logger)

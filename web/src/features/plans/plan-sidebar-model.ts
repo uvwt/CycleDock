@@ -5,7 +5,7 @@ import {
   type CardFocusReason,
   type CardVisualStatus,
 } from "../../shared/lib/card-focus";
-import { isCardUnread } from "../../shared/lib/card-read-state";
+import { getUnreadCardIDs, isCardUnread } from "../../shared/lib/card-read-state";
 import {
   summarizePlanSchedules,
   type ScheduleSummaryInput,
@@ -189,13 +189,7 @@ export function getUnreadPlanCardIDs(
   cards: readonly Pick<Card, "id" | "unread" | "marked_unread">[],
   activeCardID?: string,
 ): string[] {
-  const ids: string[] = [];
-  for (const card of cards) {
-    if (isPlanCardUnread(card, activeCardID)) {
-      ids.push(card.id);
-    }
-  }
-  return ids;
+  return getUnreadCardIDs(cards, activeCardID);
 }
 
 // 正在执行优先于未读，普通未读优先于免打扰未读，最后为空闲。

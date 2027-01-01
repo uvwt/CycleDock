@@ -13,12 +13,13 @@ export const loadOverviewPage = () =>
 
 // 按路径提前拉取对应路由分包，使首屏身份校验（/api/v1/me）与页面 JS 下载并行执行。
 export function preloadRouteForPathname(pathname: string) {
-  if (pathname === "/" || pathname.startsWith("/overview")) {
-    void loadOverviewPage();
+  // 根路由默认落到新建会话首页，预加载必须与之一致，避免先拉概要分包再跳走。
+  if (pathname === "/" || pathname === "/chat" || pathname === "/chat/") {
+    void loadChatHome();
     return;
   }
-  if (pathname === "/chat" || pathname === "/chat/") {
-    void loadChatHome();
+  if (pathname.startsWith("/overview")) {
+    void loadOverviewPage();
     return;
   }
   if (

@@ -280,8 +280,10 @@ func TestRenderProgramLayoutDiffersAcrossScenarios(t *testing.T) {
 	if len(sectionByComponent(allHealthy, ComponentCheckinBoard)) != 1 || len(sectionByComponent(allHealthy, ComponentRoutineList)) != 1 {
 		t.Fatalf("all-healthy layout missing board/routine: %v", sectionTitles(allHealthy))
 	}
-	if !strings.Contains(allHealthy.Summary, "当前没有需要你处理的异常或确认事项") {
-		t.Fatalf("unexpected all-healthy summary: %q", allHealthy.Summary)
+	// 没有 AI 概览时摘要留空：不拿计数拼一段「当前没有需要你处理的…」冒充 AI 结论，
+	// 由页面按 state 说明还在等待生成，真实数字仍然由 counts 与条目给出。
+	if allHealthy.Summary != "" || allHealthy.SummarySource != SummarySourceProgram {
+		t.Fatalf("program fallback must not invent a summary paragraph: %+v", allHealthy)
 	}
 
 	// 2. 只有一个异常。
@@ -297,8 +299,8 @@ func TestRenderProgramLayoutDiffersAcrossScenarios(t *testing.T) {
 		alertSections[0].Items[0].Status != StatusCritical || alertSections[0].Emphasis != EmphasisPrimary {
 		t.Fatalf("single alert layout wrong: %+v", alertSections)
 	}
-	if !strings.Contains(single.Summary, "1 项巡检异常待处理") {
-		t.Fatalf("unexpected single-alert summary: %q", single.Summary)
+	if single.Summary != "" {
+		t.Fatalf("single-alert fallback must not invent a summary paragraph: %q", single.Summary)
 	}
 
 	// 3. 多异常、待审核与待确认并存：优先级分组且全部列出。
@@ -347,8 +349,8 @@ func TestRenderProgramLayoutDiffersAcrossScenarios(t *testing.T) {
 	if mixed.Counts.Running != 1 || mixed.Counts.AttentionTotal != 1 {
 		t.Fatalf("running must not inflate attention count: %+v", mixed.Counts)
 	}
-	if !strings.Contains(mixed.Summary, "1 项巡检异常待处理") || !strings.Contains(mixed.Summary, "1 项任务正在运行") {
-		t.Fatalf("unexpected mixed summary: %q", mixed.Summary)
+	if mixed.Summary != "" {
+		t.Fatalf("mixed fallback must not invent a summary paragraph: %q", mixed.Summary)
 	}
 	for _, item := range mixed.Items {
 		if item.CardID == runningCard.ID.String() {
@@ -361,8 +363,8 @@ func TestRenderProgramLayoutDiffersAcrossScenarios(t *testing.T) {
 	if empty.Counts.AttentionTotal != 0 || empty.Counts.Running != 0 || len(allSectionItems(empty)) != 0 {
 		t.Fatalf("empty project must have no items: %+v", empty)
 	}
-	if empty.Summary != "当前没有需要你处理的异常或确认事项。" {
-		t.Fatalf("empty summary wrong: %q", empty.Summary)
+	if empty.Summary != "" {
+		t.Fatalf("empty project must not get an invented summary paragraph: %q", empty.Summary)
 	}
 	if titles := sectionTitles(empty); len(titles) != 2 || titles[0] != "summary:概要" || titles[1] != "stat_strip:实时计数" {
 		t.Fatalf("empty layout wrong: %v", titles)
@@ -615,17 +617,23 @@ func TestFakeModelOrchestrationVariesLayoutByScenarioAndIsStable(t *testing.T) {
 		t.Fatalf("identical inputs must render identically")
 	}
 
-	// 真实状态变化后即使模型文案还是旧的，也不能覆盖程序真相：状态改变导致指纹变化 → AI 摘要与布局撤下。
+	// 真实状态变化后仍然展示上一版 AI 概览（不再闪回程序默认布局），但计数、条目与状态
+	// 一律按当前事实重算：旧文案不能覆盖程序真相，已恢复的巡检也不再显示成异常。
 	recovered := alert
 	recovered.Health = "healthy"
 	recovered.LastCheckinAt = now.Add(-time.Minute)
 	changedSource := newSource(healthy, recovered, approval)
-	changedView := Render(changedSource, snapshotFor(t, source, firstStored, now.Add(-time.Minute)), true, now)
-	if changedView.State != StateOutdated || changedView.SummarySource != SummarySourceProgram || changedView.Layout.Source != LayoutSourceProgram {
-		t.Fatalf("state change must retire stale AI orchestration: %+v", changedView)
+	previousSnapshot := snapshotFor(t, source, firstStored, now.Add(-time.Minute))
+	changedView := Render(changedSource, previousSnapshot, true, now)
+	if changedView.State != StateOutdated || changedView.SummarySource != SummarySourceAI || changedView.Layout.Source != LayoutSourceAI {
+		t.Fatalf("changed facts must keep showing the previous AI overview: %+v", changedView)
 	}
-	if changedView.Summary == firstStored.Summary || strings.Contains(changedView.Summary, "有 2 项") {
-		t.Fatalf("stale AI summary must not override new facts: %q", changedView.Summary)
+	if changedView.Summary != firstStored.Summary {
+		t.Fatalf("previous AI summary must stay on screen until a new one is saved: %q", changedView.Summary)
+	}
+	// 上一版必须带着它真实的生成时间出现，不能把旧判断说成刚刚生成。
+	if changedView.GeneratedAt == nil || !changedView.GeneratedAt.Equal(previousSnapshot.GeneratedAt) {
+		t.Fatalf("previous AI overview must expose its real generated_at: %+v", changedView.GeneratedAt)
 	}
 	if changedView.Counts.Critical != 0 {
 		t.Fatalf("recovered checkin must not stay critical: %+v", changedView.Counts)
@@ -776,7 +784,7 @@ func TestRenderStatesGeneratingFailedNoModelOutdated(t *testing.T) {
 		t.Fatalf("unexpected generating state: %+v", generating)
 	}
 
-	// 失败退避：记录错误码，仍展示程序事实。
+	// 失败退避：从没成功过的快照没有可展示的 AI 概览，摘要必须留空而不是拼计数总述。
 	failed := snapshotFor(t, source, stored, now.Add(-time.Hour))
 	failed.ComputedFingerprint = "old"
 	failed.Summary = ""
@@ -788,23 +796,36 @@ func TestRenderStatesGeneratingFailedNoModelOutdated(t *testing.T) {
 	if failedView.State != StateFailed || failedView.ErrorCode != "invalid_output" || failedView.Refreshing {
 		t.Fatalf("unexpected failed state: %+v", failedView)
 	}
-	if failedView.GeneratedAt != nil || failedView.SummarySource != SummarySourceProgram {
-		t.Fatalf("failed state must not present stale generated content: %+v", failedView)
+	if failedView.GeneratedAt != nil || failedView.SummarySource != SummarySourceProgram || failedView.Summary != "" {
+		t.Fatalf("failed state must not present stale or invented summary content: %+v", failedView)
+	}
+	if failedView.Counts.Critical != 1 || len(failedView.Items) != 1 {
+		t.Fatalf("failed state must still expose live facts: %+v", failedView)
 	}
 
-	// 过期：旧指纹摘要不再展示，由程序事实接管并在刷新中。
+	// 过期：上一版 AI 概览继续展示，并带着它真实的生成时间；计数仍按当前事实重算。
 	outdatedSnapshot := snapshotFor(t, source, stored, now.Add(-time.Hour))
 	changed := alert
 	changed.PendingApprovals = 1
 	outdated := Render(withCards(source, changed), outdatedSnapshot, true, now)
-	if outdated.State != StateOutdated || !outdated.Refreshing || outdated.SummarySource != SummarySourceProgram || outdated.Layout.Source != LayoutSourceProgram {
+	if outdated.State != StateOutdated || !outdated.Refreshing || outdated.SummarySource != SummarySourceAI {
 		t.Fatalf("unexpected outdated state: %+v", outdated)
 	}
-	if strings.Contains(outdated.Summary, "上次结论") {
-		t.Fatalf("outdated summary leaked: %q", outdated.Summary)
+	if outdated.Summary != "上次结论" {
+		t.Fatalf("previous AI summary must stay visible while facts changed: %q", outdated.Summary)
+	}
+	if outdated.GeneratedAt == nil || !outdated.GeneratedAt.Equal(outdatedSnapshot.GeneratedAt) {
+		t.Fatalf("outdated view must expose the real generated_at of the shown AI overview: %+v", outdated.GeneratedAt)
 	}
 	if outdated.Counts.PendingApprovals != 1 || outdated.Counts.Critical != 1 {
 		t.Fatalf("outdated view must expose live facts: %+v", outdated.Counts)
+	}
+
+	// 未配置模型：上一版 AI 概览同样不闪回程序布局，只是不再刷新。
+	noModelWithPrevious := Render(source, outdatedSnapshot, false, now)
+	if noModelWithPrevious.State != StateNoModel || noModelWithPrevious.SummarySource != SummarySourceAI ||
+		noModelWithPrevious.Summary != "上次结论" {
+		t.Fatalf("no-model state must keep the previous AI overview instead of dropping it: %+v", noModelWithPrevious)
 	}
 }
 
@@ -907,5 +928,97 @@ func TestBuildModelInputBoundariesAndPromptInjectionContainment(t *testing.T) {
 	encoded := mustJSONNoT(schema)
 	if strings.Contains(encoded, "html") || strings.Contains(encoded, "url") {
 		t.Fatalf("schema must not expose html/url fields: %s", encoded)
+	}
+}
+
+// 上一版版式是快照：事实解除、卡片重开、消息条目被事实条目取代之后，
+// 里面的 item_ids 可能已经不在本次候选集合内。模型会被提示“沿用上一版”，
+// 照抄失效 ID 就会让整份输出被严格校验拒掉（线上表现是 item_unknown，整次生成白跑）。
+// 这里锁定两点：回喂给模型的参考只含本次可引用的 ID；解析校验一条都不放宽。
+func TestBuildModelInputSanitizesStalePreviousLayoutReferences(t *testing.T) {
+	now := time.Date(2026, 12, 20, 2, 40, 0, 0, time.UTC)
+	alert := newCard("ongoing", "active", "磁盘巡检")
+	alert.Health = "critical"
+	alert.LastCheckinAt = now.Add(-time.Hour)
+	discussion := newCard("discussion", "active", "首页方案讨论")
+	discussion.Messages = []store.OverviewMessage{{
+		EventID: uuid.New(), Sequence: 3, AuthorKind: "human", AuthorName: "人", Content: "什么时候上线？",
+	}}
+	source := newSource(alert, discussion)
+	facts := BuildFacts(source)
+
+	base := BuildModelInput(source, facts, Stored{}, now)
+	if len(base.Items) < 2 {
+		t.Fatalf("expected factual candidates, got %+v", base.Items)
+	}
+	validA, validB := base.Items[0].ItemID, base.Items[1].ItemID
+	staleMessage := idPrefixMessage + uuid.New().String()
+	staleCheckin := idPrefixCheckin + uuid.New().String()
+
+	previous := Stored{
+		Summary: "上次结论",
+		Intro:   "上次导语",
+		Sections: []LayoutSection{
+			{Component: "attention_list", Title: "先处理这些", ItemIDs: []string{staleMessage, validA}},
+			{Component: "running_list", Title: "正在执行", ItemIDs: []string{staleCheckin}},
+			{Component: "stat_strip", Title: "实时计数"},
+			{Component: "timeline", Title: "今天的进展", ItemIDs: []string{validB}},
+		},
+		Aside: []LayoutSection{{Component: "aside_note", Title: "右栏提示", ItemIDs: []string{staleMessage}}},
+	}
+
+	input := BuildModelInput(source, facts, previous, now)
+	if len(input.PreviousSections) != 3 {
+		t.Fatalf("expected 3 surviving previous sections, got %+v", input.PreviousSections)
+	}
+	if ids := input.PreviousSections[0].ItemIDs; len(ids) != 1 || ids[0] != validA {
+		t.Fatalf("stale message reference must be dropped, kept: %+v", ids)
+	}
+	if input.PreviousSections[1].Component != "stat_strip" || len(input.PreviousSections[1].ItemIDs) != 0 {
+		t.Fatalf("block whose items all went stale must be dropped: %+v", input.PreviousSections[1])
+	}
+	if input.PreviousAside != nil {
+		t.Fatalf("aside referencing only stale ids must be dropped: %+v", input.PreviousAside)
+	}
+	// 参考上下文里再也不该出现失效 ID。
+	encoded := mustJSONNoT(input)
+	if strings.Contains(encoded, staleMessage) || strings.Contains(encoded, staleCheckin) {
+		t.Fatalf("stale references leaked into model input: %s", encoded)
+	}
+	// 原始快照不被就地改写（下一步还要用它判断指纹与展示）。
+	if len(previous.Sections[0].ItemIDs) != 2 || previous.Aside[0].ItemIDs[0] != staleMessage {
+		t.Fatalf("previous stored layout must not be mutated: %+v", previous)
+	}
+
+	// 校验不放宽，且两类失败点仍分得开：
+	// 区块引用失效 ID → layout_field；items 里改写失效 ID → item_unknown（线上 20:41 就是后者）。
+	rawSection := mustJSON(t, map[string]any{
+		"summary":       "概览",
+		"items":         []any{},
+		"routine_notes": []any{},
+		"sections": []any{
+			map[string]any{"component": "attention_list", "title": "先处理这些", "emphasis": "primary", "item_ids": []string{staleMessage}},
+		},
+	})
+	if _, err := ParseModelOutput(rawSection, source, facts); err == nil || ParseFailureKindOf(err) != ParseFailureLayoutField {
+		t.Fatalf("stale section reference must be rejected as layout_field, got %v", err)
+	}
+	rawItems := mustJSON(t, map[string]any{
+		"summary": "概览",
+		"items": []any{
+			map[string]any{"item_id": staleMessage, "title": "旧消息改写", "next_step": "等下一条消息"},
+		},
+		"routine_notes": []any{},
+		"sections": []any{
+			map[string]any{"component": "stat_strip", "title": "实时计数"},
+		},
+	})
+	if _, err := ParseModelOutput(rawItems, source, facts); err == nil || ParseFailureKindOf(err) != ParseFailureItemUnknown {
+		t.Fatalf("stale item rewrite must be rejected as item_unknown, got %v", err)
+	}
+
+	again := BuildModelInput(source, facts, previous, now)
+	if !reflect.DeepEqual(input, again) {
+		t.Fatalf("sanitized previous context must be stable across builds")
 	}
 }

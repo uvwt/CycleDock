@@ -90,6 +90,20 @@ func newOverviewModelServer(t *testing.T, probe *overviewModelProbe) *httptest.S
 		delay := probe.delay
 		probe.mu.Unlock()
 
+		if mode == "cut" {
+			// 模拟上游在生成中途把连接掐断（只读半截就 EOF）：
+			// 这类失败在公开摘要与日志里都必须能归因，不能退化成通用失败。
+			if hijacker, ok := w.(http.Hijacker); ok {
+				conn, _, err := hijacker.Hijack()
+				if err == nil {
+					_ = conn.Close()
+					return
+				}
+			}
+			http.Error(w, "cut", http.StatusBadGateway)
+			return
+		}
+
 		if delay > 0 {
 			// 模拟上游长生成：能否在预算内返回取决于调用方给的超时。
 			time.Sleep(delay)
@@ -101,6 +115,8 @@ func newOverviewModelServer(t *testing.T, probe *overviewModelProbe) *httptest.S
 			http.Error(w, `{"error":{"message":"upstream exploded"}}`, http.StatusInternalServerError)
 		case "invalid":
 			writeModelResponse(t, w, `{"summary":"","items":[],"routine_notes":[]}`, nil)
+		case "assessment":
+			writeModelResponse(t, w, overviewAssessmentAnswer(input), nil)
 		default:
 			writeModelResponse(t, w, overviewStructuredAnswer(input), nil)
 		}
@@ -176,6 +192,75 @@ func overviewStructuredAnswer(input overview.ModelInput) string {
 		"items":         items,
 		"sections":      sections,
 		"routine_notes": []any{},
+	})
+	return string(payload)
+}
+
+// overviewAssessmentAnswer 是带跨卡判断的模型输出：把全部待处理事实合并成一条优先项挂在同一条证据链上，
+// 正文只留这一个区块，其余事项交给页面追加的可追溯区块（合成桩，不调用真实模型）。
+func overviewAssessmentAnswer(input overview.ModelInput) string {
+	factIDs := make([]string, 0)
+	runningIDs := make([]string, 0)
+	items := make([]map[string]any, 0)
+	for _, item := range input.Items {
+		switch item.Kind {
+		case "fact":
+			factIDs = append(factIDs, item.ItemID)
+			items = append(items, map[string]any{
+				"item_id": item.ItemID, "title": "请处理：" + item.CardTitle, "next_step": "打开卡片确认",
+			})
+		case "running":
+			runningIDs = append(runningIDs, item.ItemID)
+		}
+	}
+	priorities := make([]map[string]any, 0)
+	handling := make([]map[string]any, 0)
+	verdict := "watch"
+	sections := make([]map[string]any, 0)
+	if len(factIDs) > 0 {
+		verdict = "action_needed"
+		evidence := factIDs
+		if len(evidence) > 3 {
+			evidence = evidence[:3]
+		}
+		priorities = append(priorities, map[string]any{
+			"title":        "把待处理事项合并成一件先做",
+			"why":          "这些卡片都还没处理，且卡在同一条发布链路上。",
+			"impact":       "继续停着会卡住后续发布验证。",
+			"next_step":    "先打开第一张卡确认，再依次处理。",
+			"evidence_ids": evidence,
+		})
+		sections = append(sections, map[string]any{
+			"component": "attention_list", "emphasis": "primary", "width": "full", "height": "normal",
+			"title": "先处理", "hint": "", "item_ids": factIDs,
+		})
+	} else {
+		sections = append(sections, map[string]any{
+			"component": "text_block", "emphasis": "secondary", "width": "full", "height": "short",
+			"title": "今天的情况", "hint": "", "body": "现在没有需要你处理的事项。", "item_ids": []string{},
+		})
+	}
+	if len(runningIDs) > 0 {
+		handling = append(handling, map[string]any{
+			"title":        "已有执行在自主运行",
+			"owner":        "当前执行正在运行",
+			"next_step":    "等这一轮跑完看结果",
+			"evidence_ids": []string{runningIDs[0]},
+		})
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"summary":       fmt.Sprintf("AI 判断：%d 项需要你处理", len(factIDs)),
+		"intro":         "先处理桌面上的待放行与异常事项。",
+		"items":         items,
+		"sections":      sections,
+		"routine_notes": []any{},
+		"assessment": map[string]any{
+			"verdict":    verdict,
+			"headline":   "先处理待放行与异常事项。",
+			"priorities": priorities,
+			"handling":   handling,
+			"watch":      []any{},
+		},
 	})
 	return string(payload)
 }
@@ -366,8 +451,13 @@ func TestOverviewRefresh_BackgroundPipelineAndFallbacks(t *testing.T) {
 	if view.State != overview.StateOutdated || view.ErrorCode != "model_error" || view.Refreshing {
 		t.Fatalf("expected outdated+model_error after upstream failure: %+v", view)
 	}
-	if view.SummarySource == "ai" || view.Layout.Source != "program" || len(view.Items) != 3 {
-		t.Fatalf("failure must fall back to program facts and layout: %+v", view)
+	// 事实已变（巡检被确认）但新结果没生成成功：整页继续展示上一版 AI 概览，
+	// 计数与条目按当前事实重算（已确认的异常不再留在待办里）。
+	if view.SummarySource != "ai" || view.Layout.Source != "ai" || view.Summary == "" {
+		t.Fatalf("failure must keep the previous AI overview: %+v", view)
+	}
+	if len(view.Items) != 3 || view.GeneratedAt.IsZero() || view.GeneratedAt.After(view.FactsAsOf) {
+		t.Fatalf("previous AI overview must keep its real generation time and live items: %+v", view)
 	}
 	if view.Counts.PendingApprovals != 1 || view.Counts.Review != 1 || view.Counts.NewReplies != 1 {
 		t.Fatalf("failure fallback counts wrong: %+v", view.Counts)
@@ -494,5 +584,372 @@ func TestOverviewRefresh_BackgroundPipelineAndFallbacks(t *testing.T) {
 	}
 	if otherView.Counts.AttentionTotal != 0 || otherView.Counts.CheckinTotal != 0 || strings.Contains(otherView.Summary, "AI 概要") {
 		t.Fatalf("other workspace project counts or summary leaked: %+v", otherView)
+	}
+}
+
+// 真实链路验收：生成 → 校验 → 保存 → 重新打开读到新概要。
+// 每次渲染都重新连库读取事实与快照（不复用内存对象），因此能验证"关掉页面再打开"看到的到底是什么。
+// 三种展示状态分开断言：
+//  1. 程序兜底：没有可用 AI 快照时（生成中/失败），摘要与布局全部来自程序事实；
+//  2. 真实 AI：生成成功并落库后重开，读到这次生成的时间与模型文案，布局来源是 ai；
+//  3. 旧缓存：事实再变之后，库里的旧 AI 记录仍可查到（=最近一次成功可识别），但页面不再展示它。
+func TestOverviewRefresh_ReloadAfterSaveSeparatesAIStaleCacheAndProgramFallback(t *testing.T) {
+	dataStore, pool := newAgentIntegrationStore(t)
+	ctx := context.Background()
+
+	workspace, err := dataStore.CreateWorkspace(ctx, "Overview Reload WS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	human, err := dataStore.CreateSource(ctx, workspace.ID, domain.SourceKindHuman, "Human")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentSource, err := dataStore.CreateSource(ctx, workspace.ID, domain.SourceKindCycleAgent, "Cycle Agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := dataStore.CreateProject(ctx, workspace.ID, "重开验证项目", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	probe := &overviewModelProbe{mode: "ok"}
+	modelHTTP := newOverviewModelServer(t, probe)
+	defer modelHTTP.Close()
+	if _, err := dataStore.SaveAgentSettings(ctx, workspace.ID, testRunnerSettings(modelHTTP.URL, "overview-model")); err != nil {
+		t.Fatalf("save agent settings: %v", err)
+	}
+
+	// 一张异常定时卡 + 一张有可见消息的讨论卡。
+	alertCard, err := dataStore.CreateOngoingCard(ctx, workspace.ID, project.ID, human.ID, "磁盘巡检", "检查磁盘", uuid.NullUUID{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertOverviewCheckin(t, pool, workspace.ID, alertCard.ID, agentSource.ID, "critical")
+	discussionCard, err := dataStore.CreateDiscussion(ctx, workspace.ID, project.ID, human.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE cards SET title = $3 WHERE workspace_id = $1 AND id = $2`, workspace.ID, discussionCard.ID, "首页方案讨论"); err != nil {
+		t.Fatalf("title discussion: %v", err)
+	}
+	insertOverviewComment(t, pool, workspace.ID, discussionCard.ID, human.ID, "这个方案什么时候能上线？")
+
+	dispatcher := NewDispatcher(dataStore, modelclient.New(), slog.New(slog.NewTextHandler(io.Discard, nil)), DispatcherConfig{})
+	eventsAfterSetup := countAllEvents(t, pool)
+
+	// 0) 还没有任何成功快照：程序兜底，且不冒充 AI 内容。
+	initial := renderOverviewForTest(t, dataStore, workspace.ID, project.ID)
+	if initial.State != overview.StateGenerating || initial.SummarySource != overview.SummarySourceProgram ||
+		initial.Layout.Source != overview.LayoutSourceProgram || initial.GeneratedAt != nil {
+		t.Fatalf("state before any generation must be program fallback: %+v", initial)
+	}
+
+	// 1) 生成 → 校验 → 保存；随后重新读库，必须读到这次的新概要。
+	dispatcher.refreshOverviews(ctx)
+	if probe.callCount() != 1 {
+		t.Fatalf("expected exactly 1 model call, got %d", probe.callCount())
+	}
+	if after := countAllEvents(t, pool); after != eventsAfterSetup {
+		t.Fatalf("overview generation must not write events, %d -> %d", eventsAfterSetup, after)
+	}
+	reopened := renderOverviewForTest(t, dataStore, workspace.ID, project.ID)
+	if reopened.State != overview.StateReady || reopened.SummarySource != overview.SummarySourceAI ||
+		reopened.Layout.Source != overview.LayoutSourceAI || reopened.GeneratedAt == nil {
+		t.Fatalf("reopened view must be the freshly saved AI overview: %+v", reopened)
+	}
+	if !strings.Contains(reopened.Summary, "AI 概要：") {
+		t.Fatalf("AI summary text must come from the model answer, got %q", reopened.Summary)
+	}
+	if reopened.GeneratedAt.Before(time.Now().Add(-5 * time.Minute)) {
+		t.Fatalf("generated_at must be this run, got %v", reopened.GeneratedAt)
+	}
+	saved, err := dataStore.GetProjectOverviewSnapshot(ctx, workspace.ID, project.ID)
+	if err != nil {
+		t.Fatalf("reload snapshot: %v", err)
+	}
+	if saved.GeneratedAt.IsZero() || !saved.AttemptStartedAt.IsZero() || saved.ErrorCode != "" {
+		t.Fatalf("successful save must leave a finished, error-free snapshot: %+v", saved)
+	}
+	if saved.ComputedFingerprint == "" || saved.Summary == "" || saved.LayoutJSON == "" {
+		t.Fatalf("snapshot must persist fingerprint/summary/layout: %+v", saved)
+	}
+	lastSuccess := saved.GeneratedAt
+
+	// 2) 事实又变了（新消息进来）：上一版 AI 概览继续展示，state 标记为过期/刷新中，
+	// 生成时间仍是真实的上一版时间，新回复这类新事实要在条目里立即可见。
+	newCommentID := insertOverviewComment(t, pool, workspace.ID, discussionCard.ID, human.ID, "补充一下，明早能上吗？")
+	stale := renderOverviewForTest(t, dataStore, workspace.ID, project.ID)
+	if stale.State != overview.StateOutdated || stale.SummarySource != overview.SummarySourceAI ||
+		stale.Layout.Source != overview.LayoutSourceAI || stale.GeneratedAt == nil {
+		t.Fatalf("changed facts must keep showing the previous AI overview as outdated: %+v", stale)
+	}
+	if !stale.GeneratedAt.Equal(lastSuccess) {
+		t.Fatalf("previous AI overview must keep its real generation time %v, got %v", lastSuccess, stale.GeneratedAt)
+	}
+	if stale.Summary != reopened.Summary {
+		t.Fatalf("previous AI summary must stay unchanged until a new valid result is saved: %q vs %q", stale.Summary, reopened.Summary)
+	}
+	// 旧判断不能把新事实藏起来：新回复必须作为真实条目出现在页面上。
+	sawNewReply := false
+	for _, item := range stale.Items {
+		if item.MessageEventID == newCommentID.String() {
+			sawNewReply = true
+		}
+	}
+	if !sawNewReply {
+		t.Fatalf("previous AI overview must not hide the new reply %s: %+v", newCommentID, stale.Items)
+	}
+	staleSnapshot, err := dataStore.GetProjectOverviewSnapshot(ctx, workspace.ID, project.ID)
+	if err != nil {
+		t.Fatalf("reload stale snapshot: %v", err)
+	}
+	if !staleSnapshot.GeneratedAt.Equal(lastSuccess) || staleSnapshot.Summary == "" {
+		t.Fatalf("last successful generation must stay readable while facts moved on: %+v", staleSnapshot)
+	}
+
+	// 3) 上游失败：刷新终态入库，页面继续展示上一版 AI 概览，且不改写"最近一次成功"的记录。
+	eventsBeforeFailure := countAllEvents(t, pool)
+	probe.setMode("error")
+	dispatcher.refreshOverviews(ctx)
+	failed := renderOverviewForTest(t, dataStore, workspace.ID, project.ID)
+	if failed.ErrorCode == "" || failed.SummarySource != overview.SummarySourceAI ||
+		failed.Layout.Source != overview.LayoutSourceAI || failed.GeneratedAt == nil ||
+		!failed.GeneratedAt.Equal(lastSuccess) {
+		t.Fatalf("failed refresh must keep the previous AI overview with its real time: %+v", failed)
+	}
+	// 已有成功记录时，失败只加失败终态，状态仍是"过期"，不是"从未生成"。
+	if failed.State != overview.StateOutdated || failed.Refreshing {
+		t.Fatalf("failed attempt with a prior success must be outdated and not keep retrying: %+v", failed)
+	}
+	failedSnapshot, err := dataStore.GetProjectOverviewSnapshot(ctx, workspace.ID, project.ID)
+	if err != nil {
+		t.Fatalf("reload failed snapshot: %v", err)
+	}
+	if failedSnapshot.ErrorCode == "" || failedSnapshot.FailureCount != 1 || !failedSnapshot.AttemptStartedAt.IsZero() {
+		t.Fatalf("failed attempt must be recorded as a finished failure: %+v", failedSnapshot)
+	}
+	if !failedSnapshot.GeneratedAt.Equal(lastSuccess) {
+		t.Fatalf("failed attempt must not rewrite last success time: %+v", failedSnapshot)
+	}
+	// 失败尝试同样不写业务事件。
+	if after := countAllEvents(t, pool); after != eventsBeforeFailure {
+		t.Fatalf("failed overview refresh must not write events, %d -> %d", eventsBeforeFailure, after)
+	}
+}
+
+// 上一版版式回喂模型的真实链路验证：卡片归档后，上一版布局里的条目引用已经失效。
+// 旧实现会把上一版布局原样下发、还鼓励模型沿用，模型照抄就让整份输出被拒（item_unknown/layout_field）；
+// 现在参考上下文只带本次可引用的 ID，因此在同一场景下第二次刷新仍能成功落库。
+func TestOverviewRefresh_DropsStalePreviousLayoutReferencesBeforeModelCall(t *testing.T) {
+	dataStore, pool := newAgentIntegrationStore(t)
+	ctx := context.Background()
+
+	workspace, err := dataStore.CreateWorkspace(ctx, "Overview Stale Ref WS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	human, err := dataStore.CreateSource(ctx, workspace.ID, domain.SourceKindHuman, "Human")
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := dataStore.CreateProject(ctx, workspace.ID, "引用清理项目", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	probe := &overviewModelProbe{mode: "ok"}
+	modelHTTP := newOverviewModelServer(t, probe)
+	defer modelHTTP.Close()
+	if _, err := dataStore.SaveAgentSettings(ctx, workspace.ID, testRunnerSettings(modelHTTP.URL, "overview-model")); err != nil {
+		t.Fatalf("save agent settings: %v", err)
+	}
+
+	discussionCard, err := dataStore.CreateDiscussion(ctx, workspace.ID, project.ID, human.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertOverviewComment(t, pool, workspace.ID, discussionCard.ID, human.ID, "这个方案什么时候能上线？")
+
+	dispatcher := NewDispatcher(dataStore, modelclient.New(), slog.New(slog.NewTextHandler(io.Discard, nil)), DispatcherConfig{})
+
+	// 第一次生成：讨论消息作为候选条目，模型把它写进布局。
+	dispatcher.refreshOverviews(ctx)
+	if probe.callCount() != 1 {
+		t.Fatalf("expected 1 model call, got %d", probe.callCount())
+	}
+	first := renderOverviewForTest(t, dataStore, workspace.ID, project.ID)
+	if first.State != overview.StateReady || first.Layout.Source != overview.LayoutSourceAI {
+		t.Fatalf("first generation must succeed as AI layout: %+v", first)
+	}
+	messageItemID := "message:" + discussionCard.ID.String()
+	found := false
+	for _, section := range first.Layout.Sections {
+		for _, item := range section.Items {
+			if item.Key == messageItemID {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("first layout should reference the discussion message item %q: %+v", messageItemID, first.Layout)
+	}
+
+	// 归档这张讨论卡：它整卡退出候选集合，上一版布局里的引用随之失效。
+	if _, err := pool.Exec(ctx, `UPDATE cards SET discussion_state = 'archived' WHERE workspace_id = $1 AND id = $2`, workspace.ID, discussionCard.ID); err != nil {
+		t.Fatalf("archive discussion: %v", err)
+	}
+	dispatcher.refreshOverviews(ctx)
+	if probe.callCount() != 2 {
+		t.Fatalf("expected second model call after fact change, got %d", probe.callCount())
+	}
+	secondInput := probe.inputs[len(probe.inputs)-1]
+	leaked := ""
+	for _, section := range append(append([]overview.LayoutSection{}, secondInput.PreviousSections...), secondInput.PreviousAside...) {
+		for _, id := range section.ItemIDs {
+			if id == messageItemID {
+				leaked = id
+			}
+		}
+	}
+	if leaked != "" {
+		t.Fatalf("stale previous layout reference %q must not reach the model: %+v", leaked, secondInput.PreviousSections)
+	}
+	// 参考上下文被清理之后，这次生成照常成功落库。
+	second := renderOverviewForTest(t, dataStore, workspace.ID, project.ID)
+	if second.State != overview.StateReady || second.SummarySource != overview.SummarySourceAI ||
+		second.Layout.Source != overview.LayoutSourceAI || second.GeneratedAt == nil {
+		t.Fatalf("refresh after archiving must still land a fresh AI overview: %+v", second)
+	}
+	for _, section := range second.Layout.Sections {
+		for _, item := range section.Items {
+			if item.CardID == discussionCard.ID.String() {
+				t.Fatalf("archived card must not appear in the new overview: %+v", item)
+			}
+		}
+	}
+}
+
+// TestOverviewRefresh_AssessmentRoundTripsThroughSnapshotAndRender 走完真实生成→落库→重读→渲染：
+// 带判断块的输出写进快照布局列后，重读仍能还原同一条判断、真实证据与精选正文。
+func TestOverviewRefresh_AssessmentRoundTripsThroughSnapshotAndRender(t *testing.T) {
+	dataStore, pool := newAgentIntegrationStore(t)
+	ctx := context.Background()
+
+	workspace, err := dataStore.CreateWorkspace(ctx, "Assessment WS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	human, err := dataStore.CreateSource(ctx, workspace.ID, domain.SourceKindHuman, "Human")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentSource, err := dataStore.CreateSource(ctx, workspace.ID, domain.SourceKindCycleAgent, "Cycle Agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := dataStore.CreateProject(ctx, workspace.ID, "Assessment Project", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	probe := &overviewModelProbe{mode: "assessment"}
+	modelHTTP := newOverviewModelServer(t, probe)
+	defer modelHTTP.Close()
+	if _, err := dataStore.SaveAgentSettings(ctx, workspace.ID, testRunnerSettings(modelHTTP.URL, "overview-model")); err != nil {
+		t.Fatalf("save agent settings: %v", err)
+	}
+
+	alertCard, err := dataStore.CreateOngoingCard(ctx, workspace.ID, project.ID, human.ID, "磁盘巡检", "检查磁盘", uuid.NullUUID{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertOverviewCheckin(t, pool, workspace.ID, alertCard.ID, agentSource.ID, "critical")
+
+	healthyCard, err := dataStore.CreateOngoingCard(ctx, workspace.ID, project.ID, human.ID, "备份巡检", "检查备份", uuid.NullUUID{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertOverviewCheckin(t, pool, workspace.ID, healthyCard.ID, agentSource.ID, "healthy")
+
+	approvalCard, err := dataStore.CreateTodoCard(ctx, workspace.ID, project.ID, human.ID, "部署服务", "", uuid.NullUUID{}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dataStore.CreateToolApproval(ctx, store.CreateToolApprovalParams{
+		WorkspaceID: workspace.ID, CardID: approvalCard.ID, ToolCallID: "call-assessment-1",
+		ToolName: "exec_command", Arguments: map[string]any{"cmd": "echo hi"},
+		RiskLevel: "high", Reversible: false, Reason: "需要人工确认",
+	}); err != nil {
+		t.Fatalf("create tool approval: %v", err)
+	}
+
+	reviewCard, err := dataStore.CreateTodoCard(ctx, workspace.ID, project.ID, human.ID, "验收首页概要", "", uuid.NullUUID{}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE cards SET todo_state = 'review' WHERE workspace_id = $1 AND id = $2`, workspace.ID, reviewCard.ID); err != nil {
+		t.Fatalf("mark todo review: %v", err)
+	}
+
+	discussionCard, err := dataStore.CreateDiscussion(ctx, workspace.ID, project.ID, human.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE cards SET title = $3 WHERE workspace_id = $1 AND id = $2`, workspace.ID, discussionCard.ID, "首页方案讨论"); err != nil {
+		t.Fatalf("title discussion: %v", err)
+	}
+	insertOverviewComment(t, pool, workspace.ID, discussionCard.ID, human.ID, "这个方案什么时候能上线？")
+
+	dispatcher := NewDispatcher(dataStore, modelclient.New(), slog.New(slog.NewTextHandler(io.Discard, nil)), DispatcherConfig{})
+	dispatcher.refreshOverviews(ctx)
+
+	if probe.callCount() != 1 {
+		t.Fatalf("expected 1 model call, got %d", probe.callCount())
+	}
+	snapshot, err := dataStore.GetProjectOverviewSnapshot(ctx, workspace.ID, project.ID)
+	if err != nil {
+		t.Fatalf("load snapshot: %v", err)
+	}
+	if !strings.Contains(snapshot.LayoutJSON, `"assessment"`) || !strings.Contains(snapshot.LayoutJSON, `"verdict":"action_needed"`) {
+		t.Fatalf("判断没有随布局落库: %s", snapshot.LayoutJSON)
+	}
+
+	view := renderOverviewForTest(t, dataStore, workspace.ID, project.ID)
+	if view.State != overview.StateReady {
+		t.Fatalf("快照落库后应保持 ready，得到 %q", view.State)
+	}
+	if view.Assessment == nil || view.Assessment.Verdict != overview.VerdictActionNeeded {
+		t.Fatalf("重读后应还原判断块: %+v", view.Assessment)
+	}
+	if len(view.Assessment.Priorities) != 1 || len(view.Assessment.Priorities[0].Evidence) < 2 {
+		t.Fatalf("同因多张卡应合并成一条优先项并保留多张证据: %+v", view.Assessment.Priorities)
+	}
+	for _, ev := range view.Assessment.Priorities[0].Evidence {
+		if ev.CardID == "" || ev.Status == "" || ev.Title == "" {
+			t.Fatalf("证据必须来自重读后的真实条目: %+v", ev)
+		}
+	}
+	if len(view.Assessment.Handling) != 0 && view.Assessment.Handling[0].Owner == "" {
+		t.Fatalf("处理中事项要说明负责人/状态: %+v", view.Assessment.Handling)
+	}
+	for _, section := range view.Layout.Sections {
+		if section.Component == overview.ComponentRoutineList || section.Component == overview.ComponentCheckinBoard {
+			t.Fatalf("有判断时正文不应再逐块铺巡检/例行: %+v", section.Title)
+		}
+	}
+	trace := 0
+	for _, section := range view.Layout.Sections {
+		if section.Component == overview.ComponentTimeline {
+			trace++
+			// 桩把待处理事实都放进了正文，没进正文的新回复仍要留在可追溯区块里并带原卡入口。
+			if len(section.Items) < 1 || section.Items[0].MessageEventID == "" {
+				t.Fatalf("未进正文的真实事项应留在可追溯区块并保留原卡入口: %+v", section.Items)
+			}
+		}
+	}
+	if trace != 1 {
+		t.Fatalf("应有且仅有一个可追溯区块，得到 %d", trace)
 	}
 }

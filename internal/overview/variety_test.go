@@ -216,10 +216,15 @@ func TestRenderShowsRailOnlyFromAIContent(t *testing.T) {
 		t.Fatalf("rail must not repeat items already shown in the main area: %+v", dupView.Layout.Aside)
 	}
 
-	// AI 不可用（没有模型路由）时右栏整列为空，前端据此收起。
+	// 没有可用模型路由但已有上一版 AI 概览时，整页（含右栏）继续展示上一版，不闪回程序布局。
 	noModel := Render(source, snapshot, false, now.Add(time.Minute))
-	if len(noModel.Layout.Aside) != 0 {
-		t.Fatalf("rail must be empty without AI: %+v", noModel.Layout.Aside)
+	if len(noModel.Layout.Aside) != 1 {
+		t.Fatalf("previous AI rail must stay visible without a model route: %+v", noModel.Layout.Aside)
+	}
+	// 从来没有成功生成过快照时才算没有 AI 内容，右栏整列为空，前端据此收起。
+	neverGenerated := Render(source, store.ProjectOverviewSnapshot{}, false, now.Add(time.Minute))
+	if len(neverGenerated.Layout.Aside) != 0 {
+		t.Fatalf("rail must be empty without any AI overview: %+v", neverGenerated.Layout.Aside)
 	}
 }
 

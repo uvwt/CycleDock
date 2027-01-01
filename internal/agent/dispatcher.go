@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -436,13 +438,20 @@ func classifySingleRunError(err error) string {
 		return "Model context window is insufficient for the current session size."
 	case errors.As(err, &apiErr):
 		return fmt.Sprintf("Model provider request failed with HTTP %d.", apiErr.StatusCode)
-	case errors.Is(err, context.DeadlineExceeded):
+	case isTimeoutRunError(err):
 		return "Built-in Agent operation timed out."
 	case errors.Is(err, modelclient.ErrMalformedResponse),
 		errors.Is(err, modelclient.ErrEmptyResponse):
 		return "Model provider returned an invalid response."
 	case errors.Is(err, modelclient.ErrResponseTooLarge):
 		return "Model provider response exceeded the safety limit."
+	// 响应在传输中被上游提前掐断：错误链里只剩 EOF / unexpected EOF。
+	// 这类错误过去会落进默认分支，对外只会显示「run failed before completion」这种没有信息量的句子，
+	// 既看不出是网络问题还是模型问题，也看不出该不该重试。
+	case errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, io.EOF):
+		return "Model provider closed the connection before the response finished."
+	case isNetworkRunError(err):
+		return "Model provider connection failed."
 	case errors.Is(err, ErrBuiltInAgentDisabled):
 		return "Built-in Cycle Agent is disabled for this workspace."
 	case errors.Is(err, ErrCardBuiltInAgentDisabled):
@@ -464,6 +473,30 @@ func classifySingleRunError(err error) string {
 	default:
 		return "Built-in Agent run failed before completion."
 	}
+}
+
+// isTimeoutRunError 判断一次模型调用是否属于超时。只看 context.DeadlineExceeded 会漏掉
+// net/http 自己抛出的超时：请求级 context 到期后，http 传输层把 ctx.Err() 包成 *url.Error，
+// 由 Client.Timeout 触发时更是只留下 net.Error(Timeout()==true)。漏判会让这类超时
+// 落到「未分类」分支，对外显示成一句和超时无关的话。
+func isTimeoutRunError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+// isNetworkRunError 判断是否为非超时的网络层失败（DNS 解析、连接被拒、连接重置等）。
+func isNetworkRunError(err error) bool {
+	if err == nil || isTimeoutRunError(err) {
+		return false
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr)
 }
 
 func isCapacityRunError(err error) bool {

@@ -79,6 +79,8 @@ type providerFailure struct {
 	code     string
 	typeName string
 	message  string
+	// param 是错误体声明的出错参数名；调用方只能按白名单使用，不能原样落盘。
+	param string
 	// 顶层可能只是网关包装，不能让它遮住 error 对象中的明确请求错误。
 	nestedCode string
 	nestedType string
@@ -98,10 +100,12 @@ func parseProviderFailure(body string) providerFailure {
 			Message string          `json:"message"`
 			Type    string          `json:"type"`
 			Code    json.RawMessage `json:"code"`
+			Param   string          `json:"param"`
 		} `json:"error"`
 		Message string          `json:"message"`
 		Type    string          `json:"type"`
 		Code    json.RawMessage `json:"code"`
+		Param   string          `json:"param"`
 	}
 	if err := json.Unmarshal([]byte(text), &payload); err != nil {
 		return providerFailure{message: text}
@@ -110,11 +114,15 @@ func parseProviderFailure(body string) providerFailure {
 		code:     normalizeErrorToken(jsonScalar(payload.Code)),
 		typeName: normalizeErrorToken(payload.Type),
 		message:  payload.Message,
+		param:    normalizeErrorToken(payload.Param),
 	}
 	if payload.Error != nil {
 		// 保留原有额度判定的取值顺序：message 优先用内层，code/type 优先用顶层。
 		failure.nestedType = normalizeErrorToken(payload.Error.Type)
 		failure.nestedCode = normalizeErrorToken(jsonScalar(payload.Error.Code))
+		if failure.param == "" {
+			failure.param = normalizeErrorToken(payload.Error.Param)
+		}
 		if message := strings.TrimSpace(payload.Error.Message); message != "" {
 			failure.message = message
 		}

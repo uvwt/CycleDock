@@ -1,7 +1,6 @@
 import { ModelSetupNotice } from "../models/ModelSetupNotice";
 import { canSendWithAgentStatus, useAgentStatus } from "../models/useAgentStatus";
 import { useDeviceSelection } from "../devices/device-selection";
-import type { DeviceTarget } from "../../shared/api/types";
 import { safeRandomUUID } from "../../shared/lib/utils";
 import { ChatInput } from "../../shared/ui/chat";
 import { useEffect, useRef, useState } from "react";
@@ -20,42 +19,12 @@ import {
   useComposerImages,
 } from "../cards/useComposerImages";
 
-const STORAGE_KEY = "cycledock.new-discussion.drafts.v2";
-
-type SavedDraft = {
-  content: string;
-  attachmentIDs?: string[];
-  deviceTarget?: DeviceTarget | null;
-  preferredModelRouteID?: string;
-  pendingCardID?: string;
-  idempotencyKey?: string;
-};
-
-function readDraft(projectID: string): SavedDraft {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { content: "" };
-    const drafts = JSON.parse(raw) as Record<string, SavedDraft>;
-    return drafts[projectID] || { content: "" };
-  } catch {
-    return { content: "" };
-  }
-}
-
-function writeDraft(projectID: string, draft?: SavedDraft) {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    const drafts = raw ? (JSON.parse(raw) as Record<string, SavedDraft>) : {};
-    if (draft?.content || draft?.pendingCardID) {
-      drafts[projectID] = draft;
-    } else {
-      delete drafts[projectID];
-    }
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(drafts));
-  } catch {
-    // Storage 不可用时仍保留当前组件内存状态，不阻断创建讨论。
-  }
-}
+import {
+  draftWriteProjectID,
+  readComposerDraft,
+  writeComposerDraft,
+  type SavedDraft,
+} from "./composer-draft";
 
 import { ModelMenu } from "../models/ModelMenu";
 export function DiscussionStartComposer({ projectID }: { projectID: string }) {
@@ -65,7 +34,10 @@ export function DiscussionStartComposer({ projectID }: { projectID: string }) {
   const agentStatus = useAgentStatus();
   const canSend = canSendWithAgentStatus(agentStatus.data);
   const navigate = useNavigate();
-  const initial = readDraft(projectID);
+  // 同一个组件实例只认首次挂载的项目：概览页在 /overview/:projectID 之间原地导航时，
+  // 由调用方传 key={projectID} 强制重新挂载，避免 A 项目的正文与待发送状态错到 B。
+  const mountedProjectID = useRef(projectID);
+  const initial = readComposerDraft(mountedProjectID.current);
   const [content, setContent] = useState(initial.content);
   const [pending, setPending] = useState<SavedDraft | null>(
     initial.pendingCardID ? initial : null,
@@ -77,7 +49,9 @@ export function DiscussionStartComposer({ projectID }: { projectID: string }) {
 
   useEffect(() => {
     if (pending) return;
-    writeDraft(projectID, { content });
+    const targetProjectID = draftWriteProjectID(mountedProjectID.current, projectID);
+    if (!targetProjectID) return;
+    writeComposerDraft(targetProjectID, { content });
   }, [content, pending, projectID]);
 
   async function finish(cardID: string, draft: SavedDraft) {
@@ -90,7 +64,7 @@ export function DiscussionStartComposer({ projectID }: { projectID: string }) {
       draft.preferredModelRouteID,
       draft.attachmentIDs,
     );
-    writeDraft(projectID);
+    writeComposerDraft(mountedProjectID.current);
     setPending(null);
     setContent("");
     composerImages.clear();
@@ -129,7 +103,7 @@ export function DiscussionStartComposer({ projectID }: { projectID: string }) {
       };
       // Card 创建成功后先固化 Card ID 与幂等键；首条消息失败时只能重试该 Card，
       // 不能重新创建第二张 Discussion。
-      writeDraft(projectID, draft);
+      writeComposerDraft(mountedProjectID.current, draft);
       setPending(draft);
       await finish(card.id, draft);
     } catch (error) {

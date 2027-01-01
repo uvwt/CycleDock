@@ -1,4 +1,4 @@
-import { CornerDownRight, Timer } from "lucide-react";
+import { CornerDownRight, IdCard, Timer } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import type { TurnOrigin } from "../../shared/api/types";
@@ -21,23 +21,45 @@ const kindLabels: Record<string, string> = {
   timeout: "等待事件超时",
 };
 
-// 署名行后缀：只放一个短标签（类别优先，识别不了时退回来源类别），不放卡片标题。
-// 390 窄屏下姓名 + 后缀必须单行读完，所以这里禁止换行、也不做折叠或点击。
+// 署名行后缀：一个短标签（类别优先，识别不了时退回来源类别）＋确有结构化关联时的卡片入口。
+// 关联卡片只认后端按写入方固定格式算出的 card_id（已做同工作区校验，卡片失效时整块不出现），
+// 前端不解析气泡正文、也不解析外部 webhook 文本去猜目标卡。
+// 390 窄屏下姓名 + 后缀必须单行读完：标签过长时可截断，卡片入口本身不参与挤压。
 export function TurnOriginSuffix({ origin }: { origin: TurnOrigin }) {
   const { t } = useTranslation();
   const source = sourceLabels[origin.source];
   // 人类发言不标来源，避免把用户自己的消息当系统触发。
   if (!source || origin.source === "human") return null;
   const short = kindLabels[origin.kind ?? ""] ?? source;
+  const cardID = origin.card_id;
   return (
     <span
       data-turn-origin={origin.kind || origin.source}
-      className="inline-flex shrink-0 items-center whitespace-nowrap text-[11px] font-normal text-muted-foreground/70"
+      className="inline-flex min-w-0 items-center whitespace-nowrap text-[11px] font-normal text-muted-foreground/70"
     >
       <span aria-hidden="true" className="select-none pl-0.5">
         ·
       </span>
-      {t(short)}
+      <span className="min-w-0 truncate">{t(short)}</span>
+      {cardID && (
+        // 小入口只做站内跳转：点开的是关联子卡，不展开触发原文、不碰验收或完成。
+        // 拦截冒泡，避免同期出现的描述展开、重试菜单等可点区域被一起触发。
+        <Link
+          to={`/cards/${encodeURIComponent(cardID)}`}
+          data-turn-origin-card={cardID}
+          aria-label={
+            origin.card_title
+              ? t("查看卡片: {{title}}", { title: origin.card_title })
+              : t("查看卡片")
+          }
+          title={origin.card_title || undefined}
+          onClick={(event) => event.stopPropagation()}
+          className="-my-0.5 ml-1 inline-flex shrink-0 items-center gap-0.5 rounded-full border border-line/70 bg-muted/40 px-1.5 py-1 font-medium text-primary transition-colors hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
+        >
+          <IdCard className="size-3 shrink-0" aria-hidden="true" />
+          <span className="whitespace-nowrap">{t("查看卡片")}</span>
+        </Link>
+      )}
     </span>
   );
 }

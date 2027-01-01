@@ -141,8 +141,9 @@ const snapshot = `(() => {
     counts: q('[data-testid="overview-count"]').map((el) => txt(el)),
     navLinks: q('nav a, [role="navigation"] a, a[href]').map((a) => a.getAttribute('href')).filter(Boolean).slice(0, 40),
     chatInput: !!document.querySelector('textarea, [contenteditable="true"]'),
-    preview: txt(document.querySelector('[data-testid="overview-preview"]')) || txt(document.querySelector('[data-testid="overview-preview-sheet"]')),
-    previewOpen: !!document.querySelector('[data-testid="overview-preview-panel"]'),
+    // 事项详情层已移除：右栏只放 AI 辅助区块，没有中间预览面板。
+    asideOpen: !!document.querySelector('[data-testid="overview-aside"]'),
+    previewLayers: document.querySelectorAll('[data-testid="overview-preview"], [data-testid="overview-preview-panel"], [data-testid="overview-preview-sheet"]').length,
     // 右栏 AI 辅助区块：未选中事项时显示，选中后让位给详情
     rail: q('[data-testid="overview-rail-block"]').map((el) => ({
       component: el.querySelector('[data-testid="overview-section"]')?.dataset.component || "",
@@ -202,6 +203,10 @@ const scenarios = {
   outdated: { state: "outdated", source: "program", degraded: "false" },
   failed: { state: "failed", source: "program", degraded: "false" },
   no_model: { state: "no_model", source: "program", degraded: "false" },
+  // 已有上一版 AI 概览：编排与摘要沿用上一版（source=ai），状态只表达事实是否过期。
+  retain_refreshing: { state: "outdated", source: "ai", degraded: "false" },
+  retain_failed: { state: "outdated", source: "ai", degraded: "false" },
+  retain_no_model: { state: "no_model", source: "ai", degraded: "false" },
   invalid: { state: "ready", source: "ai", degraded: "true" },
   program_many: {
     state: "ready", source: "program", degraded: "false", fallback: "true",
@@ -291,14 +296,73 @@ assert(multi.entries.length === 9, "multi entries=9: " + multi.entries.length);
 assert(multi.entries.filter((e) => e.component === "attention_list" && e.status === "critical").length === 2, "multi two attention critical: " + JSON.stringify(multi.entries.map(e=>[e.component,e.status])));
 assert(multi.entries.filter((e) => e.status === "review").length === 1, "multi one review");
 
+// 没有任何 AI 概览时：摘要给一句诚实的等待/失败提示，绝不拿计数拼段落。
+const AGGREGATED = /项巡检异常|项巡检需留意|工具审批待确认|项任务待验收|会话有新回复|项任务正在运行/;
 assert(snaps.generating.notice.includes("正在整理你的项目近况"), "generating notice: " + snaps.generating.notice);
-assert(snaps.generating.summary.startsWith("1 项巡检异常待处理"), "generating program summary: " + snaps.generating.summary);
+assert(snaps.generating.summary.includes("正在生成第一版 AI 概览"), "generating first-time hint: " + snaps.generating.summary);
+assert(!AGGREGATED.test(snaps.generating.summary), "generating must not aggregate counts: " + snaps.generating.summary);
 assert(snaps.outdated.notice.includes("有新变化，正在刷新"), "outdated refreshing notice: " + snaps.outdated.notice);
-assert(snaps.outdated.summary.startsWith("1 项巡检异常待处理"), "outdated shows current facts not stale summary");
+assert(snaps.outdated.summary.includes("等待刷新 AI 概览"), "outdated first-time hint: " + snaps.outdated.summary);
+assert(!AGGREGATED.test(snaps.outdated.summary), "outdated must not aggregate counts: " + snaps.outdated.summary);
 assert(snaps.failed.notice.includes("概要生成失败"), "failed notice: " + snaps.failed.notice);
+assert(snaps.failed.summary.includes("还没有生成成功"), "failed first-time hint: " + snaps.failed.summary);
+assert(!AGGREGATED.test(snaps.failed.summary), "failed must not aggregate counts: " + snaps.failed.summary);
 assert(snaps.failed.entries.length === 7, "failed still lists real items: " + snaps.failed.entries.length);
 assert(snaps.no_model.notice.includes("未配置模型"), "no_model notice: " + snaps.no_model.notice);
+assert(snaps.no_model.summary.includes("没有可用的模型配置"), "no_model first-time hint: " + snaps.no_model.summary);
 assert(snaps.no_model.entries.length === 7, "no_model still lists real items: " + snaps.no_model.entries.length);
+
+// 已有上一版 AI 概览：事实变化、刷新中、刷新失败、没有模型都继续展示上一版，
+// 只把状态与真实生成时间标清楚；新出现的异常必须仍然可见。
+for (const [mode, expectedNotice] of Object.entries({
+  retain_refreshing: "有新变化，正在刷新",
+  retain_failed: "上次刷新失败，仍显示上次 AI 概览",
+  retain_no_model: "未配置模型，无法刷新，仍显示上次 AI 概览",
+})) {
+  const s = snaps[mode];
+  assert(s, `retention snapshot missing: ${mode}`);
+  assert(s.layoutSource === "ai", `${mode}: layout must stay AI (${s.layoutSource})`);
+  assert(s.summary.includes("上一版 AI 判断"), `${mode}: previous AI summary must stay: ${s.summary}`);
+  assert(!AGGREGATED.test(s.summary), `${mode}: must not aggregate counts: ${s.summary}`);
+  assert(s.notice.includes(expectedNotice), `${mode}: notice=${s.notice}`);
+  assert(s.updated.includes("上一版生成于"), `${mode}: update label must be previous version: ${s.updated}`);
+  const keys = s.entries.map((e) => e.key);
+  assert(keys.includes("ongoing_alert:critical:new"), `${mode}: new alert must stay visible: ${keys.join(",")}`);
+  assert(
+    s.groups.find((g) => g.group === "critical")?.text.includes("2"),
+    `${mode}: critical group must count the new alert: ${JSON.stringify(s.groups)}`,
+  );
+  assert(s.chatInput === false, `${mode}: no chat input in workbench`);
+  assert(s.overflowX <= 1, `${mode}: no horizontal overflow (${s.overflowX})`);
+}
+// 重新打开（reload）后仍然是上一版，不靠单次页面内存。
+await setMode("retain_failed");
+await setViewport(1280, 860);
+await open("/overview/demo-project");
+await send("Page.reload", {}, sessionId);
+await waitFor(`!!document.querySelector('[data-testid="overview-workbench"]')`);
+await sleep(350);
+const reopened = await evaluate(snapshot);
+assert(reopened.layoutSource === "ai", "reload: layout must stay AI");
+assert(reopened.summary.includes("上一版 AI 判断"), "reload: previous summary must stay");
+assert(reopened.updated.includes("上一版生成于"), "reload: label must be previous version");
+// 新结果生成成功并保存后才整体替换：切到新的 AI 结果后摘要换成新文案。
+await setMode("mixed");
+await send("Page.reload", {}, sessionId);
+await waitFor(`!!document.querySelector('[data-testid="overview-workbench"]')`);
+await sleep(350);
+const replaced = await evaluate(snapshot);
+assert(replaced.layoutSource === "ai", "replacement: layout stays AI");
+assert(replaced.summary.includes("磁盘告警和一条待审批卡着发布"), "replacement: new AI summary: " + replaced.summary);
+assert(replaced.updated.includes("更新于"), "replacement: update label must be current: " + replaced.updated);
+await setMode("retain_refreshing");
+await setViewport(375, 812);
+await open("/overview/demo-project");
+const mobileRetain = await evaluate(snapshot);
+assert(mobileRetain.summary.includes("上一版 AI 判断"), "mobile: previous summary must stay");
+assert(mobileRetain.overflowX <= 1, "mobile: no horizontal overflow");
+await shot("workbench-retain-refreshing-mobile.png");
+await setViewport(1280, 860);
 
 // 旧快照降级：上一轮存下的布局（无 width/height）仍由新前端正常渲染，不弹降级提示、不丢区块。
 const legacy = snaps.legacy;
@@ -350,38 +414,38 @@ assert(JSON.stringify(snaps.columns.sections.map((s) => s.component)) !== JSON.s
 assert(snaps.columns.twoColumnRows.length > 0, "columns theme keeps two half sections side by side: " + JSON.stringify(snaps.columns.twoColumnRows));
 
 // 右栏：有 AI 辅助区块时被利用，没有内容时整列收起（不再留虚线空框 + 提示语）
-assert(snaps.mixed.rail.length === 2 && snaps.mixed.previewOpen, "mixed: right column filled with AI blocks: " + JSON.stringify(snaps.mixed.rail.map((r) => r.component)));
+assert(snaps.mixed.rail.length === 2 && snaps.mixed.asideOpen, "mixed: right column filled with AI blocks: " + JSON.stringify(snaps.mixed.rail.map((r) => r.component)));
 assert(snaps.focus.rail.length === 2 && snaps.focus.rail[0].text.includes("告警"), "focus: right column shows reading order: " + JSON.stringify(snaps.focus.rail));
 assert(snaps.columns.rail.length === 1 && snaps.columns.rail[0].component === "attention_list", "columns: rail shows risk radar list");
 assert(snaps.dashboard.rail.length === 2 && snaps.dashboard.rail[0].component === "checkin_board", "dashboard: rail shows checkin board");
 for (const mode of ["clear", "generating", "outdated", "failed", "no_model", "invalid", "legacy"]) {
-  assert(snaps[mode].rail.length === 0 && snaps[mode].previewOpen === false, `${mode}: right column collapses without AI blocks`);
+  assert(snaps[mode].rail.length === 0 && snaps[mode].asideOpen === false, `${mode}: right column collapses without AI blocks`);
 }
 
 // --- 交互 ---
 await setMode("mixed");
 await setViewport(1280, 860);
 await open("/overview/demo-project");
-await evaluate(`document.querySelector('[data-key="pending_approval:pending:todo-1"]').click()`);
-await waitFor(`!!document.querySelector('[data-testid="overview-preview-title"]')`);
 let pv = await evaluate(snapshot);
-assert(pv.previewOpen && pv.preview.includes("等待你放行清理脚本"), "click entry opens preview with real title");
-// 选中事项后右栏让位给详情：AI 辅助区块不再显示
-assert(pv.rail.length === 0, "clicking an entry hands the right column to details: " + JSON.stringify(pv.rail.map((r) => r.component)));
-await shot("workbench-preview-desktop.png");
-
-await evaluate(`document.querySelector('[data-testid="overview-preview-open"]').click()`);
+assert(pv.previewLayers === 0, "workbench has no intermediate preview layer: " + pv.previewLayers);
+// 一次点击直达卡片：不再先弹详情、再点「打开卡片」。
+await evaluate(`document.querySelector('[data-key="pending_approval:pending:todo-1"]').click()`);
 await sleep(400);
 const cardURL = await evaluate(`location.pathname + location.search`);
-assert(cardURL.startsWith("/cards/demo-project/todo-1"), "todo entry opens card page: " + cardURL);
+assert(cardURL.startsWith("/cards/demo-project/todo-1"), "one click on todo entry opens card page: " + cardURL);
+assert(pv.rail.length === 2, "AI aside stays in place while entries are actionable: " + JSON.stringify(pv.rail.map((r) => r.component)));
 
 await open("/overview/demo-project");
 await evaluate(`document.querySelector('[data-key="message:discussion-1"]').click()`);
-await waitFor(`!!document.querySelector('[data-testid="overview-preview-message"]')`);
-await evaluate(`document.querySelector('[data-testid="overview-preview-message"]').click()`);
+await sleep(400);
+const rowUrl = await evaluate(`location.pathname + location.search`);
+assert(rowUrl.startsWith("/chat/demo-project/discussion-1") && !rowUrl.includes("event="), "row click opens card page without jumping to message: " + rowUrl);
+
+await open("/overview/demo-project");
+await evaluate(`document.querySelector('[data-testid="overview-entry-message"][data-key="message:discussion-1"]').click()`);
 await sleep(400);
 const msgUrl = await evaluate(`location.pathname + location.search`);
-assert(msgUrl.startsWith("/chat/demo-project/discussion-1") && msgUrl.includes("event=event-2"), "open message navigates with event anchor: " + msgUrl);
+assert(msgUrl.startsWith("/chat/demo-project/discussion-1") && msgUrl.includes("event=event-2"), "independent message button navigates with event anchor: " + msgUrl);
 
 await open("/overview/demo-project");
 await evaluate(`document.querySelector('[data-testid="overview-group"][data-group="checkin"]').click()`);
@@ -390,6 +454,8 @@ let filtered = await evaluate(snapshot);
 assert(filtered.entries.length === 2 && filtered.entries.every((e) => e.status === "healthy" || e.status === "critical"), "group filter checkin shows 2 checkin entries: " + JSON.stringify(filtered.entries.map(e=>e.key)));
 await evaluate(`document.querySelector('[data-testid="overview-group"][data-group="all"]').click()`);
 await evaluate(`document.querySelector('[data-testid="overview-search"]').focus()`);
+// 聚焦后稍等一拍再输入，避免偶发把搜索词打到尚未聚焦的输入框里。
+await sleep(150);
 await send("Input.insertText", { text: "清理脚本" }, sessionId);
 await sleep(500);
 filtered = await evaluate(snapshot);
@@ -413,13 +479,14 @@ const orderB = (await evaluate(snapshot)).sections.map((s) => s.component);
 assert(JSON.stringify(orderA) === JSON.stringify(orderB), "reload keeps identical layout order");
 
 // --- 窄屏截图（同一构建） ---
-for (const mode of ["mixed", "focus", "clear", "warning", "multi", "generating", "failed", "invalid", "legacy", "program_many"]) {
+for (const mode of ["mixed", "focus", "clear", "warning", "multi", "generating", "failed", "retain_refreshing", "retain_failed", "invalid", "legacy", "program_many"]) {
   await setMode(mode);
   await setViewport(390, 844);
   await open("/overview/demo-project");
   const s = await evaluate(snapshot);
   assert(s.overflowX <= 1, `narrow ${mode}: no horizontal overflow (${s.overflowX})`);
-  assert(s.chatInput === false, `narrow ${mode}: no chat input`);
+  // #187 起窄屏底部保留对话输入栏（桌面端不显示），这里确认它没被这次改动动到。
+  assert(s.chatInput === true, `narrow ${mode}: mobile composer must stay`);
   await shot(`workbench-${mode}-narrow.png`);
   if (mode === "mixed") {
     await evaluate(`(() => { const el = document.querySelector('[data-testid="overview-list"]'); if (el) el.scrollTop = el.scrollHeight; })()`);
@@ -432,11 +499,11 @@ for (const mode of ["mixed", "focus", "clear", "warning", "multi", "generating",
       narrowRow.length === 2 && narrowRow[0].left === narrowRow[1].left && narrowRow[0].top < narrowRow[1].top,
       "narrow collapses two-column row into one column: " + JSON.stringify(narrowRow),
     );
+    assert((await evaluate(snapshot)).previewLayers === 0, "narrow workbench has no preview sheet layer");
     await evaluate(`document.querySelector('[data-key="pending_approval:pending:todo-1"]').click()`);
-    await waitFor(`!!document.querySelector('[data-testid="overview-preview-sheet"]')`);
-    const sheet = await evaluate(snapshot);
-    assert(sheet.preview.includes("等待你放行清理脚本"), "narrow sheet preview shows entry");
-    await shot("workbench-preview-narrow.png");
+    await sleep(400);
+    const narrowUrl = await evaluate(`location.pathname + location.search`);
+    assert(narrowUrl.startsWith("/cards/demo-project/todo-1"), "narrow one click opens card page: " + narrowUrl);
   }
 }
 

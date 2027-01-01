@@ -335,6 +335,8 @@ const en = {
   来源卡片: "Source card",
   未命名卡片: "Untitled card",
   "查看来源会话: {{title}}": "View source session: {{title}}",
+  查看卡片: "View card",
+  "查看卡片: {{title}}": "View card: {{title}}",
   继续进入你的工作空间: "Continue to your workspace",
   使用: "Continue with",
   登录: "Sign in",
@@ -1025,10 +1027,17 @@ const en = {
   免打扰未读: "Muted unread",
   静默未读: "Muted unread",
   全部已读: "Mark all read",
-  "已全部标为已读 ({{count}})": "Marked all as read ({{count}})",
-  "已标为已读 {{succeeded}} 条，{{failed}} 条失败":
-    "Marked {{succeeded}} as read, {{failed}} failed",
+  "一键已读 ({{count}})": "Mark all read ({{count}})",
+  "一键已读待验收的 {{count}} 张未读卡片":
+    "Mark the {{count}} unread cards awaiting review as read",
+  "已标为已读 ({{count}})": "Marked as read ({{count}})",
+  "当前列表没有需要标为已读的卡片":
+    "This list has no unread cards to mark",
   批量标为已读失败: "Failed to mark all as read",
+  "已标为已读 {{done}} 张，{{failed}} 张失败":
+    "Marked {{done}} as read, {{failed}} failed",
+  "已标为已读 {{done}} 张，{{failed}} 张失败，{{pending}} 张未处理":
+    "Marked {{done}} as read, {{failed}} failed, {{pending}} not attempted",
   "已暂停 / 已归档": "Paused / Archived",
   总览: "Overview",
   查看定时任务总览: "View scheduled tasks overview",
@@ -1161,9 +1170,24 @@ const en = {
   "正在整理你的项目近况…": "Summarizing your project…",
   "有新变化，正在刷新…": "Changes detected, refreshing…",
   "刷新失败，显示上次概要": "Refresh failed, showing the last overview",
-  "概要生成失败，先显示已核实的事项":
-    "Overview failed, showing verified items only",
+  "刷新失败，先看已核实的事项": "Refresh failed, showing verified items only",
+  "上次刷新失败，仍显示上次 AI 概览":
+    "Last refresh failed, still showing the previous AI overview",
+  "概要生成失败，暂时没有可用的 AI 概览":
+    "Overview generation failed, no AI overview available yet",
   "未配置模型，仅显示已核实的事项": "No model configured, showing verified items only",
+  "未配置模型，无法刷新，仍显示上次 AI 概览":
+    "No model configured, still showing the previous AI overview",
+  "正在生成第一版 AI 概览，稍后自动显示。":
+    "Generating the first AI overview, it will appear shortly.",
+  "AI 概览还没有生成成功，稍后会自动重试。":
+    "The AI overview has not been generated yet; it will retry shortly.",
+  "当前工作区没有可用的模型配置，暂时无法生成 AI 概览。":
+    "No model is configured in this workspace, so no AI overview can be generated.",
+  "事实有变化，等待刷新 AI 概览。": "Facts changed, waiting for the AI overview to refresh.",
+  "还没有可用的 AI 概览。": "No AI overview available yet.",
+  "AI 概览未就绪": "AI overview not ready",
+  "上一版生成于 {{time}}": "Previous version generated {{time}}",
   "暂未发现需要你处理的事项。": "Nothing needs your attention right now.",
   "有 {{count}} 项待处理，其中 {{urgent}} 项较紧急。":
     "{{count}} open items, {{urgent}} of them urgent.",

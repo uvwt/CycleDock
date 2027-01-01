@@ -44,6 +44,9 @@ type Config struct {
 	ChannelManager      *channels.Manager
 	WebSearch           *websearch.Service
 	DisableBuiltInAgent bool
+	// OverviewRefresh 是显式手动刷新 AI 概要的执行方（通常是内置 Agent 的 dispatcher）。
+	// 只由 POST 使用；GET、打开页面与轮询不经过它，因此绝不会因此调用模型。
+	OverviewRefresh OverviewRefresher
 }
 
 type API struct {
@@ -59,6 +62,7 @@ type API struct {
 	push                pushSender
 	channelManager      *channels.Manager
 	webSearch           *websearch.Service
+	overviewRefresh     OverviewRefresher
 	updatesCache        *cardUpdatesCache
 	handler             http.Handler
 	fallbackWeixinAuth  *channels.WeixinLoginStore
@@ -90,6 +94,7 @@ func New(pool *sqldb.DB, dataStore *store.Store, authService *auth.Service, conf
 		attachments:         config.Attachments,
 		channelManager:      config.ChannelManager,
 		webSearch:           config.WebSearch,
+		overviewRefresh:     config.OverviewRefresh,
 		updatesCache:        newCardUpdatesCache(),
 		publicBaseURL:       strings.TrimRight(strings.TrimSpace(config.PublicURL), "/"),
 		secureCookie:        config.SecureCookie,

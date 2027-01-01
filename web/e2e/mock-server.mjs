@@ -769,10 +769,32 @@ let failNextDiscussionCreate = false;
 
 // 首页「概要」夹具：默认给出异常 + 待审批 + 讨论新回复的混排，方便视觉与交互冒烟；
 // 通过 /api/v1/__fixture/overview-mode 切换场景：mixed/clear/single/warning/multi（AI 编排夹具）、
-// focus/columns/dashboard（三种版式主题 + 右栏 AI 区块）与 generating/outdated/failed/no_model/invalid/legacy/program_many
-//（降级、旧快照与超量程序条目夹具）。
+// focus/columns/dashboard（三种版式主题 + 右栏 AI 区块）、generating/outdated/failed/no_model（没有任何 AI 概览的
+// 首次等待与失败态）、retain_refreshing/retain_failed/retain_no_model（已有上一版 AI 概览时的刷新中/失败保留）
+// 与 invalid/legacy/program_many（降级、旧快照与超量程序条目夹具）。
 let overviewMode = "mixed";
 let overviewRequestCount = 0;
+// 手动刷新夹具：POST 才算一次显式触发，GET 只读；生成用 600ms 模拟，
+// 结束后解除忙态并让概要文本变化，便于浏览器验证「生成结束自动更新」。
+let overviewRefreshCount = 0;
+let overviewRefreshInFlight = false;
+let overviewRefreshGeneration = 0;
+let overviewRefreshError = "";
+let overviewRefreshLastFailure = "";
+
+function overviewRefreshFacts() {
+  const facts = { in_flight: overviewRefreshInFlight };
+  if (overviewRefreshLastFailure) {
+    facts.last_attempt = {
+      status: "failed",
+      error_code: overviewRefreshLastFailure,
+      finished_at: minutesAgo(1),
+    };
+  } else if (overviewRefreshGeneration > 0) {
+    facts.last_attempt = { status: "success", finished_at: minutesAgo(0) };
+  }
+  return facts;
+}
 
 function overviewSection(component, emphasis, title, items = [], extra = {}) {
   return {
@@ -903,7 +925,210 @@ const mixedCounts = {
   attention_total: 3,
 };
 
+function assessmentOverview(projectID) {
+  // 跨卡判断夹具：首屏先给结论与优先项，正文只留支撑判断的区块，其余事实收进可追溯区块。
+  // 数据刻意覆盖三件事：① 判断里的证据（磁盘告警 + 清理脚本放行）在正文里仍被布局重复列出；
+  // ② 清理脚本的运行态条目写着「正在执行」，但它的具体操作其实停在等人工放行；
+  // ③ 另有一条独立紧急告警（构建产物体积）和一条独立待放行脚本，都不属于判断覆盖范围。
+  const reviewItem = {
+    key: "review_waiting:review:todo-2",
+    kind: "attention",
+    category: "review",
+    status: "review",
+    urgency: "normal",
+    title: "磁盘扩容脚本待验收",
+    detail: "任务已到待验收，确认后才算完成。",
+    card_id: "todo-2",
+    card_kind: "todo",
+    updated_at: minutesAgo(12),
+    actions: ["open_card"],
+  };
+  // 与判断覆盖无关的独立运行中任务：真的在跑，由执行负责人看着。
+  const runningItem = {
+    key: "running_attempt:running:todo-4",
+    kind: "running",
+    status: "running",
+    title: "日报导出任务正在执行",
+    detail: "当前执行正在运行，已持续 3 分钟。",
+    card_id: "todo-4",
+    card_kind: "todo",
+    execution_status: "running",
+    execution_started_at: minutesAgo(3),
+    updated_at: minutesAgo(3),
+    actions: ["open_card"],
+  };
+  // 独立紧急告警：不在判断里，必须照常出现在正文。
+  const clipAlertItem = {
+    key: "ongoing_alert:warning:ongoing-5",
+    kind: "attention",
+    category: "alert",
+    status: "warning",
+    urgency: "high",
+    title: "构建产物体积超阈值，等你确认口径",
+    detail: "巡检连续两次报超阈值，阈值口径还没定。",
+    card_id: "ongoing-5",
+    card_kind: "ongoing",
+    updated_at: minutesAgo(8),
+    actions: ["open_card"],
+  };
+  // 独立待放行脚本：任务在跑，但操作停在等人工放行，正文条目应显示「等待放行」而不是「运行中」。
+  const otherPendingItem = {
+    key: "pending_approval:pending:todo-6",
+    kind: "attention",
+    category: "approval",
+    status: "pending",
+    urgency: "high",
+    title: "等你放行备份脚本",
+    detail: "挂起的设备命令在等人工确认，Agent 停在这里。",
+    card_id: "todo-6",
+    card_kind: "todo",
+    updated_at: minutesAgo(5),
+    execution_status: "running",
+    execution_started_at: minutesAgo(5),
+    waits_for_approval: true,
+    actions: ["open_card"],
+  };
+  const blockedApprovalItem = {
+    ...approvalItem,
+    detail: "前半段命令已跑完，最后一条设备命令在等人工确认放行。",
+    waits_for_approval: true,
+  };
+  const evidence = (item) => ({
+    key: item.key,
+    kind: item.kind || "attention",
+    category: item.category,
+    status: item.status,
+    title: item.title,
+    card_id: item.card_id,
+    card_kind: item.card_kind,
+    message_event_id: item.message_event_id,
+    waits_for_approval: Boolean(item.waits_for_approval),
+  });
+  // 完整事项目录（后端新口径）：正文按判断覆盖去重后只剩一部分，但分类计数与搜索必须按整份目录算。
+  // 目录刻意多放两条正文里看不到的真实事项——同卡的巡检项、以及运行中那项任务上另一处待放行动作，
+  // 用来证明「不在正文、也没被判断引用」的事项同样要能被数到、搜到、点得开。
+  const checkinItem = {
+    key: "checkin:ongoing-1",
+    kind: "checkin",
+    status: "critical",
+    title: "每天检查服务器健康",
+    card_id: "ongoing-1",
+    card_kind: "ongoing",
+    checkin_at: minutesAgo(6),
+    updated_at: minutesAgo(6),
+    actions: ["open_card"],
+  };
+  const sameCardPendingItem = {
+    key: "pending_approval:pending:todo-4",
+    kind: "attention",
+    category: "approval",
+    status: "pending",
+    urgency: "high",
+    title: "等你放行日报导出的推送命令",
+    detail: "日报导出跑完后还有一条推送命令在等人工放行。",
+    card_id: "todo-4",
+    card_kind: "todo",
+    updated_at: minutesAgo(3),
+    waits_for_approval: true,
+    actions: ["open_card"],
+  };
+  const catalog = [
+    alertItem,
+    clipAlertItem,
+    blockedApprovalItem,
+    runningItem,
+    sameCardPendingItem,
+    otherPendingItem,
+    replyItem,
+    reviewItem,
+    checkinItem,
+  ];
+  return {
+    project_id: projectID,
+    state: "ready",
+    summary: "磁盘异常卡着清理脚本的放行；另有两条独立事项等你看。",
+    summary_source: "ai",
+    generated_at: minutesAgo(4),
+    facts_as_of: minutesAgo(1),
+    refreshing: false,
+    layout: {
+      version: 1,
+      source: "ai",
+      sections: [
+        overviewSection("summary", "hero", "概要"),
+        overviewSection("attention_list", "primary", "先处理", [alertItem, clipAlertItem, blockedApprovalItem]),
+        overviewSection("timeline", "compact", "其余事项（可追溯）", [runningItem, otherPendingItem, replyItem, reviewItem]),
+        overviewSection("stat_strip", "compact", "实时计数", [], { ai_sourced: false }),
+      ],
+    },
+    assessment: {
+      verdict: "action_needed",
+      headline: "先确认磁盘告警，再放行清理脚本最后那条设备命令。",
+      priorities: [
+        {
+          title: "磁盘占用 92% 卡住了清理脚本的放行",
+          why: "存储节点磁盘巡检报异常且还没确认；清理脚本前半段命令已跑完，最后一条设备命令停在等你放行，不是还在自主执行。",
+          impact: "不处理可能影响写入，清理脚本会一直停在最后一步。",
+          next_step: "先确认磁盘告警，再放行清理脚本最后那条设备命令。",
+          evidence: [evidence(alertItem), evidence(blockedApprovalItem)],
+        },
+      ],
+      handling: [
+        {
+          title: "日报导出正在后台跑",
+          owner: "已有执行在跑，已持续 3 分钟",
+          next_step: "不用你操作，等这一轮跑完看结果",
+          evidence: [evidence(runningItem)],
+        },
+      ],
+      watch: [
+        {
+          title: "服务器巡检计划有新回复",
+          why: "讨论里在等你决定是否沿用当前检查范围。",
+          evidence: [evidence(replyItem)],
+        },
+      ],
+      limits: "",
+    },
+    counts: { ...mixedCounts, warning: 1, pending_approvals: 2, attention_total: 5 },
+    items: mixedCountsItems(),
+    catalog,
+    routine: { healthy_ongoings: [], notes: [] },
+  };
+}
+
+function mixedCountsItems() {
+  return [alertItem, approvalItem, replyItem].map((item) => ({
+    key: item.key,
+    category: item.category,
+    status: item.status,
+    urgency: item.urgency,
+    title: item.title,
+    next_step: item.detail,
+    ai_refined: true,
+    card_id: item.card_id,
+    card_kind: item.card_kind,
+    message_event_id: item.message_event_id,
+  }));
+}
+
 function mockOverview(projectID) {
+  if (overviewMode === "assessment") {
+    return assessmentOverview(projectID);
+  }
+  // 「refresh」场景复用默认混排内容，只把概要文本改成与手动生成次数相关，
+  // 让冒烟能验证生成结束后页面自动更新，而不是停在旧内容。
+  if (overviewMode === "refresh") {
+    const previousMode = overviewMode;
+    overviewMode = "mixed";
+    const payload = mockOverview(projectID);
+    overviewMode = previousMode;
+    payload.summary = `手动刷新夹具：已完成 ${overviewRefreshGeneration} 次生成。${payload.summary}`;
+    payload.generated_at = minutesAgo(0);
+    payload.state = "ready";
+    payload.refreshing = false;
+    return payload;
+  }
   const facts_as_of = minutesAgo(1);
   const base = {
     project_id: projectID,
@@ -981,6 +1206,35 @@ function mockOverview(projectID) {
   };
 
   switch (overviewMode) {
+    case "no_target": {
+      // 没有卡片目标的事项：只做事实展示，点了不应该跳转（工作台一次点击直达卡的边界）。
+      const noTargetNote = {
+        key: "note:program-1",
+        kind: "routine",
+        status: "note",
+        title: "程序核实的例行结论（没有卡片目标）",
+        detail: "这条只是事实展示，点它不会跳转到任何卡片。",
+        updated_at: minutesAgo(20),
+        ai_refined: false,
+        actions: [],
+      };
+      return {
+        ...base,
+        summary: "有一条没有卡片目标的事实，用于验证点击不会乱跳。",
+        counts: { ...emptyCounts, checkin_total: 1, routine_healthy: 1 },
+        items: [],
+        routine: { healthy_ongoings: [{ card_id: "routine-1", title: "每天检查服务器健康" }], notes: [] },
+        layout: {
+          version: 1,
+          source: "ai",
+          sections: [
+            overviewSection("summary", "hero", "概要"),
+            overviewSection("routine_list", "compact", "例行正常", [routineHealthy, noTargetNote]),
+            overviewSection("stat_strip", "compact", "实时计数"),
+          ],
+        },
+      };
+    }
     case "clear": {
       const healthyCheckinA = { ...checkinHealthy, key: "checkin:routine-1", card_id: "routine-1", title: "每天检查服务器健康" };
       return {
@@ -1184,6 +1438,101 @@ function mockOverview(projectID) {
         },
       };
     }
+    case "wide": {
+      // 布局上限取证夹具：主区排满 12 块（放宽后的上限），右栏 2 块。
+      // 用来确认「放宽主区块数上限」之后桌面与窄屏都不会破版，与真实模型无关。
+      // 这里只用本作用域自带的条目：别的 case 里的 runningItem / reviewItem 是块级局部变量。
+      const runningItem = {
+        key: "running_attempt:running:todo-1",
+        kind: "running",
+        status: "running",
+        title: "正在执行：清理磁盘脚本",
+        card_id: "todo-1",
+        card_kind: "todo",
+        execution_status: "running",
+        execution_started_at: minutesAgo(10),
+        updated_at: minutesAgo(2),
+        actions: ["open_card"],
+      };
+      const reviewItem = {
+        key: "review_waiting:review:todo-2",
+        kind: "attention",
+        category: "review",
+        status: "review",
+        urgency: "normal",
+        title: "待验收：巡检报告模板",
+        detail: "任务已到待验收，确认后才算完成。",
+        card_id: "todo-2",
+        card_kind: "todo",
+        updated_at: minutesAgo(12),
+        actions: ["open_card"],
+      };
+      const confirmItem = {
+        key: "pending_confirm:pending:todo-3",
+        kind: "attention",
+        category: "approval",
+        status: "pending",
+        urgency: "normal",
+        title: "待确认：放宽后的巡检阈值",
+        detail: "等待你确认新的巡检判定口径。",
+        card_id: "todo-3",
+        card_kind: "todo",
+        updated_at: minutesAgo(15),
+        actions: ["open_card"],
+      };
+      return {
+        ...base,
+        summary: "按放宽后的上限排满：主区 12 块、右栏 2 块。",
+        generated_at: minutesAgo(2),
+        counts: mixedCounts,
+        items: mixedItems,
+        routine: mixedRoutine,
+        layout: {
+          version: 2,
+          source: "ai",
+          intro: "**布局上限取证**：主区 12 块成对成行，右栏固定两块。",
+          sections: [
+            overviewSection("summary", "hero", "概要"),
+            overviewSection("attention_list", "primary", "需要处理", [alertItem, approvalItem]),
+            // attention_list 用到 3 块：正好是它的 max_sections 上限，证明同组件重复到上限也不破版。
+            overviewSection("attention_list", "secondary", "待验收", [reviewItem]),
+            overviewSection("attention_list", "secondary", "待确认", [confirmItem]),
+            overviewSection("running_list", "secondary", "正在执行", [runningItem]),
+            overviewSection("checkin_board", "secondary", "巡检状态", [checkinCritical, checkinHealthy]),
+            overviewSection("stat_strip", "compact", "实时计数"),
+            // 数字卡/进度卡在页面上取的是后端算好的对象（key/value/tone），不是裸 key 字符串，
+            // 给错形状会被前端直接丢掉，等于这块没渲染。
+            overviewSection("metric_card", "compact", "严重异常", [], {
+              width: "half",
+              metric: { key: "critical", value: 1, tone: "critical" },
+            }),
+            overviewSection("metric_card", "compact", "待放行", [], {
+              width: "half",
+              metric: { key: "pending_approvals", value: 1, tone: "warning" },
+            }),
+            overviewSection("progress_card", "secondary", "巡检健康占比", [], {
+              progress: { key: "checkin_healthy", kind: "ratio", percent: 50, value: "1", total: "2" },
+            }),
+            overviewSection("text_block", "secondary", "本周重点", [], {
+              width: "half",
+              body: "**先清盘**，再处理放行，最后复核巡检。",
+            }),
+            overviewSection("bullet_list", "secondary", "下一步", [], {
+              width: "half",
+              bullets: ["清理磁盘", "放行清理脚本", "复核巡检结论"],
+            }),
+          ],
+          aside: [
+            overviewSection("text_block", "secondary", "怎么读今天", [], {
+              body: "先看主区前四块，其余是背景。",
+            }),
+            overviewSection("bullet_list", "secondary", "待你决策", [], {
+              bullets: ["放行清理脚本", "确认告警后安排清盘"],
+            }),
+          ],
+        },
+      };
+    }
     case "focus": {
       // 版式主题：重点突出型——概要短、两件动作占主位、计数退到次要。
       return {
@@ -1274,12 +1623,14 @@ function mockOverview(projectID) {
         },
       };
     }
+    // 首次生成中/首次过期/首次失败/未配置模型：从来没有成功保存过 AI 概览，
+    // 摘要留空（不再拿计数拼段落），页面据 state 给出诚实的等待或失败提示。
     case "generating":
       return {
         ...base,
         state: "generating",
         refreshing: true,
-        summary: "1 项巡检异常待处理，1 个工具审批待确认，1 个会话有新回复。另有 1 项任务正在运行。",
+        summary: "",
         summary_source: "program",
         generated_at: undefined,
         counts: mixedCounts,
@@ -1292,7 +1643,7 @@ function mockOverview(projectID) {
         ...base,
         state: "outdated",
         refreshing: true,
-        summary: "1 项巡检异常待处理，1 个工具审批待确认，1 个会话有新回复。另有 1 项任务正在运行。",
+        summary: "",
         summary_source: "program",
         generated_at: undefined,
         counts: mixedCounts,
@@ -1305,7 +1656,7 @@ function mockOverview(projectID) {
         ...base,
         state: "failed",
         error_code: "model_error",
-        summary: "1 项巡检异常待处理，1 个工具审批待确认，1 个会话有新回复。另有 1 项任务正在运行。",
+        summary: "",
         summary_source: "program",
         generated_at: undefined,
         counts: mixedCounts,
@@ -1317,7 +1668,7 @@ function mockOverview(projectID) {
       return {
         ...base,
         state: "no_model",
-        summary: "1 项巡检异常待处理，1 个工具审批待确认，1 个会话有新回复。另有 1 项任务正在运行。",
+        summary: "",
         summary_source: "program",
         generated_at: undefined,
         counts: mixedCounts,
@@ -1325,6 +1676,59 @@ function mockOverview(projectID) {
         routine: mixedRoutine,
         layout: { version: 1, source: "program", sections: mixedProgramSections },
       };
+    // 已有上一版成功 AI 概览：事实变化/刷新中/刷新失败/没有模型都不再把整页换回程序内容。
+    // 摘要是上一版 AI 的原话与真实生成时间，编排沿用上一版；新出现的异常由程序补在末尾。
+    case "retain_refreshing":
+    case "retain_failed":
+    case "retain_no_model": {
+      const newAlert = {
+        ...alertItem,
+        key: "ongoing_alert:critical:new",
+        title: "备份节点磁盘占用 98%，巡检刚报异常",
+        detail: "新出现的异常：先确认备份写入是否已暂停。",
+        card_id: "new-ongoing-1",
+        card_kind: "ongoing",
+        updated_at: minutesAgo(1),
+        ai_refined: false,
+      };
+      const retained = {
+        ...base,
+        summary: "上一版 AI 判断：磁盘告警和一条待审批卡着发布，先处理这两件。",
+        summary_source: "ai",
+        generated_at: minutesAgo(9),
+        counts: { ...mixedCounts, critical: 2, attention_total: 4 },
+        items: [...mixedItems, { ...newAlert, next_step: newAlert.detail }],
+        routine: mixedRoutine,
+        layout: {
+          version: 1,
+          source: "ai",
+          sections: [
+            overviewSection("summary", "hero", "概要"),
+            overviewSection("attention_list", "primary", "上一版优先处理", [alertItem, approvalItem]),
+            overviewSection("checkin_board", "secondary", "巡检状态", [checkinCritical, checkinHealthy]),
+            overviewSection("stat_strip", "compact", "实时计数"),
+            // 只有新出现的事实在 AI 布局里没有位置，由程序补齐（ai_sourced:false），旧判断藏不住它。
+            overviewSection("attention_list", "primary", "新出现的异常", [newAlert], { ai_sourced: false }),
+          ],
+        },
+      };
+      if (overviewMode === "retain_refreshing") {
+        return { ...retained, state: "outdated", refreshing: true };
+      }
+      if (overviewMode === "retain_failed") {
+        return {
+          ...retained,
+          state: "outdated",
+          refreshing: false,
+          error_code: "model_error",
+          refresh: {
+            in_flight: false,
+            last_attempt: { status: "failed", error_code: "model_error", finished_at: minutesAgo(1) },
+          },
+        };
+      }
+      return { ...retained, state: "no_model", refreshing: false };
+    }
     case "program_many": {
       // 修复前的主线后端：程序区块完全不截断，某块条目可能远超每块上限（待验收/新回复/巡检/例行都容易超）。
       // 前端只能截断展示，不能因此报“布局中有无效内容”，也不该把程序布局本身当成错误。
@@ -1767,10 +2171,73 @@ http
         if (route === "/__fixture/overview-requests" && req.method === "GET") {
           return data(res, { count: overviewRequestCount });
         }
+        if (route === "/__fixture/overview-refresh" && req.method === "GET") {
+          return data(res, {
+            count: overviewRefreshCount,
+            generation: overviewRefreshGeneration,
+            in_flight: overviewRefreshInFlight,
+            error: overviewRefreshError,
+            last_failure: overviewRefreshLastFailure,
+          });
+        }
+        if (route === "/__fixture/overview-refresh" && req.method === "POST") {
+          const input = (await body(req)) ?? {};
+          if (input.reset) {
+            overviewRefreshCount = 0;
+            overviewRefreshGeneration = 0;
+            overviewRefreshInFlight = false;
+            overviewRefreshError = "";
+            overviewRefreshLastFailure = "";
+          }
+          if (typeof input.error === "string") overviewRefreshError = input.error;
+          return data(res, {
+            count: overviewRefreshCount,
+            generation: overviewRefreshGeneration,
+            in_flight: overviewRefreshInFlight,
+            error: overviewRefreshError,
+          });
+        }
+        const overviewRefreshPath = route.match(
+          /^\/projects\/([^/]+)\/overview\/refresh$/,
+        );
+        if (overviewRefreshPath && req.method === "POST") {
+          // 显式写入口：GET/打开页面/轮询都不经过这里，只有主动点刷新才会 +1。
+          overviewRefreshCount += 1;
+          if (overviewRefreshError === "no_model") {
+            return data(
+              res,
+              {
+                error: {
+                  code: "overview_no_model",
+                  message: "当前工作区没有可用的模型路由",
+                },
+              },
+              409,
+            );
+          }
+          if (overviewRefreshInFlight) {
+            // 同一项目已经有生成在途：只回在途事实，不排队也不重复生成。
+            return data(res, { status: "in_flight" }, 202);
+          }
+          overviewRefreshInFlight = true;
+          setTimeout(() => {
+            overviewRefreshInFlight = false;
+            if (overviewRefreshError === "failed") {
+              // 生成失败也要结束忙态，并让页面能从 last_attempt 给出失败原因。
+              overviewRefreshLastFailure = "model_error";
+              return;
+            }
+            overviewRefreshGeneration += 1;
+          }, 600);
+          return data(res, { status: "started" }, 202);
+        }
         const overviewPath = route.match(/^\/projects\/([^/]+)\/overview$/);
         if (overviewPath && req.method === "GET") {
           overviewRequestCount += 1;
-          return data(res, mockOverview(overviewPath[1]));
+          const payload = mockOverview(overviewPath[1]);
+          // 真实在途事实单独给出：页面不能用 refreshing 当忙态。
+          payload.refresh = overviewRefreshFacts();
+          return data(res, payload);
         }
         const activityAgents = [
           {

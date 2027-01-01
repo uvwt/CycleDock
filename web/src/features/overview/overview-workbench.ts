@@ -1,7 +1,10 @@
 import type {
   OverviewActionID,
+  OverviewAssessment,
+  OverviewAssessmentEntry,
   OverviewComponentID,
   OverviewCounts,
+  OverviewEvidence,
   OverviewEmphasis,
   OverviewHeight,
   OverviewMetric,
@@ -11,6 +14,7 @@ import type {
   OverviewSectionItem,
   OverviewWidth,
   ProjectOverview,
+  ProjectOverviewCatalogItem,
 } from "../../shared/api/types";
 
 /**
@@ -209,6 +213,8 @@ export type WorkbenchEntry = {
   checkinDisabled: boolean;
   executionStatus: string;
   executionStartedAt: string;
+  /** 执行停在等待人工放行：页面显示「等待放行」而不是运行中的进度。 */
+  waitsForApproval: boolean;
 };
 
 export type WorkbenchSection = {
@@ -226,6 +232,37 @@ export type WorkbenchSection = {
   entries: WorkbenchEntry[];
 };
 
+/** 判断里的证据：只保留可跳转的真实卡片/消息字段，点击时按原卡入口导航。 */
+export type WorkbenchEvidence = {
+  key: string;
+  title: string;
+  status: string;
+  cardID: string;
+  cardKind: OverviewSectionItem["card_kind"];
+  messageEventID: string;
+  /** 这条证据停在等待人工放行：证据胶囊与判断文案要说同一个阶段。 */
+  waitsForApproval: boolean;
+};
+
+export type WorkbenchAssessmentEntry = {
+  title: string;
+  why: string;
+  impact: string;
+  nextStep: string;
+  owner: string;
+  evidence: WorkbenchEvidence[];
+};
+
+/** 跨卡判断的前端形态：只收后端已校验过的闭集枚举与证据，其余一律忽略。 */
+export type WorkbenchAssessment = {
+  verdict: "action_needed" | "watch" | "all_clear" | "insufficient_info";
+  headline: string;
+  priorities: WorkbenchAssessmentEntry[];
+  handling: WorkbenchAssessmentEntry[];
+  watch: WorkbenchAssessmentEntry[];
+  limits: string;
+};
+
 export type WorkbenchModel = {
   source: "ai" | "program";
   intro: string;
@@ -233,6 +270,8 @@ export type WorkbenchModel = {
   /** 宽屏右栏辅助区块：只在未选中事项时显示，为空时整列收起。 */
   aside: WorkbenchSection[];
   entries: WorkbenchEntry[];
+  /** 跨卡判断；旧快照或回退布局时为空，页面按旧的摘要口径展示。 */
+  assessment: WorkbenchAssessment | null;
   counts: OverviewCounts;
   /**
    * 布局里有真正非法的内容（未知组件、越界枚举、缺必需组件、重复条目等），
@@ -286,6 +325,40 @@ function bucketFor(item: OverviewSectionItem): WorkbenchBucket {
 
 function cleanText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
+}
+
+/**
+ * 判断里已经引用过的待办：正文/右栏不再作为同一条待办重复列出（同键，或同卡同一种动作）。
+ * 只看证据本身，不猜因果——证据没覆盖的独立事项一条都不动。
+ */
+type AssessmentCoverage = { keys: Set<string>; cardActions: Set<string> };
+
+function bucketForStatus(status: string): WorkbenchBucket | "" {
+  switch (status) {
+    case "critical":
+    case "warning":
+    case "pending":
+    case "review":
+    case "running":
+    case "new_reply":
+      return status;
+    default:
+      return "";
+  }
+}
+
+function assessmentCoverage(assessment: WorkbenchAssessment | null): AssessmentCoverage {
+  const keys = new Set<string>();
+  const cardActions = new Set<string>();
+  if (!assessment) return { keys, cardActions };
+  for (const entry of [...assessment.priorities, ...assessment.handling, ...assessment.watch]) {
+    for (const ev of entry.evidence) {
+      keys.add(ev.key);
+      const bucket = bucketForStatus(ev.status);
+      if (ev.cardID && bucket) cardActions.add(`${ev.cardID}#${bucket}`);
+    }
+  }
+  return { keys, cardActions };
 }
 
 function isResolvedStatus(value: unknown): value is OverviewResolvedStatus {
@@ -344,8 +417,112 @@ function toEntry(
     checkinAt: cleanText(item.checkin_at),
     checkinDisabled: Boolean(item.checkin_disabled),
     executionStatus: cleanText(item.execution_status),
+    waitsForApproval: item.waits_for_approval === true,
     executionStartedAt: cleanText(item.execution_started_at),
   };
+}
+
+/** 目录条目按真实来源映射到受控组件：结果里的事项仍按来源渲染，不混成一种样式。 */
+const COMPONENT_FOR_ENTRY_KIND: Record<EntryKind, OverviewComponentID> = {
+  attention: "attention_list",
+  checkin: "checkin_board",
+  running: "running_list",
+  routine: "routine_list",
+};
+
+function isEntryKind(value: string): value is EntryKind {
+  return Object.prototype.hasOwnProperty.call(COMPONENT_FOR_ENTRY_KIND, value);
+}
+
+/**
+ * 把后端下发的完整事项目录解析成工作台条目。
+ * 目录与正文展示无关：后端已按真实身份（key）去重，这里只做受控校验——
+ * 未知类型、缺状态、没有原卡入口的一律丢弃，避免把不可见事项、假状态或空壳
+ * 塞进计数与搜索结果。
+ */
+function buildCatalogEntries(items: ProjectOverviewCatalogItem[]): WorkbenchEntry[] {
+  const entries: WorkbenchEntry[] = [];
+  const seenKeys = new Set<string>();
+  for (const raw of items) {
+    if (!raw || typeof raw !== "object") continue;
+    const kind = cleanText(raw.kind);
+    if (!isEntryKind(kind)) continue;
+    const cardID = cleanText(raw.card_id);
+    // 事项必须能回到原卡：缺卡片归属或卡片类型的条目会让「结果和原卡跳转」对不上，直接不进目录。
+    if (!cardID || !cleanText(raw.card_kind)) continue;
+    const component = COMPONENT_FOR_ENTRY_KIND[kind];
+    const spec = COMPONENT_REGISTRY[component];
+    const messageEventID = cleanText(raw.message_event_id);
+    const item: OverviewSectionItem = {
+      key: cleanText(raw.key),
+      kind,
+      status: cleanText(raw.status),
+      title: cleanText(raw.title),
+      detail: cleanText(raw.next_step),
+      card_id: cardID,
+      card_kind: raw.card_kind,
+      message_event_id: messageEventID || undefined,
+      ai_refined: raw.ai_refined === true,
+      actions:
+        messageEventID && kind === "attention"
+          ? ["open_card", "open_message"]
+          : ["open_card"],
+      checkin_at: cleanText(raw.checkin_at),
+      checkin_disabled: raw.checkin_disabled === true,
+      execution_status: cleanText(raw.execution_status),
+      execution_started_at: cleanText(raw.execution_started_at),
+      waits_for_approval: raw.waits_for_approval === true,
+    };
+    const entry = toEntry(item, component, spec, {
+      index: 0,
+      title: spec.title,
+      emphasis: "primary",
+    });
+    if (!entry || seenKeys.has(entry.key)) continue;
+    seenKeys.add(entry.key);
+    entries.push(entry);
+  }
+  return entries;
+}
+
+/** 分组结果对应的受控组件：分组的真实来源决定区块样式。 */
+const COMPONENT_FOR_BUCKET: Record<WorkbenchBucket, OverviewComponentID> = {
+  critical: "attention_list",
+  warning: "attention_list",
+  pending: "attention_list",
+  review: "attention_list",
+  new_reply: "attention_list",
+  checkin: "checkin_board",
+  running: "running_list",
+  routine: "routine_list",
+};
+
+/**
+ * 分组/搜索结果区块：按分组顺序把命中的真实事项分组列出。
+ * 这里刻意不做判断覆盖去重——默认正文的精选只是「不逐卡重复」的展示选择，
+ * 不能连带把独立事项藏起来；每条结果都保留原卡入口与真实状态。
+ */
+export function buildResultSections(entries: WorkbenchEntry[]): WorkbenchSection[] {
+  const sections: WorkbenchSection[] = [];
+  for (const bucket of WORKBENCH_BUCKETS) {
+    const bucketEntries = entries.filter((entry) => entry.bucket === bucket);
+    if (bucketEntries.length === 0) continue;
+    sections.push({
+      component: COMPONENT_FOR_BUCKET[bucket],
+      emphasis: "primary",
+      width: "full",
+      height: "normal",
+      title: WORKBENCH_BUCKET_LABEL[bucket],
+      hint: "",
+      body: "",
+      bullets: [],
+      metric: null,
+      progress: null,
+      aiSourced: false,
+      entries: bucketEntries,
+    });
+  }
+  return sections;
 }
 
 /**
@@ -365,6 +542,7 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
       sections: [],
       aside: [],
       entries: [],
+      assessment: null,
       counts,
       corrected: false,
       fallback: false,
@@ -384,6 +562,12 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
   const entries: WorkbenchEntry[] = [];
   const seenKeys = new Set<string>();
   const intro = cleanText(data.layout?.intro);
+  // 判断先算出来：它既是首屏的观念核心，也决定了正文里哪些事项已经讲过（不再重复列出）。
+  // normalizeAssessment 已经隐含「不可展示的判断返回 null」（action_needed 无优先项、缺 limits 等），
+  // 所以没有可用判断时 coverage 为空，正文口径与旧行为完全一致。
+  const assessment =
+    data.layout?.source === "ai" ? normalizeAssessment(data.assessment) : null;
+  const coverage = assessmentCoverage(assessment);
 
   // buildSection 校验并收敛单个受控区块（主区与右栏共用）：
   // 组件必须在注册表里、强调/宽高必须是受控枚举、正文走受限 Markdown、条目必须是真实且未用过的。
@@ -393,7 +577,7 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
     index: number,
     aiSourced: boolean,
     rail: boolean,
-  ): WorkbenchSection | null => {
+  ): { section: WorkbenchSection; coveredDropped: number } | null => {
     const softFail = () => {
       if (!rail) corrected = true;
     };
@@ -462,6 +646,7 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
     if (component === "metric_card" && !metric) return fail();
     if (component === "progress_card" && !progress) return fail();
     const sectionEntries: WorkbenchEntry[] = [];
+    let coveredDropped = 0;
     if (componentListsEntries(spec)) {
       const items = Array.isArray(raw.items) ? raw.items : [];
       // 每块只渲染前 MAX_SECTION_ITEMS 条（与后端 maxSectionItems 同口径），超量是截断不是非法。
@@ -479,6 +664,14 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
           softFail();
           continue;
         }
+        // 判断里已经用证据讲清楚的事项，不再作为相同待办在正文重复出现（可经证据胶囊回到原卡）。
+        if (
+          coverage.keys.has(entry.key) ||
+          (entry.cardID !== "" && coverage.cardActions.has(`${entry.cardID}#${entry.bucket}`))
+        ) {
+          coveredDropped += 1;
+          continue;
+        }
         seenKeys.add(entry.key);
         sectionEntries.push(entry);
       }
@@ -486,26 +679,31 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
       if (rail && sectionEntries.length === 0) return null;
     }
     return {
-      component,
-      emphasis: chosenEmphasis,
-      width,
-      height,
-      title,
-      hint,
-      body,
-      bullets,
-      metric,
-      progress,
-      aiSourced,
-      entries: sectionEntries,
+      section: {
+        component,
+        emphasis: chosenEmphasis,
+        width,
+        height,
+        title,
+        hint,
+        body,
+        bullets,
+        metric,
+        progress,
+        aiSourced,
+        entries: sectionEntries,
+      },
+      coveredDropped,
     };
   };
 
   rawSections.forEach((raw, index) => {
-    const section = buildSection(raw, index, Boolean(raw && (raw as OverviewSection).ai_sourced), false);
-    if (!section) return;
-    sections.push(section);
-    entries.push(...section.entries);
+    const built = buildSection(raw, index, Boolean(raw && (raw as OverviewSection).ai_sourced), false);
+    if (!built) return;
+    // 整块条目全被判断覆盖掉时不再留一个空壳区块（原本就空的区块保持原样，不算校正）。
+    if (built.coveredDropped > 0 && built.section.entries.length === 0) return;
+    sections.push(built.section);
+    entries.push(...built.section.entries);
   });
 
   // 右栏区块：只在未选中事项时显示；和主区共用 seenKeys，已出现在主区的条目不再重复。
@@ -514,15 +712,20 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
     ? data.layout.aside.slice(0, MAX_RAIL_SECTIONS)
     : [];
   rawAside.forEach((raw) => {
-    const section = buildSection(raw, sections.length, true, true);
-    if (section) aside.push(section);
+    const built = buildSection(raw, sections.length, true, true);
+    if (built) aside.push(built.section);
   });
 
+  // 即使所有事项都已归入判断、正文一个条目区块都不剩，也不能退回逐卡程序布局——
+  // 那样会既盖掉判断，又把已经讲清楚的事项重新列一遍。
   const hasItemSection = sections.some((section) =>
     componentListsEntries(COMPONENT_REGISTRY[section.component]),
   );
   const hasStatStrip = sections.some((section) => section.component === "stat_strip");
-  if (!hasItemSection) {
+  if (!hasItemSection && assessment) {
+    // 有判断时的正文本来就是精选：没有条目区块是正常结果，只补上必需的计数条。
+    if (!hasStatStrip) sections.push(programStatStrip());
+  } else if (!hasItemSection) {
     // 布局里没有任何条目区块：按真实的 items 与 routine 生成确定性的程序布局。
     layoutSource = "program";
     // 只有“本该是 AI 布局却连一个条目区块都没有”才算非法；后端自己给的程序布局属于正常回退。
@@ -539,15 +742,96 @@ export function resolveWorkbench(data: ProjectOverview | undefined): WorkbenchMo
     corrected = true;
   }
 
+  // 计数、分组与搜索按「完整事项目录」算：正文允许按判断覆盖去重，但被判断引用过的事项
+  // 仍然是独立存在的真实事项，必须在侧栏数得到、搜得着、点得开。
+  // 旧接口没有目录字段时退回正文条目，口径与升级前一致，不会凭空多出或漏掉事项。
+  const catalogEntries = Array.isArray(data.catalog)
+    ? buildCatalogEntries(data.catalog)
+    : null;
+
   return {
     source: layoutSource,
     intro,
     sections,
     aside,
-    entries,
+    entries: catalogEntries ?? entries,
+    assessment,
     counts,
     corrected,
     fallback,
+  };
+}
+
+const ASSESSMENT_VERDICTS: Array<WorkbenchAssessment["verdict"]> = [
+  "action_needed",
+  "watch",
+  "all_clear",
+  "insufficient_info",
+];
+
+function normalizeEvidence(raw: unknown): WorkbenchEvidence | null {
+  if (!raw || typeof raw !== "object") return null;
+  const value = raw as Partial<OverviewEvidence>;
+  const key = cleanText(value.key);
+  const cardID = cleanText(value.card_id);
+  // 没有卡片归属的证据无法追溯原卡入口，直接丢弃。
+  if (!key || !cardID) return null;
+  return {
+    key,
+    title: cleanText(value.title),
+    status: cleanText(value.status),
+    cardID,
+    cardKind: (value.card_kind || "") as OverviewSectionItem["card_kind"],
+    messageEventID: cleanText(value.message_event_id),
+    waitsForApproval: value.waits_for_approval === true,
+  };
+}
+
+function normalizeAssessmentEntries(raw: unknown): WorkbenchAssessmentEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const entries: WorkbenchAssessmentEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const value = item as Partial<OverviewAssessmentEntry>;
+    const title = cleanText(value.title);
+    const evidence = Array.isArray(value.evidence)
+      ? value.evidence.map(normalizeEvidence).filter((entry): entry is WorkbenchEvidence => entry !== null)
+      : [];
+    // 只剩文字没有可核实证据的条目不展示，避免出现无法追溯的判断。
+    if (!title || evidence.length === 0) continue;
+    entries.push({
+      title,
+      why: cleanText(value.why),
+      impact: cleanText(value.impact),
+      nextStep: cleanText(value.next_step),
+      owner: cleanText(value.owner),
+      evidence,
+    });
+  }
+  return entries;
+}
+
+/**
+ * 把后端返回的判断收敛成前端可展示的形态：verdict 只认四个闭集取值，
+ * 证据必须带卡片归属；action_needed 却没有任何可展示的优先项时整块判断不成立。
+ */
+export function normalizeAssessment(raw: OverviewAssessment | undefined): WorkbenchAssessment | null {
+  if (!raw || typeof raw !== "object") return null;
+  const verdict = cleanText(raw.verdict) as WorkbenchAssessment["verdict"];
+  const headline = cleanText(raw.headline);
+  if (!ASSESSMENT_VERDICTS.includes(verdict) || !headline) return null;
+  const priorities = normalizeAssessmentEntries(raw.priorities);
+  if (verdict === "action_needed" && priorities.length === 0) return null;
+  const limits = cleanText(raw.limits);
+  // 信息不足却不说清局限在哪，等于丢给用户一句无从核对的话。
+  if (verdict === "insufficient_info" && !limits) return null;
+  return {
+    verdict,
+    headline,
+    priorities: verdict === "action_needed" ? priorities : [],
+    handling: normalizeAssessmentEntries(raw.handling),
+    watch: normalizeAssessmentEntries(raw.watch),
+    limits,
   };
 }
 
@@ -697,22 +981,3 @@ export function filterWorkbenchEntries(
   });
 }
 
-/** 筛选某分组后仍应显示的受控区块（保留区块本身的结构与顺序）。 */
-export function filterWorkbenchSections(
-  sections: WorkbenchSection[],
-  visibleEntries: WorkbenchEntry[],
-): WorkbenchSection[] {
-  const visibleKeys = new Set(visibleEntries.map((entry) => entry.key));
-  const out: WorkbenchSection[] = [];
-  for (const section of sections) {
-    const spec = COMPONENT_REGISTRY[section.component];
-    if (!componentListsEntries(spec)) {
-      out.push(section);
-      continue;
-    }
-    const entries = section.entries.filter((entry) => visibleKeys.has(entry.key));
-    if (entries.length === 0) continue;
-    out.push({ ...section, entries });
-  }
-  return out;
-}

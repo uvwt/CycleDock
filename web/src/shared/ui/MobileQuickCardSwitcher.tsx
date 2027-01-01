@@ -46,7 +46,10 @@ import {
 } from "../lib/card-focus";
 import { patchCachedCard, removeCachedCard } from "../lib/card-cache";
 import { useCardNotificationMute } from "../lib/useCardNotificationMute";
-import { activeCardAutoReadSuppression } from "../lib/card-read-state";
+import {
+  activeCardAutoReadSuppression,
+  getReviewTabUnreadIDs,
+} from "../lib/card-read-state";
 import {
   useBatchMarkCardsRead,
   useCardReadState,
@@ -544,6 +547,14 @@ export function QuickCardSwitcherModal({
         : [],
     [activeTab, currentList],
   );
+
+  // 「一键已读」只落在「待验收」Tab：候选集是待验收分组经搜索过滤后的未读卡片。
+  // 其他 Tab 恒为空（getReviewTabUnreadIDs 内部把关），避免入口被放开后误清范围外卡片；
+  // 与列表徽标、未读计数共用 isCardUnread 口径，只清读状态，不影响选择、生命周期和置顶。
+  const reviewUnreadIDs = useMemo(
+    () => getReviewTabUnreadIDs(activeTab, currentList, activeCardID),
+    [activeTab, currentList, activeCardID],
+  );
   // 仅在「待验收」Tab 且存在待验收卡片时保持批量验收态，切换 Tab 或列表清空后自动退出
   const isBatchMode =
     Boolean(projectID) &&
@@ -1039,8 +1050,8 @@ export function QuickCardSwitcherModal({
           </div>
 
           {/* 搜索过滤框 */}
-          <div className="mt-2.5 flex items-center gap-2">
-            <div className="relative min-w-0 flex-1">
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            <div className="relative min-w-0 flex-1 basis-44">
               <Search className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <input
                 ref={searchInputRef}
@@ -1065,27 +1076,57 @@ export function QuickCardSwitcherModal({
                 </button>
               )}
             </div>
+            {/* 待验收的批量操作成组出现：窄屏放不下时整体换到第二行，不与搜索框互相挤压 */}
             {activeTab === "review" && reviewCards.length > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (isBatchMode) {
-                    exitBatchMode();
-                  } else {
-                    setSelectedReviewIDs(new Set());
-                    setBatchProjectID(projectID);
-                  }
-                }}
-                className={cn(
-                  "inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium whitespace-nowrap transition-colors",
-                  isBatchMode
-                    ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
-                    : "border-line/80 bg-surface text-muted-foreground hover:border-emerald-500/40 hover:bg-emerald-500/8 hover:text-emerald-700 dark:hover:text-emerald-300",
+              <div className="ms-auto flex shrink-0 items-center gap-1.5">
+                {reviewUnreadIDs.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={batchMarkRead.isPending}
+                    aria-label={t("一键已读待验收的 {{count}} 张未读卡片", {
+                      count: reviewUnreadIDs.length,
+                    })}
+                    title={t("一键已读待验收的 {{count}} 张未读卡片", {
+                      count: reviewUnreadIDs.length,
+                    })}
+                    onClick={() =>
+                      void batchMarkRead.markBatchRead(reviewUnreadIDs)
+                    }
+                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 text-xs font-medium whitespace-nowrap text-sky-700 transition-colors hover:bg-sky-500/20 disabled:opacity-50 dark:text-sky-300"
+                  >
+                    {batchMarkRead.isPending ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <CheckCheck className="size-3.5" />
+                    )}
+                    <span>
+                      {t("一键已读 ({{count}})", {
+                        count: reviewUnreadIDs.length,
+                      })}
+                    </span>
+                  </button>
                 )}
-              >
-                <ListChecks className="size-3.5" />
-                <span>{isBatchMode ? t("取消") : t("批量验收")}</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isBatchMode) {
+                      exitBatchMode();
+                    } else {
+                      setSelectedReviewIDs(new Set());
+                      setBatchProjectID(projectID);
+                    }
+                  }}
+                  className={cn(
+                    "inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium whitespace-nowrap transition-colors",
+                    isBatchMode
+                      ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                      : "border-line/80 bg-surface text-muted-foreground hover:border-emerald-500/40 hover:bg-emerald-500/8 hover:text-emerald-700 dark:hover:text-emerald-300",
+                  )}
+                >
+                  <ListChecks className="size-3.5" />
+                  <span>{isBatchMode ? t("取消") : t("批量验收")}</span>
+                </button>
+              </div>
             )}
           </div>
 

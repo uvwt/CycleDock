@@ -15,20 +15,40 @@ import (
 	"github.com/uvwt/CycleDock/internal/overview"
 )
 
-// 概要生成预算必须覆盖内置模型单请求上限，否则与 Agent 共用路由的长生成
-// 会在外层被提前掐断，表现为「每次刷新都必然超时」。
-func TestOverviewGenerationBudgetExceedsModelRequestTimeout(t *testing.T) {
+// 概要生成的时间口径有一条硬性不等式：总预算必须大于「单路由超时 × 至少两条候选路由」。
+//
+// 这条不等式过去写反了——当时按「预算要大于单请求上限」取值，结果单路由 120s 加同路由
+// 重试 2 次（合计 240s）比 130s 预算还长，第一条路由挂起后 failover 一次都轮不到，
+// 生产上表现为 duration_ms 正好等于预算、output_bytes=0。
+func TestOverviewGenerationBudgetCoversFailoverAcrossRoutes(t *testing.T) {
 	dispatcher := &Dispatcher{}
-	got := dispatcher.overviewGenerationBudget()
-	if got != overviewGenerationTimeout {
+	if got := dispatcher.overviewGenerationBudget(); got != overviewGenerationTimeout {
 		t.Fatalf("unexpected default budget: %v", got)
 	}
-	if got <= agentconfig.DefaultModelRequestTimeout {
-		t.Fatalf("default overview budget %v must exceed model request timeout %v", got, agentconfig.DefaultModelRequestTimeout)
+	route := dispatcher.overviewRouteBudget()
+	if route != overviewRouteTimeout {
+		t.Fatalf("unexpected default route timeout: %v", route)
 	}
+	// 单路由上限必须明显小于总预算，且至少留得下两条路由的尝试空间。
+	if route >= dispatcher.overviewGenerationBudget() {
+		t.Fatalf("route timeout %v must stay below the total budget %v", route, dispatcher.overviewGenerationBudget())
+	}
+	if 2*route > dispatcher.overviewGenerationBudget() {
+		t.Fatalf("budget %v cannot cover two routes at %v each", dispatcher.overviewGenerationBudget(), route)
+	}
+	// 单路由上限也必须低于内置回复的单请求上限，否则挂起的一条路由就能吃掉整份预算。
+	if route >= agentconfig.DefaultModelRequestTimeout {
+		t.Fatalf("route timeout %v must stay below the reply request timeout %v", route, agentconfig.DefaultModelRequestTimeout)
+	}
+
 	injected := &Dispatcher{overviewTimeout: 2 * time.Second}
 	if budget := injected.overviewGenerationBudget(); budget != 2*time.Second {
 		t.Fatalf("injected budget not honoured: %v", budget)
+	}
+	// 预算被注入得更短时，单路由上限必须一起收紧：始终只占预算的一半，
+	// 保证任何预算下都还留得下第二条候选路由。
+	if route := injected.overviewRouteBudget(); route != time.Second {
+		t.Fatalf("injected budget must halve the route timeout, got %v", route)
 	}
 }
 

@@ -1,5 +1,8 @@
 import type { Card } from "../../shared/api/types";
-import { isCardUnread } from "../../shared/lib/card-read-state";
+import {
+  getUnreadCardIDs,
+  isCardUnread,
+} from "../../shared/lib/card-read-state";
 
 export interface DiscussionListSections {
   /** 顶部常驻区：项目主聊天（固定第一）+ 手动置顶讨论（含置顶的免打扰讨论） */
@@ -50,13 +53,7 @@ export function getUnreadDiscussionCardIDs(
   cards: readonly Pick<Card, "id" | "unread" | "marked_unread">[],
   activeCardID?: string,
 ): string[] {
-  const ids: string[] = [];
-  for (const card of cards) {
-    if (isCardUnread(card, Boolean(activeCardID && card.id === activeCardID))) {
-      ids.push(card.id);
-    }
-  }
-  return ids;
+  return getUnreadCardIDs(cards, activeCardID);
 }
 
 /**

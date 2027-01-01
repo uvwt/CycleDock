@@ -36,6 +36,12 @@ const (
 	tokenUsageSourceKey = "cycledock.token_usage_source"
 	modelRouteIDKey     = "cycledock.model_route_id"
 	modelProviderKey    = "cycledock.model_provider"
+	// modelFinishReasonKey 透传上游结束原因：调用方据此区分正常结束、被输出上限截断或内容过滤。
+	// 它只是响应元数据，不改变 ADK Turn 的完成语义。
+	modelFinishReasonKey = "cycledock.model_finish_reason"
+	// modelTransportObservationsKey 透传本次调用里每次实际请求尝试的传输形态摘要。
+	// 只有后台生成（概要）会填；它只含形态枚举与数字，供成功与失败两条路径共用。
+	modelTransportObservationsKey = "cycledock.model_transport_observations"
 
 	// 按 quarter-token（1/4 token）为最小单位累加字符权重：
 	// - ASCII 字符约 4 字符 ≈ 1 token（权重 1）
@@ -146,8 +152,22 @@ type adkRouteModel struct {
 	compactionTimeBudget *compactionBudget
 	requestTimeout       time.Duration
 	maxRequestAttempts   int
-	sharedActiveIndex    *atomic.Int32
-	ownActiveIndexSlot   atomic.Int32
+	// routeRejectionsFailover 表示「某条路由以请求级错误拒收」时是否继续切下一条路由。
+	// 只对后台生成（概要与压缩）开启：同一份请求体在不同 provider/模型上是否被接受
+	// 取决于该路由自身，一条路由的 400 不能当作整份请求错误的全局判决。
+	// 回复链路保持关闭：那里需要用户改的是自己这次请求，换路由只会掩盖问题。
+	routeRejectionsFailover bool
+	sharedActiveIndex       *atomic.Int32
+	ownActiveIndexSlot      atomic.Int32
+	// backgroundStream 让后台生成（概要与元数据）改走流式请求：请求体带 stream=true，
+	// 但增量一律不转发给任何人，只为能观测「上游在出结果之前有没有在出字节」。
+	// 回复链路不开启：那里需要增量去做实时渲染。
+	backgroundStream bool
+	// transportObservations 记录最近一次 GenerateContent 里每次实际请求尝试的脱敏观测。
+	// 必须是列表而不是单值：切路由后先前那一路「收到过块」是判断上游行为的关键证据，
+	// 只留最后一路会把它抹掉。
+	transportMu           sync.Mutex
+	transportObservations []routeTransportObservation
 
 	mu                    sync.Mutex
 	modelCalls            int
@@ -314,6 +334,22 @@ func (m *adkRouteModel) withAttachmentsService(service *attachments.Service) *ad
 //   - 单条路由请求超时改用压缩级别，而不是复用回复的 120s；
 //   - 单路由失败后不再重试，直接切到备用路由。
 func (m *adkRouteModel) withCompactionProfile(timeout time.Duration) *adkRouteModel {
+	return m.withSingleAttemptProfile(timeout)
+}
+
+// withSingleAttemptProfile 把实例切换为后台任务策略：单条路由一个比总预算小得多的
+// 请求超时，每条路由只请求一次，并且路由级拒收不终止整轮。
+//
+// 概要与元数据这类后台生成不能用「回复」策略：回复策略是单路由 120s、同路由重试 2 次，
+// 合计 240s，比后台任务的总预算（130s）还长。一旦第一条路由挂起，第一次超时后同路由
+// 重试会直接把剩余预算吃光，备用路由的 failover 永远没有时间，最终表现为
+// 「duration 正好等于总预算、output_bytes=0」。压缩链路已按这个结论改过，这里同一处理。
+//
+// 同时开启 routeRejectionsFailover：生产 2026-12-20 的概要失败是在一条路由用满单路由
+// 上限之后，被另一条路由的 400 立刻中止的。请求体只有一份，某个 provider 拒收它只说明
+// 这条路由不接受，不代表其余候选路由也会拒绝；而「非重试错误直接失败」会让整轮在
+// 还没试完路由时就结束，并且把前面那条超时也一起丢掉。
+func (m *adkRouteModel) withSingleAttemptProfile(timeout time.Duration) *adkRouteModel {
 	if m == nil {
 		return nil
 	}
@@ -321,7 +357,95 @@ func (m *adkRouteModel) withCompactionProfile(timeout time.Duration) *adkRouteMo
 		m.requestTimeout = timeout
 	}
 	m.maxRequestAttempts = 1
+	m.routeRejectionsFailover = true
 	return m
+}
+
+// canFailOverRejectedRoute 判断是否应当跳过当前路由的拒收错误、继续尝试下一条。
+//
+// 只在后台生成策略下、且确实还有没试过的路由时成立。这里不重试原路由：
+// 同一条路由对同一份请求体的拒收是确定性的，重试只会重复失败。
+// withStreamingBackground 让这条模型实例的后台生成改走流式请求。
+//
+// 目的是拿事实，不是改语义：概要请求目前是非流式的，完成前一个字节都没有，
+// 于是单路由超时只能按「总时长」定，分不清「还在算」与「已经死了」。
+// 走流式后，只要上游出字节我们就能观测到；但增量本身不进任何前端事件、
+// 也不改变最终正文的聚合结果，所以这个开关只影响请求形态与可观测性。
+func (m *adkRouteModel) withStreamingBackground() *adkRouteModel {
+	if m == nil {
+		return nil
+	}
+	m.backgroundStream = true
+	return m
+}
+
+// routeTransportObservation 把一次实际请求尝试的观测绑到它所属的路由序号上。
+// 只含路由序号、形态枚举与数字，不含正文、凭证或思考内容。
+type routeTransportObservation struct {
+	RouteIndex  int
+	Observation modelclient.TransportObservation
+}
+
+// recordTransportObservation 追加一条观测。列表在一次 GenerateContent 内累计，
+// 不做「新请求覆盖旧值」：覆盖会让「上一路其实收到过块」这个事实消失。
+func (m *adkRouteModel) recordTransportObservation(routeIndex int, observation modelclient.TransportObservation) {
+	if m == nil {
+		return
+	}
+	m.transportMu.Lock()
+	m.transportObservations = append(m.transportObservations, routeTransportObservation{
+		RouteIndex:  routeIndex,
+		Observation: observation,
+	})
+	m.transportMu.Unlock()
+}
+
+// startTransportSession 在每次 GenerateContent 开始时清空观测，
+// 这样调用方读到的永远是「本次调用」的完整尝试序列，不会混进上一次调用的残留。
+func (m *adkRouteModel) startTransportSession() {
+	if m == nil {
+		return
+	}
+	m.transportMu.Lock()
+	m.transportObservations = nil
+	m.transportMu.Unlock()
+}
+
+// lastTransportObservations 返回本次调用已经发生的全部尝试观测（按发生顺序）。
+// 成功与失败都会走到这里，所以两种路径都能按这些安全字段判断传输形态。
+func (m *adkRouteModel) lastTransportObservations() []routeTransportObservation {
+	if m == nil {
+		return nil
+	}
+	m.transportMu.Lock()
+	defer m.transportMu.Unlock()
+	return append([]routeTransportObservation(nil), m.transportObservations...)
+}
+
+func (m *adkRouteModel) canFailOverRejectedRoute(step, routeCount int) bool {
+	return m != nil && m.routeRejectionsFailover && step+1 < routeCount
+}
+
+// routeAbortError 在中止整轮时保留已经失败过的路由。
+//
+// 提前中止（当前路由拒收、没有剩余路由可切换）会把前面已经发生的失败丢掉，
+// 生产上就表现为「一条路由超时 + 一条路由拒收」最后只剩一个裸 400，连走过几条路由都看不出来。
+// 这里把两者合并成多路由错误，让上层诊断能记录完整失败链；
+// 只有当前这一条路由失败时仍返回原始错误，回复链路的公开文案与分类因此保持不变。
+func routeAbortError(cause error, previous []RouteFailureEntry, index int, route store.ModelRoute) error {
+	if cause == nil || len(previous) == 0 {
+		return cause
+	}
+	entries := make([]RouteFailureEntry, 0, len(previous)+1)
+	entries = append(entries, previous...)
+	entries = append(entries, RouteFailureEntry{
+		RouteIndex: index,
+		RouteID:    route.ID,
+		Model:      strings.TrimSpace(route.Model),
+		Provider:   normalizedProviderType(route.ProviderType),
+		Err:        cause,
+	})
+	return &MultiRouteError{Entries: entries}
 }
 
 // requestAttempts 返回单条路由允许的请求次数；未显式配置时为普通回复的默认值 2
@@ -371,6 +495,8 @@ func (m *adkRouteModel) GenerateContent(
 	stream bool,
 ) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
+		// 观测按「本次调用」计：先清空，避免混进上一次调用的残留。
+		m.startTransportSession()
 		messages, tools, err := adkRequestToModelClientWithMedia(
 			ctx,
 			req,
@@ -445,8 +571,10 @@ func (m *adkRouteModel) GenerateContent(
 
 			config, err := m.routeConfig(ctx, matchedRoute)
 			if err != nil {
-				if !isRetryableModelRouteError(ctx, err) {
-					yield(nil, err)
+				// 这条路由自己的配置/凭据问题只影响这条路由：后台生成继续试下一条，
+				// 回复链路仍然直接失败。
+				if !isRetryableModelRouteError(ctx, err) && !m.canFailOverRejectedRoute(step, len(routeOrder)) {
+					yield(nil, routeAbortError(err, failures, i, matchedRoute))
 					return
 				}
 				recordRouteFailure(err)
@@ -474,6 +602,16 @@ func (m *adkRouteModel) GenerateContent(
 			var routeErr error
 			for requestAttempt := 0; requestAttempt < m.requestAttempts(); requestAttempt++ {
 				config.OutputSchema = outputSchema
+				if m.backgroundStream {
+					// 空回调只用于打开流式：没有它请求体就是 stream=false，
+					// 上游完成前不会给我们任何字节，也就无从判断「在算」还是「挂了」。
+					config.OnTextDelta = func(string) {}
+					// 每次实际尝试都单独上报一次，包括重试与降级重发。
+					routeIndex := i
+					config.OnTransportObserved = func(observation modelclient.TransportObservation) {
+						m.recordTransportObservation(routeIndex, observation)
+					}
+				}
 
 				requestCtx, cancel := context.WithCancel(ctx)
 				stopped := false
@@ -523,7 +661,14 @@ func (m *adkRouteModel) GenerateContent(
 					usage, usageSource, usageMetadata := resolveADKTokenUsage(req, completion)
 					response.UsageMetadata = usageMetadata
 					response.ModelVersion = strings.TrimSpace(matchedRoute.Model)
-					response.CustomMetadata = buildModelResponseMetadata(matchedRoute, usageSource)
+					response.CustomMetadata = buildModelResponseMetadata(matchedRoute, usageSource, completion.FinishReason)
+					// 成功路径也要能识别传输形态：否则「这次成功到底是流式收到了块还是走了 JSON 回退」
+					// 就永远查不到，而这两种情况对超时策略的含义完全相反。
+					if m.backgroundStream {
+						if summary := transportObservationSummary(m.lastTransportObservations()); summary != "" {
+							response.CustomMetadata[modelTransportObservationsKey] = summary
+						}
+					}
 
 					m.storeActiveRouteIndex(i)
 					m.recordTurnReasoning(routeKey, completion)
@@ -579,8 +724,15 @@ func (m *adkRouteModel) GenerateContent(
 					break
 				}
 				if !isRetryableModelRouteError(ctx, err) {
-					yield(nil, err)
-					return
+					// 后台生成把「该路由拒收这份请求」按路由级失败处理：继续试下一条候选路由，
+					// 但绝不在原路由上重试（同一路由的拒收是确定性的）。没有剩余路由时
+					// 仍然是一次真实失败，且失败链由外层聚合成多路由错误后落日志。
+					if !m.canFailOverRejectedRoute(step, len(routeOrder)) {
+						yield(nil, routeAbortError(err, failures, i, matchedRoute))
+						return
+					}
+					routeErr = err
+					break
 				}
 				routeErr = err
 				if requestAttempt+1 < m.requestAttempts() && isRetryableModelRequestError(ctx, err) {
@@ -1584,7 +1736,86 @@ func adkOutputSchema(config *genai.GenerateContentConfig) (*modelclient.OutputSc
 	if err != nil || schema == nil {
 		return nil, errors.New("ADK response JSON schema must be an object")
 	}
-	return &modelclient.OutputSchema{Name: "response", Schema: schema, Strict: true}, nil
+	// 严格模式只对「所有字段都必须出现」的 schema 有意义；不合规时上游会直接
+	// 以 invalid_json_schema 拒收整份请求（HTTP 400），这是请求级失败，
+	// 重试、换路由、加预算都不会成功。这里按 schema 自身能力决定是否开启，
+	// 而不是对任何 schema 一律声明 strict。
+	return &modelclient.OutputSchema{Name: "response", Schema: schema, Strict: strictSchemaCompatible(schema)}, nil
+}
+
+// strictSchemaCompatible 判断 schema 是否满足模型供应商严格模式的约束。
+//
+// 严格模式要求：每个对象都显式声明 additionalProperties=false，
+// 且 properties 中的每个字段都出现在 required——可选字段必须改用可空表达，
+// 不能靠「不写进 required 就不校验」。概要 schema 的右侧区块就是这种写法
+// （12 个属性只有 5 个必填），照原样声明 strict=true 会被判 schema 非法。
+func strictSchemaCompatible(schema map[string]any) bool {
+	if len(schema) == 0 {
+		return false
+	}
+	return strictNodeCompatible(schema)
+}
+
+// schemaNameSet 归一化属性名单。
+//
+// 生产路径里的 schema 来自 jsonObject 的 JSON 往返，数组类型是 []any；
+// 但结构化的 Go 字面量（以及直接调用本判定函数的用例）会用 []string。
+// 两种都认，避免把「字段名清单形状不同」误判成「schema 不合规」，
+// 从而在完全必填的 schema 上丢掉严格模式。
+func schemaNameSet(value any) map[string]struct{} {
+	names := make(map[string]struct{})
+	switch list := value.(type) {
+	case []any:
+		for _, item := range list {
+			if name, ok := item.(string); ok {
+				names[name] = struct{}{}
+			}
+		}
+	case []string:
+		for _, name := range list {
+			names[name] = struct{}{}
+		}
+	}
+	return names
+}
+
+func strictNodeCompatible(node map[string]any) bool {
+	if len(node) == 0 {
+		return true
+	}
+	// 组合子逐分支校验：任一分支持续不满足就无法保证严格输出。
+	for _, key := range []string{"anyOf", "oneOf", "allOf"} {
+		if branches, ok := node[key].([]any); ok {
+			for _, branch := range branches {
+				branchSchema, ok := branch.(map[string]any)
+				if !ok || !strictNodeCompatible(branchSchema) {
+					return false
+				}
+			}
+		}
+	}
+	types, _ := node["type"].(string)
+	switch types {
+	case "object":
+		if additional, ok := node["additionalProperties"].(bool); !ok || additional {
+			return false
+		}
+		required := schemaNameSet(node["required"])
+		properties, _ := node["properties"].(map[string]any)
+		for name, raw := range properties {
+			if _, ok := required[name]; !ok {
+				return false
+			}
+			if child, ok := raw.(map[string]any); ok && !strictNodeCompatible(child) {
+				return false
+			}
+		}
+	case "array":
+		if items, ok := node["items"].(map[string]any); ok && !strictNodeCompatible(items) {
+			return false
+		}
+	}
+	return true
 }
 
 func adkToolsToModelClient(config *genai.GenerateContentConfig) ([]modelclient.ToolDefinition, error) {
@@ -1697,10 +1928,13 @@ func normalizedProviderType(provider string) string {
 	return trimmed
 }
 
-func buildModelResponseMetadata(route store.ModelRoute, usageSource TokenUsageSource) map[string]any {
+func buildModelResponseMetadata(route store.ModelRoute, usageSource TokenUsageSource, finishReason string) map[string]any {
 	meta := map[string]any{
 		tokenUsageSourceKey: string(usageSource),
 		modelProviderKey:    normalizedProviderType(route.ProviderType),
+	}
+	if trimmed := strings.TrimSpace(finishReason); trimmed != "" {
+		meta[modelFinishReasonKey] = trimmed
 	}
 	if route.ID != uuid.Nil {
 		meta[modelRouteIDKey] = route.ID.String()
