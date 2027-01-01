@@ -305,6 +305,10 @@ func fetchModelsDevCatalog(
 		return err
 	}
 
+	// models.dev 会把同一个裸模型名挂在几十个渠道下（官方主厂商 + 第三方聚合），
+	// 裸名索引因此必须先收集全部声明、再统一做确定性裁定。若像过去那样按遍历顺序直接写 map，
+	// 同一模型的容量就会随 Go map 迭代顺序漂移（曾把内置 1M 的 deepseek-v4.1-flash 识别成第三方 32K）。
+	bareDeclarations := make(map[string][]modelsDevDeclaration, 512)
 	for providerKey, prov := range providers {
 		pKey := strings.ToLower(strings.TrimSpace(providerKey))
 		for modelKey, m := range prov.Models {
@@ -328,19 +332,27 @@ func fetchModelsDevCatalog(
 				maxInput:      inTokens,
 				maxOutput:     outTokens,
 			}
+			// 同一个模型可能同时以模型键与 id 出现，先按规范化名字去重，避免同一渠道的声明被重复计票。
+			modelNames := make(map[string]struct{}, 2)
 			for _, candidateID := range []string{modelKey, m.ID} {
 				norm := strings.ToLower(strings.TrimSpace(candidateID))
 				if norm == "" {
 					continue
 				}
-				// 优先保留官方主厂商（openai / anthropic / google / xai / deepseek / alibaba / moonshotai / zhipuai / minimax）的精确定义。
-				if _, exists := dest[norm]; !exists || isPrimaryVendorKey(pKey) {
-					dest[norm] = entry
-				}
+				modelNames[norm] = struct{}{}
+				// 渠道限定键（provider/model）没有歧义，直接保留该渠道自己的容量声明。
 				if pKey != "" && !strings.Contains(norm, "/") {
 					dest[pKey+"/"+norm] = entry
 				}
 			}
+			for norm := range modelNames {
+				bareDeclarations[norm] = append(bareDeclarations[norm], modelsDevDeclaration{providerKey: pKey, entry: entry})
+			}
+		}
+	}
+	for norm, declarations := range bareDeclarations {
+		if entry, ok := chooseModelsDevBareEntry(declarations); ok {
+			dest[norm] = entry
 		}
 	}
 	return nil
@@ -431,13 +443,83 @@ func fetchOpenRouterCatalog(
 	return nil
 }
 
-func isPrimaryVendorKey(providerKey string) bool {
-	switch providerKey {
-	case "openai", "anthropic", "google", "xai", "x-ai", "deepseek", "alibaba", "qwen", "moonshotai", "zhipuai", "minimax":
-		return true
-	default:
-		return false
+// modelsDevDeclaration 记录某个 models.dev 渠道对同一个裸模型名的容量声明。
+type modelsDevDeclaration struct {
+	providerKey string
+	entry       registryEntry
+}
+
+// modelsDevPrimaryVendors 是官方主厂商及其同族别名（如 alibaba-cn / qwen 属于 alibaba，x-ai 属于 xai）。
+// 第三方聚合渠道（qvac 之类）会把同一个小窗口模型挂到大量渠道下，只有官方条目能代表模型本身的能力。
+var modelsDevPrimaryVendors = map[string]struct{}{
+	"openai":     {},
+	"anthropic":  {},
+	"google":     {},
+	"xai":        {},
+	"x-ai":       {},
+	"deepseek":   {},
+	"alibaba":    {},
+	"alibaba-cn": {},
+	"qwen":       {},
+	"moonshotai": {},
+	"moonshot":   {},
+	"zhipuai":    {},
+	"z-ai":       {},
+	"zai":        {},
+	"minimax":    {},
+}
+
+// chooseModelsDevBareEntry 在多个渠道对同一裸模型名的声明中做确定性裁定：
+//  1. 只保留可信度最高的层级：官方主厂商（含同族别名）优先于第三方聚合渠道；
+//  2. 在该层级内按容量元组投票，票数最高者胜出，单渠道声明即取该渠道的确定值；
+//  3. 最高票并列说明渠道之间互相矛盾（第三方限流窗口与官方规格冲突就属此类），
+//     此时返回 false 让裸名标记为未知，而不是从候选里挑一个——过去的「谁先写入谁占位」
+//     实际由 Go map 迭代顺序决定，等于取随机值。
+func chooseModelsDevBareEntry(declarations []modelsDevDeclaration) (registryEntry, bool) {
+	if len(declarations) == 0 {
+		return registryEntry{}, false
 	}
+	bestTier := modelsDevVendorTier(declarations[0].providerKey)
+	for _, d := range declarations[1:] {
+		if tier := modelsDevVendorTier(d.providerKey); tier < bestTier {
+			bestTier = tier
+		}
+	}
+
+	votes := make(map[registryEntry]int, len(declarations))
+	topVotes := 0
+	for _, d := range declarations {
+		if modelsDevVendorTier(d.providerKey) != bestTier {
+			continue
+		}
+		votes[d.entry]++
+		if votes[d.entry] > topVotes {
+			topVotes = votes[d.entry]
+		}
+	}
+
+	winner, tied := registryEntry{}, false
+	for entry, count := range votes {
+		if count != topVotes {
+			continue
+		}
+		if winner != (registryEntry{}) {
+			tied = true
+			break
+		}
+		winner = entry
+	}
+	if tied {
+		return registryEntry{}, false
+	}
+	return winner, true
+}
+
+func modelsDevVendorTier(providerKey string) int {
+	if _, ok := modelsDevPrimaryVendors[providerKey]; ok {
+		return 0
+	}
+	return 1
 }
 
 // curatedModelRegistry 维护主流官方模型的精确容量元数据（作为离线兜底与基准测试字典）。
@@ -725,16 +807,16 @@ var knownProviderNamespaces = map[string]struct{}{
 var digitDotDigitPattern = regexp.MustCompile(`(\d)\.(\d)`)
 
 func lookupSingleKey(key string) (registryEntry, bool) {
-	onlineRegistryMu.RLock()
-	if len(onlineRegistryEntries) > 0 {
-		if entry, ok := onlineRegistryEntries[key]; ok {
-			onlineRegistryMu.RUnlock()
-			return entry, true
-		}
-	}
-	onlineRegistryMu.RUnlock()
-
+	// 内置精确条目优先于在线目录快照：在线目录里同名裸名可能被第三方渠道声明成小得多的窗口
+	// （deepseek-v4.1-flash 就同时存在官方 1M 规格与第三方 32K 限流窗口），
+	// 人工核对过的精确条目不应被在线抓取结果静默覆盖。在线目录负责补充内置表尚未收录的长尾模型。
 	if entry, ok := curatedModelRegistry[key]; ok {
+		return entry, true
+	}
+
+	onlineRegistryMu.RLock()
+	defer onlineRegistryMu.RUnlock()
+	if entry, ok := onlineRegistryEntries[key]; ok {
 		return entry, true
 	}
 	return registryEntry{}, false
