@@ -33,9 +33,11 @@ import {
 } from "../../shared/lib/card-claim";
 import {
   buildFocusSummary,
+  buildMutedHumanReplyFocus,
   getCardFocusReason,
   getFocusCardVisualStatus,
 } from "../../shared/lib/card-focus";
+import { safeRandomUUID } from "../../shared/lib/utils";
 import type { Card } from "../../shared/api/types";
 import { useProject } from "../../app/project-context";
 import { useContextSidebarVisible } from "../../app/context-sidebar";
@@ -115,13 +117,24 @@ export default function ChatHome() {
 
   function openFocusCard(card: Card) {
     setMobileListOpen(false);
-    if (card.kind === "discussion") {
-      navigate(`/chat/${card.project_id}/${card.id}`);
-    } else if (card.kind === "ongoing") {
-      navigate(`/plans/${card.project_id}/${card.id}`);
-    } else {
-      navigate(`/cards/${card.project_id}/${card.id}`);
+    const path =
+      card.kind === "discussion"
+        ? `/chat/${card.project_id}/${card.id}`
+        : card.kind === "ongoing"
+          ? `/plans/${card.project_id}/${card.id}`
+          : `/cards/${card.project_id}/${card.id}`;
+    const reason = getCardFocusReason(card);
+    const mutedFocus =
+      reason === "unread" ? buildMutedHumanReplyFocus(card) : null;
+    if (mutedFocus) {
+      navigate(path, {
+        state: {
+          focusMessage: { ...mutedFocus, nonce: safeRandomUUID() },
+        },
+      });
+      return;
     }
+    navigate(path);
   }
 
   function startDiscussion() {

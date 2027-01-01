@@ -72,6 +72,12 @@ export type Card = {
   current_attempt_runner_name?: string;
   /** 当前运行中 Attempt 的认领者来源类型（cycle_agent | oauth_client）。 */
   current_attempt_runner_kind?: string;
+  /** 当前运行/排队 Attempt 所属 Turn 的真实触发来源（human | schedule | system | trigger）。 */
+  current_attempt_turn_source?: string;
+  /** 当前阅读游标之后、来自人工 Turn 的最新未读 Agent 回复事件 ID。 */
+  unread_human_reply_event_id?: string;
+  /** 上述人工轮次未读回复的事件序号，用于定位和按上限推进已读游标。 */
+  unread_human_reply_sequence?: number;
   latest_attempt_status?: string;
   latest_message_sequence?: number;
   last_read_message_sequence?: number;

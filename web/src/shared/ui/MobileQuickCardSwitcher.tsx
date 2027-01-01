@@ -43,6 +43,8 @@ import {
   getCardFocusReason,
   getFocusCardVisualStatus,
   groupFocusCards,
+  resolveQuickSwitcherFocusMessage,
+  type CardFocusMessage,
 } from "../lib/card-focus";
 import { patchCachedCard, removeCachedCard } from "../lib/card-cache";
 import { useCardNotificationMute } from "../lib/useCardNotificationMute";
@@ -107,9 +109,6 @@ import {
   stepCircularIndex,
   stepSwitcherTab,
 } from "../lib/quick-switcher-keyboard";
-
-/** 「最近」点选时要回到的本人发言位置：Timeline 事件 ID 与事件序号。 */
-type RecentChatFocus = { eventID: string; sequence: number };
 
 export interface QuickCardSwitcherTriggerProps {
   projectID: string;
@@ -426,15 +425,35 @@ export function QuickCardSwitcherModal({
   const batchComplete = useBatchCompleteReviewCards(projectID);
 
   const handleSelectCard = useCallback(
-    (targetCard: Card, focusMessage?: RecentChatFocus) => {
+    (targetCard: Card, focusMessage?: CardFocusMessage) => {
       activeCardAutoReadSuppression.clearSuppressed(targetCard.id);
-      if (targetCard.id === activeCardID && targetCard.marked_unread) {
+      if (
+        targetCard.id === activeCardID &&
+        targetCard.marked_unread &&
+        typeof focusMessage?.readThroughSequence !== "number"
+      ) {
         readStateMutation.mutate({
           id: targetCard.id,
           unread: false,
           projectID: targetCard.project_id,
           isActive: true,
         });
+      }
+      if (
+        targetCard.id === activeCardID &&
+        typeof focusMessage?.readThroughSequence === "number"
+      ) {
+        // 已在当前卡片内再次定位到较早的人工回复时，会话不会重新初始化；
+        // 这里同样只按该回复序号推进已读游标，不吞掉后续消息。
+        const upToSequence = focusMessage.readThroughSequence;
+        void api
+          .markCardRead(targetCard.id, upToSequence)
+          .then(() =>
+            queryClient.invalidateQueries({
+              queryKey: keys.cards(targetCard.project_id),
+            }),
+          )
+          .catch(() => {});
       }
       setSelectedTab(null);
       setSearchQuery("");
@@ -459,21 +478,23 @@ export function QuickCardSwitcherModal({
           : undefined,
       );
     },
-    [activeCardID, navigate, onOpenChange, readStateMutation],
+    [activeCardID, navigate, onOpenChange, queryClient, readStateMutation],
   );
 
   // 所有入口（鼠标点选、键盘、悬停跳转）统一走这里：
-  // 「最近」带上本人最后一条发言的位置，其余 Tab 维持原有直接跳转。
+  // 「最近」回本人发言，「焦点」可跳人工未读，其余分类直接打开。
   const handleActivateCard = useCallback(
     (targetCard: Card) => {
-      const chat =
-        activeTab === "recent" ? recentChatsByCardID.get(targetCard.id) : undefined;
-      handleSelectCard(
+      const focusMessage = resolveQuickSwitcherFocusMessage(
+        activeTab,
         targetCard,
-        buildRecentChatFocus(chat) ?? undefined,
+        buildRecentChatFocus(recentChatsByCardID.get(targetCard.id)),
+        targetCard.id === activeCardID,
+        activeAttemptStatus,
       );
+      handleSelectCard(targetCard, focusMessage);
     },
-    [activeTab, handleSelectCard, recentChatsByCardID],
+    [activeCardID, activeAttemptStatus, activeTab, handleSelectCard, recentChatsByCardID],
   );
   const sheetTarget = useMemo(
     () => cards.find((item) => item.id === sheetTargetID) || null,
