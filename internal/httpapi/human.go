@@ -188,6 +188,9 @@ type cardResponse struct {
 	CurrentAttemptStartedAt  *time.Time `json:"current_attempt_started_at,omitempty"`
 	CurrentAttemptRunnerName string     `json:"current_attempt_runner_name,omitempty"`
 	CurrentAttemptRunnerKind string     `json:"current_attempt_runner_kind,omitempty"`
+	CurrentAttemptTurnSource string     `json:"current_attempt_turn_source,omitempty"`
+	UnreadHumanReplyEventID  *string    `json:"unread_human_reply_event_id,omitempty"`
+	UnreadHumanReplySequence *int64     `json:"unread_human_reply_sequence,omitempty"`
 	LatestAttemptStatus      string     `json:"latest_attempt_status,omitempty"`
 	LatestMessageSequence    *int64     `json:"latest_message_sequence,omitempty"`
 	LastReadMessageSequence  *int64     `json:"last_read_message_sequence,omitempty"`
@@ -664,21 +667,49 @@ func (api *API) markCardRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	identity := identityFromRequest(r)
-	sequence, err := api.store.MarkCardRead(
-		r.Context(), identity.WorkspaceID, cardID, identity.SourceID,
+
+	var upToSequence int64
+	if raw := r.URL.Query().Get("up_to_sequence"); raw != "" {
+		parsed, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || parsed <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid_up_to_sequence", "up_to_sequence must be a positive integer")
+			return
+		}
+		upToSequence = parsed
+	}
+
+	var (
+		sequence int64
+		err      error
 	)
+	if upToSequence > 0 {
+		sequence, err = api.store.MarkCardReadUpTo(
+			r.Context(), identity.WorkspaceID, cardID, identity.SourceID, upToSequence,
+		)
+	} else {
+		sequence, err = api.store.MarkCardRead(
+			r.Context(), identity.WorkspaceID, cardID, identity.SourceID,
+		)
+	}
 	if err != nil {
 		api.handleError(w, err)
 		return
 	}
-	if api.live != nil {
-		api.live.NotifyWorkspaceSSE(identity.WorkspaceID)
-	}
-	writeJSON(w, http.StatusOK, cardReadResponse{
+	response := cardReadResponse{
 		LastReadMessageSequence: sequence,
 		Unread:                  false,
 		MarkedUnread:            false,
-	})
+	}
+	if upToSequence > 0 {
+		if state, stateErr := api.store.GetCardReadState(r.Context(), identity.WorkspaceID, cardID, identity.SourceID); stateErr == nil {
+			response.Unread = state.Unread
+			response.MarkedUnread = state.MarkedUnread
+		}
+	}
+	if api.live != nil {
+		api.live.NotifyWorkspaceSSE(identity.WorkspaceID)
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (api *API) markCardUnread(w http.ResponseWriter, r *http.Request) {
@@ -1255,6 +1286,7 @@ func (api *API) getCard(w http.ResponseWriter, r *http.Request) {
 		}
 		response.Card.CurrentAttemptRunnerName = currentAttempt.RunnerName
 		response.Card.CurrentAttemptRunnerKind = string(currentAttempt.RunnerKind)
+		response.Card.CurrentAttemptTurnSource = string(currentAttempt.Source)
 	}
 	if err := api.attachTurnOrigins(r, cardID, response.AttemptHistory, response.CurrentAttempt); err != nil {
 		api.handleError(w, err)
@@ -2277,6 +2309,39 @@ func applyCardReadState(response *cardResponse, state store.CardReadState) {
 	response.LastReadMessageSequence = &lastRead
 	response.MarkedUnread = &markedUnread
 	response.Unread = &unread
+	if state.UnreadHumanReplyEventID != "" {
+		eventID := state.UnreadHumanReplyEventID
+		response.UnreadHumanReplyEventID = &eventID
+	} else {
+		response.UnreadHumanReplyEventID = nil
+	}
+	if state.UnreadHumanReplySequence > 0 {
+		sequence := state.UnreadHumanReplySequence
+		response.UnreadHumanReplySequence = &sequence
+	} else {
+		response.UnreadHumanReplySequence = nil
+	}
+}
+
+// applyMutedFocusSignals 填充免打扰卡进入焦点所需的客观信号：当前 Attempt 所属 Turn 的来源，
+// 以及当前人工阅读游标之后、来自人工 Turn 的最新未读 Agent 回复。规则判断仍由前端统一负责。
+func applyMutedFocusSignals(
+	response *cardResponse,
+	turnSource string,
+	unreadHumanReplyEventID string,
+	unreadHumanReplySequence int64,
+) {
+	if turnSource != "" {
+		response.CurrentAttemptTurnSource = turnSource
+	}
+	if unreadHumanReplyEventID != "" {
+		eventID := unreadHumanReplyEventID
+		response.UnreadHumanReplyEventID = &eventID
+	}
+	if unreadHumanReplySequence > 0 {
+		sequence := unreadHumanReplySequence
+		response.UnreadHumanReplySequence = &sequence
+	}
 }
 
 func todoNotificationModeOrDefault(mode string) string {
@@ -2387,6 +2452,12 @@ func cardSummaryToResponse(card db.ListProjectCardSummariesRow) cardResponse {
 		card.CurrentAttemptRunnerName,
 		card.CurrentAttemptRunnerKind,
 	)
+	applyMutedFocusSignals(
+		&response,
+		card.CurrentAttemptTurnSource,
+		card.UnreadHumanReplyEventID,
+		card.UnreadHumanReplySequence,
+	)
 	if card.LatestAttemptStatus != "" {
 		response.LatestAttemptStatus = card.LatestAttemptStatus
 	}
@@ -2441,6 +2512,12 @@ func activeCardSummaryToResponse(card db.ListProjectActiveCardSummariesRow) card
 		card.CurrentAttemptRunnerName,
 		card.CurrentAttemptRunnerKind,
 	)
+	applyMutedFocusSignals(
+		&response,
+		card.CurrentAttemptTurnSource,
+		card.UnreadHumanReplyEventID,
+		card.UnreadHumanReplySequence,
+	)
 	if card.LatestAttemptStatus != "" {
 		response.LatestAttemptStatus = card.LatestAttemptStatus
 	}
@@ -2494,6 +2571,12 @@ func doneCardSummaryToResponse(card db.ListProjectDoneCardsPagedRow) cardRespons
 		card.CurrentAttemptStartedAt,
 		card.CurrentAttemptRunnerName,
 		card.CurrentAttemptRunnerKind,
+	)
+	applyMutedFocusSignals(
+		&response,
+		card.CurrentAttemptTurnSource,
+		card.UnreadHumanReplyEventID,
+		card.UnreadHumanReplySequence,
 	)
 	if card.LatestAttemptStatus != "" {
 		response.LatestAttemptStatus = card.LatestAttemptStatus

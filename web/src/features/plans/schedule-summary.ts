@@ -10,7 +10,6 @@ export type ScheduleSummaryInput = Pick<
   | "hour"
   | "minute"
   | "next_trigger_at"
-  | "last_attempt_status"
 >;
 
 export type TranslateFn = (key: string) => string;
@@ -20,11 +19,15 @@ export type PlanScheduleSummary = {
   rulesText: string;
   /** 最早且合法的唯一一次「下次」触发文案（如 "下次 今天 13:17"）；不展示时为 null */
   nextTriggerText: string | null;
-  /** 卡片已暂停/已归档，或全部规则均已停用时的简短状态提示 */
+  /** 卡片已暂停/已归档时的简短状态提示 */
   statusHint: string | null;
-  /** 任意已启用规则最近一次执行失败 */
+  /**
+   * 这张卡片最近一次真实执行（不限触发来源）是否失败。
+   * 不能拿排程行的 last_attempt_status 判定：那个字段只记录「该排程最近一次触发的那轮」，
+   * 定时轮失败后人工续跑/重试成功，它仍停在 failed，会把已经恢复的卡片长期标红。
+   */
   hasFailedAttempt: boolean;
-  /** 卡片是否尚未配置任何排程规则 */
+  /** 卡片是否没有启用的排程规则 */
   isEmpty: boolean;
 };
 
@@ -213,14 +216,11 @@ export type SummarizePlanSchedulesOptions = {
   ongoingState?: OngoingState;
   now?: Date;
   t?: TranslateFn;
+  /** 卡片最近一次真实 attempt 的状态（卡片列表的 latest_attempt_status），只有 failed 才提示 */
+  latestAttemptStatus?: string;
 };
 
-/**
- * 汇总单张定时卡片的排程摘要：
- * - 有启用规则时仅汇总启用规则，忽略已停用的历史规则；
- * - 全部规则停用时仍保留合并后的周期文本，并标明“已停用”；
- * - 卡片运行中时仅展示所有启用规则里最早且合法的 1 个“下次”时间。
- */
+/** 与详情一致：只汇总启用规则，全停用等同未设置，整卡暂停保留周期。 */
 export function summarizePlanSchedules(
   schedules: readonly ScheduleSummaryInput[],
   options: SummarizePlanSchedulesOptions = {},
@@ -229,8 +229,10 @@ export function summarizePlanSchedules(
     ongoingState = "active",
     now = new Date(),
     t = identityTranslate,
+    latestAttemptStatus,
   } = options;
-  if (schedules.length === 0) {
+  const enabledSchedules = schedules.filter((item) => item.enabled);
+  if (enabledSchedules.length === 0) {
     return {
       rulesText: "",
       nextTriggerText: null,
@@ -240,13 +242,10 @@ export function summarizePlanSchedules(
     };
   }
 
-  const enabledSchedules = schedules.filter((item) => item.enabled);
-  const displayRules =
-    enabledSchedules.length > 0 ? enabledSchedules : schedules;
-  const rulesText = mergeScheduleRules(displayRules);
-  const hasFailedAttempt = enabledSchedules.some(
-    (item) => item.last_attempt_status === "failed",
-  );
+  const rulesText = mergeScheduleRules(enabledSchedules);
+  // 红字只认卡片级「最近一次真实执行」：排程行 last_attempt_status 会停留在上一次定时触发的结果，
+  // 定时轮失败后人工续跑成功它仍是 failed，会把已恢复的卡片长期标红。
+  const hasFailedAttempt = latestAttemptStatus === "failed";
 
   if (ongoingState === "paused") {
     return {
@@ -268,16 +267,6 @@ export function summarizePlanSchedules(
     };
   }
 
-  if (enabledSchedules.length === 0) {
-    return {
-      rulesText,
-      nextTriggerText: null,
-      statusHint: t("已停用"),
-      hasFailedAttempt: false,
-      isEmpty: false,
-    };
-  }
-
   let earliestISO: string | undefined;
   let earliestMs = Number.POSITIVE_INFINITY;
   for (const item of enabledSchedules) {
@@ -285,7 +274,7 @@ export function summarizePlanSchedules(
       continue;
     }
     const ms = new Date(item.next_trigger_at).getTime();
-    if (!Number.isNaN(ms) && ms < earliestMs) {
+    if (ms > now.getTime() && ms < earliestMs) {
       earliestMs = ms;
       earliestISO = item.next_trigger_at;
     }

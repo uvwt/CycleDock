@@ -274,12 +274,17 @@ export const api = {
     request<CardTimelinePaged>(
       `/cards/${id}/timeline?before_sequence=${encodeURIComponent(String(beforeSequence))}&limit=${encodeURIComponent(String(limit))}`,
     ),
-  markCardRead: (id: string) =>
-    request<{
+  markCardRead: (id: string, upToSequence?: number) => {
+    const qs =
+      typeof upToSequence === "number" && upToSequence > 0
+        ? `?up_to_sequence=${encodeURIComponent(String(upToSequence))}`
+        : "";
+    return request<{
       last_read_message_sequence: number;
       unread: boolean;
       marked_unread: boolean;
-    }>(`/cards/${id}/read`, "POST", {}),
+    }>(`/cards/${id}/read${qs}`, "POST", {});
+  },
   // 批量已读走一次请求：后端在同一语句里完成整批 upsert，返回真正发生变化的卡片数量。
   markCardsRead: (projectID: string, cardIDs: readonly string[]) =>
     request<{ updated_count: number; updated_card_ids: string[] }>(

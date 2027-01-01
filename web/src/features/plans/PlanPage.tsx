@@ -156,6 +156,7 @@ export default function PlanPage() {
     const summary = summarizePlanSchedules(cardSchedules, {
       ongoingState: card.ongoing_state || "active",
       t,
+      latestAttemptStatus: card.latest_attempt_status,
     });
     return (
       <button

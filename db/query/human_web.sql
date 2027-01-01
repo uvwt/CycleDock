@@ -53,6 +53,47 @@ SELECT
     current_attempt.started_at AS current_attempt_started_at,
     current_attempt_runner.name AS current_attempt_runner_name,
     current_attempt_runner.kind AS current_attempt_runner_kind,
+    COALESCE(current_turn.source, '')::text AS current_attempt_turn_source,
+    COALESCE((
+        SELECT e.id::text
+        FROM events e
+        JOIN turn_attempts human_attempt
+          ON human_attempt.workspace_id = e.workspace_id
+         AND human_attempt.card_id = e.card_id
+         AND human_attempt.id = e.attempt_id
+        JOIN card_turns human_turn
+          ON human_turn.workspace_id = human_attempt.workspace_id
+         AND human_turn.card_id = human_attempt.card_id
+         AND human_turn.id = human_attempt.turn_id
+        WHERE e.workspace_id = c.workspace_id
+          AND e.card_id = c.id
+          AND e.event_type = 'message'
+          AND e.actor_source_id <> sqlc.arg(source_id)
+          AND human_turn.source = 'human'
+          AND e.sequence > COALESCE(read_cursor.last_read_message_sequence, 0)
+        ORDER BY e.sequence DESC
+        LIMIT 1
+    ), '')::text AS unread_human_reply_event_id,
+    COALESCE((
+        SELECT e.sequence
+        FROM events e
+        JOIN turn_attempts human_attempt
+          ON human_attempt.workspace_id = e.workspace_id
+         AND human_attempt.card_id = e.card_id
+         AND human_attempt.id = e.attempt_id
+        JOIN card_turns human_turn
+          ON human_turn.workspace_id = human_attempt.workspace_id
+         AND human_turn.card_id = human_attempt.card_id
+         AND human_turn.id = human_attempt.turn_id
+        WHERE e.workspace_id = c.workspace_id
+          AND e.card_id = c.id
+          AND e.event_type = 'message'
+          AND e.actor_source_id <> sqlc.arg(source_id)
+          AND human_turn.source = 'human'
+          AND e.sequence > COALESCE(read_cursor.last_read_message_sequence, 0)
+        ORDER BY e.sequence DESC
+        LIMIT 1
+    ), 0)::bigint AS unread_human_reply_sequence,
     COALESCE((
         SELECT a.status
         FROM turn_attempts a
@@ -104,6 +145,10 @@ LEFT JOIN turn_attempts current_attempt
 LEFT JOIN sources current_attempt_runner
   ON current_attempt_runner.workspace_id = current_attempt.workspace_id
  AND current_attempt_runner.id = current_attempt.runner_source_id
+LEFT JOIN card_turns current_turn
+  ON current_turn.workspace_id = current_attempt.workspace_id
+ AND current_turn.card_id = current_attempt.card_id
+ AND current_turn.id = current_attempt.turn_id
 LEFT JOIN card_read_cursors read_cursor
   ON read_cursor.workspace_id = c.workspace_id
  AND read_cursor.card_id = c.id
@@ -139,6 +184,47 @@ SELECT
     current_attempt.started_at AS current_attempt_started_at,
     current_attempt_runner.name AS current_attempt_runner_name,
     current_attempt_runner.kind AS current_attempt_runner_kind,
+    COALESCE(current_turn.source, '')::text AS current_attempt_turn_source,
+    COALESCE((
+        SELECT e.id::text
+        FROM events e
+        JOIN turn_attempts human_attempt
+          ON human_attempt.workspace_id = e.workspace_id
+         AND human_attempt.card_id = e.card_id
+         AND human_attempt.id = e.attempt_id
+        JOIN card_turns human_turn
+          ON human_turn.workspace_id = human_attempt.workspace_id
+         AND human_turn.card_id = human_attempt.card_id
+         AND human_turn.id = human_attempt.turn_id
+        WHERE e.workspace_id = c.workspace_id
+          AND e.card_id = c.id
+          AND e.event_type = 'message'
+          AND e.actor_source_id <> sqlc.arg(source_id)
+          AND human_turn.source = 'human'
+          AND e.sequence > COALESCE(read_cursor.last_read_message_sequence, 0)
+        ORDER BY e.sequence DESC
+        LIMIT 1
+    ), '')::text AS unread_human_reply_event_id,
+    COALESCE((
+        SELECT e.sequence
+        FROM events e
+        JOIN turn_attempts human_attempt
+          ON human_attempt.workspace_id = e.workspace_id
+         AND human_attempt.card_id = e.card_id
+         AND human_attempt.id = e.attempt_id
+        JOIN card_turns human_turn
+          ON human_turn.workspace_id = human_attempt.workspace_id
+         AND human_turn.card_id = human_attempt.card_id
+         AND human_turn.id = human_attempt.turn_id
+        WHERE e.workspace_id = c.workspace_id
+          AND e.card_id = c.id
+          AND e.event_type = 'message'
+          AND e.actor_source_id <> sqlc.arg(source_id)
+          AND human_turn.source = 'human'
+          AND e.sequence > COALESCE(read_cursor.last_read_message_sequence, 0)
+        ORDER BY e.sequence DESC
+        LIMIT 1
+    ), 0)::bigint AS unread_human_reply_sequence,
     COALESCE((
         SELECT a.status
         FROM turn_attempts a
@@ -190,6 +276,10 @@ LEFT JOIN turn_attempts current_attempt
 LEFT JOIN sources current_attempt_runner
   ON current_attempt_runner.workspace_id = current_attempt.workspace_id
  AND current_attempt_runner.id = current_attempt.runner_source_id
+LEFT JOIN card_turns current_turn
+  ON current_turn.workspace_id = current_attempt.workspace_id
+ AND current_turn.card_id = current_attempt.card_id
+ AND current_turn.id = current_attempt.turn_id
 LEFT JOIN card_read_cursors read_cursor
   ON read_cursor.workspace_id = c.workspace_id
  AND read_cursor.card_id = c.id
@@ -226,6 +316,47 @@ SELECT
     current_attempt.started_at AS current_attempt_started_at,
     current_attempt_runner.name AS current_attempt_runner_name,
     current_attempt_runner.kind AS current_attempt_runner_kind,
+    COALESCE(current_turn.source, '')::text AS current_attempt_turn_source,
+    COALESCE((
+        SELECT e.id::text
+        FROM events e
+        JOIN turn_attempts human_attempt
+          ON human_attempt.workspace_id = e.workspace_id
+         AND human_attempt.card_id = e.card_id
+         AND human_attempt.id = e.attempt_id
+        JOIN card_turns human_turn
+          ON human_turn.workspace_id = human_attempt.workspace_id
+         AND human_turn.card_id = human_attempt.card_id
+         AND human_turn.id = human_attempt.turn_id
+        WHERE e.workspace_id = c.workspace_id
+          AND e.card_id = c.id
+          AND e.event_type = 'message'
+          AND e.actor_source_id <> sqlc.arg(source_id)
+          AND human_turn.source = 'human'
+          AND e.sequence > COALESCE(read_cursor.last_read_message_sequence, 0)
+        ORDER BY e.sequence DESC
+        LIMIT 1
+    ), '')::text AS unread_human_reply_event_id,
+    COALESCE((
+        SELECT e.sequence
+        FROM events e
+        JOIN turn_attempts human_attempt
+          ON human_attempt.workspace_id = e.workspace_id
+         AND human_attempt.card_id = e.card_id
+         AND human_attempt.id = e.attempt_id
+        JOIN card_turns human_turn
+          ON human_turn.workspace_id = human_attempt.workspace_id
+         AND human_turn.card_id = human_attempt.card_id
+         AND human_turn.id = human_attempt.turn_id
+        WHERE e.workspace_id = c.workspace_id
+          AND e.card_id = c.id
+          AND e.event_type = 'message'
+          AND e.actor_source_id <> sqlc.arg(source_id)
+          AND human_turn.source = 'human'
+          AND e.sequence > COALESCE(read_cursor.last_read_message_sequence, 0)
+        ORDER BY e.sequence DESC
+        LIMIT 1
+    ), 0)::bigint AS unread_human_reply_sequence,
     COALESCE((
         SELECT a.status
         FROM turn_attempts a
@@ -277,6 +408,10 @@ LEFT JOIN turn_attempts current_attempt
 LEFT JOIN sources current_attempt_runner
   ON current_attempt_runner.workspace_id = current_attempt.workspace_id
  AND current_attempt_runner.id = current_attempt.runner_source_id
+LEFT JOIN card_turns current_turn
+  ON current_turn.workspace_id = current_attempt.workspace_id
+ AND current_turn.card_id = current_attempt.card_id
+ AND current_turn.id = current_attempt.turn_id
 LEFT JOIN card_read_cursors read_cursor
   ON read_cursor.workspace_id = c.workspace_id
  AND read_cursor.card_id = c.id
@@ -363,7 +498,47 @@ SELECT
           ), 0) > COALESCE(read_cursor.last_read_message_sequence, 0)
         THEN true
         ELSE false
-    END)::boolean AS unread
+    END)::boolean AS unread,
+    COALESCE((
+        SELECT e.id::text
+        FROM events e
+        JOIN turn_attempts human_attempt
+          ON human_attempt.workspace_id = e.workspace_id
+         AND human_attempt.card_id = e.card_id
+         AND human_attempt.id = e.attempt_id
+        JOIN card_turns human_turn
+          ON human_turn.workspace_id = human_attempt.workspace_id
+         AND human_turn.card_id = human_attempt.card_id
+         AND human_turn.id = human_attempt.turn_id
+        WHERE e.workspace_id = c.workspace_id
+          AND e.card_id = c.id
+          AND e.event_type = 'message'
+          AND e.actor_source_id <> sqlc.arg(source_id)
+          AND human_turn.source = 'human'
+          AND e.sequence > COALESCE(read_cursor.last_read_message_sequence, 0)
+        ORDER BY e.sequence DESC
+        LIMIT 1
+    ), '')::text AS unread_human_reply_event_id,
+    COALESCE((
+        SELECT e.sequence
+        FROM events e
+        JOIN turn_attempts human_attempt
+          ON human_attempt.workspace_id = e.workspace_id
+         AND human_attempt.card_id = e.card_id
+         AND human_attempt.id = e.attempt_id
+        JOIN card_turns human_turn
+          ON human_turn.workspace_id = human_attempt.workspace_id
+         AND human_turn.card_id = human_attempt.card_id
+         AND human_turn.id = human_attempt.turn_id
+        WHERE e.workspace_id = c.workspace_id
+          AND e.card_id = c.id
+          AND e.event_type = 'message'
+          AND e.actor_source_id <> sqlc.arg(source_id)
+          AND human_turn.source = 'human'
+          AND e.sequence > COALESCE(read_cursor.last_read_message_sequence, 0)
+        ORDER BY e.sequence DESC
+        LIMIT 1
+    ), 0)::bigint AS unread_human_reply_sequence
 FROM cards c
 LEFT JOIN card_read_cursors read_cursor
   ON read_cursor.workspace_id = c.workspace_id
@@ -387,6 +562,51 @@ SELECT
           AND e.card_id = c.id
           AND e.event_type IN ('comment', 'message')
     ), 0),
+    false,
+    now()
+FROM cards c
+JOIN sources s
+  ON s.workspace_id = c.workspace_id
+ AND s.id = sqlc.arg(source_id)
+ AND s.kind = 'human'
+WHERE c.workspace_id = sqlc.arg(workspace_id)
+  AND c.id = sqlc.arg(card_id)
+ON CONFLICT (workspace_id, source_id, card_id) DO UPDATE
+SET last_read_message_sequence = GREATEST(
+        card_read_cursors.last_read_message_sequence,
+        EXCLUDED.last_read_message_sequence
+    ),
+    marked_unread = false,
+    updated_at = now()
+RETURNING last_read_message_sequence;
+
+-- name: MarkCardReadUpTo :one
+INSERT INTO card_read_cursors (
+    workspace_id, source_id, card_id, last_read_message_sequence, marked_unread, updated_at
+)
+SELECT
+    c.workspace_id,
+    s.id,
+    c.id,
+    CASE
+        WHEN sqlc.arg(up_to_sequence)::bigint > 0 THEN LEAST(
+            COALESCE((
+                SELECT MAX(e.sequence)
+                FROM events e
+                WHERE e.workspace_id = c.workspace_id
+                  AND e.card_id = c.id
+                  AND e.event_type IN ('comment', 'message')
+            ), 0),
+            sqlc.arg(up_to_sequence)::bigint
+        )
+        ELSE COALESCE((
+            SELECT MAX(e.sequence)
+            FROM events e
+            WHERE e.workspace_id = c.workspace_id
+              AND e.card_id = c.id
+              AND e.event_type IN ('comment', 'message')
+        ), 0)
+    END,
     false,
     now()
 FROM cards c

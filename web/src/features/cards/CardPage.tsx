@@ -74,8 +74,13 @@ type NavigationState = {
   initialMessage?: string;
   initialDeviceTarget?: DeviceTarget | null;
   initialIdempotencyKey?: string;
-  /** 快速切换「最近」带入的定位点：打开会话后回到本人那条发言。 */
-  focusMessage?: { eventID: string; sequence: number; nonce: string } | null;
+  /** 快速切换「最近」/静音卡人工回复带入的定位点：打开会话后回到对应消息。 */
+  focusMessage?: {
+    eventID: string;
+    sequence: number;
+    nonce: string;
+    readThroughSequence?: number;
+  } | null;
 };
 
 export default function CardPage() {
@@ -553,6 +558,7 @@ function CardPageContent({
     active: Boolean(cardID),
     detailFetching: detail.isFetching,
     detailReady: Boolean(detail.data?.card),
+    readThroughSequence: navState?.focusMessage?.readThroughSequence ?? null,
   });
 
   const sync = async () => {
