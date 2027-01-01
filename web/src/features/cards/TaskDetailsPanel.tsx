@@ -6,10 +6,7 @@ import {
   scheduleFormSchema,
   type ScheduleFormValues,
 } from "./schedule-form";
-import {
-  describeScheduleRows,
-  scheduleCardStateNotice,
-} from "./schedule-row";
+import { describeScheduleRows, scheduleCardStateNotice } from "./schedule-row";
 import { useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
@@ -99,7 +96,8 @@ export function TaskDetailsPanel({
                   <span>健康状态：</span>
                   <OngoingHealthBadge health={detail.health} />
                 </div>
-                {(detail.health === "warning" || detail.health === "critical") && (
+                {(detail.health === "warning" ||
+                  detail.health === "critical") && (
                   <button
                     type="button"
                     onClick={async () => {
@@ -153,11 +151,13 @@ export function ScheduleEditor({
 }) {
   const [editingID, setEditingID] = useState<string | "new" | null>(null);
   const [deleteID, setDeleteID] = useState<string | null>(null);
-  const editing = schedules.find((schedule) => schedule.id === editingID);
-  const deleteTarget = schedules.find((schedule) => schedule.id === deleteID);
-  // 单条日程只保留编辑和删除：暂停/恢复统一由整卡状态控制，
-  // 旧数据里单条停用的规则仍列出来（标注「已停用」），方便继续编辑或删除。
   const rows = describeScheduleRows(schedules, { ongoingState });
+  const editing = rows.find(
+    ({ schedule }) => schedule.id === editingID,
+  )?.schedule;
+  const deleteTarget = rows.find(
+    ({ schedule }) => schedule.id === deleteID,
+  )?.schedule;
   const cardStateNotice = scheduleCardStateNotice(ongoingState);
 
   const save = useMutation({
@@ -205,19 +205,20 @@ export function ScheduleEditor({
         {rows.length ? (
           rows.map((row) => (
             <div
-              key={row.id}
+              key={row.schedule.id}
               data-testid="schedule-row"
               className="rounded-xl bg-canvas p-3 text-sm"
             >
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="font-semibold text-foreground">{row.ruleText}</p>
+                  <p className="font-semibold text-foreground">
+                    {row.ruleText}
+                  </p>
                   <p className="mt-1 text-xs leading-5 text-muted-foreground">
                     {row.nextTriggerAt
                       ? `下次 ${new Date(row.nextTriggerAt).toLocaleString()} · `
                       : ""}
-                    {row.timezone}
-                    {row.disabled ? " · 已停用" : ""}
+                    {row.schedule.timezone}
                   </p>
                 </div>
                 <div className="flex shrink-0 gap-1">
@@ -225,7 +226,7 @@ export function ScheduleEditor({
                     variant="ghost"
                     disabled={save.isPending}
                     onClick={() => {
-                      setEditingID(row.id);
+                      setEditingID(row.schedule.id);
                     }}
                   >
                     <Pencil className="size-3.5" />
@@ -237,7 +238,7 @@ export function ScheduleEditor({
                       aria-label="删除日程"
                       disabled={remove.isPending}
                       onClick={() => {
-                        setDeleteID(row.id);
+                        setDeleteID(row.schedule.id);
                       }}
                     >
                       <Trash2 className="size-4" />
@@ -252,7 +253,8 @@ export function ScheduleEditor({
         )}
       </div>
 
-      {editingID ? (
+      {/* 刷新后目标失效时关闭编辑表单，不能退化成新增日程。 */}
+      {editingID === "new" || editing ? (
         <ScheduleForm
           key={editingID}
           schedule={editing}
@@ -317,8 +319,6 @@ function ScheduleForm({
     <form
       noValidate
       onSubmit={handleSubmit((value) => {
-        // 单条日程不再提供启用开关：新建记录默认启用，编辑旧停用规则时沿用原状态，
-        // 避免一次保存把停用的旧规则悄悄启用。
         if (!pending)
           onSave(scheduleFormInput(value, schedule?.enabled ?? true));
       })}

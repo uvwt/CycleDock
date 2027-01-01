@@ -2023,40 +2023,37 @@ function createInitialCardSchedules() {
 }
 let cardSchedules = createInitialCardSchedules();
 
-// 定时触发区块的隔离场景（只有截图/校验脚本显式开启，默认 fixture 不变）：
-// - legacy-off：19:00 启用日程 + 11:00 旧数据里单条停用的日程（连带过期下次时间）
-// - paused：整卡暂停，日程仍是启用状态，只是暂停期间不会触发
-// - empty：没有任何日程
+// 独立浏览器回归：停用规则故意放在前面，附带更早的触发时间和失败状态。
+// 每个场景独立启动；默认 smoke fixture 不变。
 const scheduleVariant = process.env.MOCK_SCHEDULE_VARIANT;
+function nextFixtureTrigger(hour, minute) {
+  // 日程回归场景固定为上海时区的每日规则，返回次日对应时刻，避免依赖运行机器时区。
+  const tomorrow = new Date(Date.now() + 32 * 3600000).toISOString().slice(0, 10);
+  const clock = [hour, minute].map((n) => String(n).padStart(2, "0")).join(":");
+  return `${tomorrow}T${clock}:00+08:00`;
+}
 if (scheduleVariant) {
-  const enabledSchedule = {
+  const enabled = {
     id: "schedule-demo",
     enabled: true,
     frequency: "daily",
     hour: 19,
     minute: 0,
     timezone: "Asia/Shanghai",
-    next_trigger_at: new Date(Date.now() + 86400000).toISOString(),
+    next_trigger_at: nextFixtureTrigger(19, 0),
   };
-  const legacyDisabledSchedule = {
+  const legacy = {
+    ...enabled,
     id: "schedule-legacy-off",
     enabled: false,
-    frequency: "daily",
     hour: 11,
-    minute: 0,
-    timezone: "Asia/Shanghai",
-    next_trigger_at: new Date(Date.now() - 86400000).toISOString(),
+    next_trigger_at: nextFixtureTrigger(11, 0),
+    last_attempt_status: "failed",
   };
-  if (scheduleVariant === "legacy-off") {
-    cardSchedules["ongoing-1"] = [enabledSchedule, legacyDisabledSchedule];
-  }
+  cardSchedules["ongoing-1"] =
+    scheduleVariant === "all-off" ? [legacy] : [legacy, enabled];
   if (scheduleVariant === "paused") {
-    cardSchedules["ongoing-1"] = [enabledSchedule, legacyDisabledSchedule];
-    const ongoingCard = cards.find((card) => card.id === "ongoing-1");
-    if (ongoingCard) ongoingCard.ongoing_state = "paused";
-  }
-  if (scheduleVariant === "empty") {
-    cardSchedules["ongoing-1"] = [];
+    cards.find((card) => card.id === "ongoing-1").ongoing_state = "paused";
   }
 }
 const cardPendingTurns = {
@@ -3032,6 +3029,9 @@ http
               enabled: true,
               next_trigger_at: now(),
             };
+            if (scheduleVariant) {
+              created.next_trigger_at = nextFixtureTrigger(created.hour, created.minute);
+            }
             cardSchedules[id] = [...(cardSchedules[id] || []), created];
             return data(res, created, 201);
           }
@@ -3052,6 +3052,9 @@ http
                 ...(await body(req)),
                 id: scheduleID,
               };
+              if (scheduleVariant) {
+                updated.next_trigger_at = nextFixtureTrigger(updated.hour, updated.minute);
+              }
               list[index] = updated;
               return data(res, updated, 200);
             }
@@ -3841,9 +3844,6 @@ http
       data(res, { error: { code: "fixture_error", message: String(e) } }, 500);
     }
   })
-  .listen(Number(process.env.MOCK_PORT || 4188), "127.0.0.1", () =>
-    console.log(
-      "CycleDock smoke fixture: http://127.0.0.1:" +
-        (process.env.MOCK_PORT || 4188),
-    ),
-  );
+  .listen(Number(process.env.MOCK_PORT || 4188), "127.0.0.1", function () {
+    console.log(`CycleDock smoke fixture: http://127.0.0.1:${this.address().port}`);
+  });

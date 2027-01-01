@@ -334,7 +334,7 @@ test("边界场景：部分停用、全部停用、卡片暂停/归档、无规�
   assert.equal(partial.statusHint, null);
   assert.equal(partial.hasFailedAttempt, false);
 
-  // 全部停用：不显示“下次”，提示“已停用”
+  // 全部停用：与未配置日程一致
   const allDisabled = summarizePlanSchedules(
     [
       makeSchedule({
@@ -355,10 +355,7 @@ test("边界场景：部分停用、全部停用、卡片暂停/归档、无规�
     ],
     { ongoingState: "active", now },
   );
-  assert.equal(allDisabled.rulesText, "每天 09:30、19:00");
-  assert.equal(allDisabled.nextTriggerText, null);
-  assert.equal(allDisabled.statusHint, "已停用");
-  assert.equal(allDisabled.hasFailedAttempt, false);
+  assert.deepEqual(allDisabled, summarizePlanSchedules([], { now }));
 
   // 卡片已暂停：不显示“下次”，提示“已暂停”
   const paused = summarizePlanSchedules(

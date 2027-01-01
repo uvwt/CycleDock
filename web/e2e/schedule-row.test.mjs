@@ -36,8 +36,7 @@ test("启用的日程给出规则文案、时区和下次触发时间", () => {
     now: NOW,
   });
   assert.equal(row.ruleText, "每天 19:00");
-  assert.equal(row.timezone, "Asia/Shanghai");
-  assert.equal(row.disabled, false);
+  assert.equal(row.schedule.timezone, "Asia/Shanghai");
   assert.equal(row.nextTriggerAt, makeSchedule().next_trigger_at);
 
   assert.equal(
@@ -46,61 +45,54 @@ test("启用的日程给出规则文案、时区和下次触发时间", () => {
     "每周周三 19:00",
   );
   assert.equal(
-    describeScheduleRule(makeSchedule({ frequency: "monthly", day_of_month: 1 })),
+    describeScheduleRule(
+      makeSchedule({ frequency: "monthly", day_of_month: 1 }),
+    ),
     "每月 1 日 19:00",
   );
   assert.equal(
-    describeScheduleRule(makeSchedule({ frequency: "interval", interval_minutes: 30 })),
+    describeScheduleRule(
+      makeSchedule({ frequency: "interval", interval_minutes: 30 }),
+    ),
     "每 30 分钟",
   );
 });
 
-test("旧数据里单条停用的规则保留展示并标为已停用，不再显示下次时间", () => {
-  const [row] = describeScheduleRows(
-    [
-      makeSchedule({
-        id: "legacy-off",
-        enabled: false,
-        hour: 11,
-        next_trigger_at: new Date(2026, 11, 28, 11, 0, 0).toISOString(),
-      }),
-    ],
-    { ongoingState: "active", now: NOW },
-  );
-  assert.equal(row.ruleText, "每天 11:00");
-  assert.equal(row.disabled, true);
-  // 停用规则不会触发，展示它的下次时间会变成过期误导信息
-  assert.equal(row.nextTriggerAt, null);
+const normal = makeSchedule({ id: "on-19" });
+const legacy = makeSchedule({
+  id: "legacy-off",
+  enabled: false,
+  hour: 11,
+  last_attempt_status: "failed",
+  next_trigger_at: new Date(2026, 11, 29, 11).toISOString(),
 });
 
-test("整卡暂停或归档时正常日程全部保留，不算单条停用，也不显示会过期的下次时间", () => {
-  const schedules = [
-    makeSchedule({ id: "on-19", hour: 19 }),
-    makeSchedule({ id: "legacy-off", enabled: false, hour: 11 }),
-  ];
+test("混合列表只保留启用项，删除后重新读取旧停用项等同空列表", () => {
+  const rows = describeScheduleRows([legacy, normal], { now: NOW });
+  assert.deepEqual(
+    rows.map((row) => row.schedule),
+    [normal],
+  );
+  assert.deepEqual(describeScheduleRows([legacy]), []);
+  assert.equal(legacy.enabled, false);
+});
 
-  const pausedRows = describeScheduleRows(schedules, {
-    ongoingState: "paused",
-    now: NOW,
-  });
-  // 仅因整卡暂停就丢掉正常日程是最需要避免的回归
-  assert.equal(pausedRows.length, 2);
-  assert.equal(pausedRows[0].disabled, false);
-  assert.equal(pausedRows[1].disabled, true);
-  assert.equal(pausedRows[0].nextTriggerAt, null);
-  assert.equal(pausedRows[1].nextTriggerAt, null);
-  assert.equal(scheduleCardStateNotice("paused"), "paused");
-
-  const archivedRows = describeScheduleRows(schedules, {
-    ongoingState: "archived",
-    now: NOW,
-  });
-  assert.equal(archivedRows.length, 2);
-  assert.equal(archivedRows[0].nextTriggerAt, null);
-  assert.equal(scheduleCardStateNotice("archived"), "archived");
-
+test("整卡暂停或归档时保留正常日程，恢复后再次显示下次时间", () => {
+  const schedules = [normal, legacy, makeSchedule({ id: "other", hour: 20 })];
+  for (const ongoingState of ["paused", "archived"]) {
+    const rows = describeScheduleRows(schedules, { ongoingState, now: NOW });
+    assert.deepEqual(
+      rows.map((row) => row.schedule.id),
+      ["on-19", "other"],
+    );
+    assert.ok(rows.every((row) => row.nextTriggerAt === null));
+    assert.equal(scheduleCardStateNotice(ongoingState), ongoingState);
+  }
   assert.equal(scheduleCardStateNotice("active"), null);
-  assert.equal(scheduleCardStateNotice(undefined), null);
+  assert.equal(
+    describeScheduleRows(schedules, { now: NOW })[0].nextTriggerAt,
+    normal.next_trigger_at,
+  );
 });
 
 test("空列表与非法、过期的下次时间都不会渲染出误导时间", () => {
@@ -111,7 +103,10 @@ test("空列表与非法、过期的下次时间都不会渲染出误导时间",
 
   const [stale, invalid, blank] = describeScheduleRows(
     [
-      makeSchedule({ id: "stale", next_trigger_at: new Date(2026, 11, 28, 12, 0, 0).toISOString() }),
+      makeSchedule({
+        id: "stale",
+        next_trigger_at: new Date(2026, 11, 28, 12, 0, 0).toISOString(),
+      }),
       makeSchedule({ id: "invalid", next_trigger_at: "not-a-date" }),
       makeSchedule({ id: "blank", next_trigger_at: "   " }),
     ],
@@ -122,35 +117,30 @@ test("空列表与非法、过期的下次时间都不会渲染出误导时间",
   assert.equal(blank.nextTriggerAt, null);
 });
 
-test("计划列表摘要仍区分整卡暂停与旧规则停用，整卡暂停不丢正常日程", () => {
-  const normal = makeSchedule({ id: "on-19", hour: 19 });
-  const legacyOff = makeSchedule({
-    id: "legacy-off",
-    enabled: false,
-    hour: 11,
-    last_attempt_status: "failed",
-  });
-
-  const paused = summarizePlanSchedules([normal, legacyOff], {
+test("整卡暂停保留正常规则，全停用与空列表的摘要一致", () => {
+  const paused = summarizePlanSchedules([normal, legacy], {
     ongoingState: "paused",
     now: NOW,
   });
   assert.equal(paused.rulesText, "每天 19:00");
   assert.equal(paused.statusHint, "已暂停");
   assert.equal(paused.nextTriggerText, null);
+  assert.equal(paused.hasFailedAttempt, false);
+  for (const ongoingState of ["active", "paused", "archived"]) {
+    const options = { ongoingState, now: NOW };
+    assert.deepEqual(
+      summarizePlanSchedules([legacy], options),
+      summarizePlanSchedules([], options),
+    );
+  }
+});
 
-  const legacyOnly = summarizePlanSchedules([legacyOff], {
-    ongoingState: "active",
-    now: NOW,
+test("过期的下次时间不能遮住另一条有效规则的下次时间", () => {
+  const stale = makeSchedule({
+    id: "stale",
+    hour: 9,
+    next_trigger_at: NOW.toISOString(),
   });
-  assert.equal(legacyOnly.rulesText, "每天 11:00");
-  assert.equal(legacyOnly.statusHint, "已停用");
-  assert.equal(legacyOnly.nextTriggerText, null);
-  // 旧停用规则的失败不计入提示
-  assert.equal(legacyOnly.hasFailedAttempt, false);
-
-  const empty = summarizePlanSchedules([], { ongoingState: "paused", now: NOW });
-  assert.equal(empty.isEmpty, true);
-  assert.equal(empty.rulesText, "");
-  assert.equal(empty.nextTriggerText, null);
+  const summary = summarizePlanSchedules([legacy, stale, normal], { now: NOW });
+  assert.equal(summary.nextTriggerText, "下次 今天 19:00");
 });
