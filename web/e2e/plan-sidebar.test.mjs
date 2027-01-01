@@ -369,9 +369,25 @@ test("排程副标题复用 schedule-summary 正确输出下次时间、空规�
   );
   assert.equal(archived.text, "已归档 · 每天 09:00");
 
-  // 最近一次执行失败
+  // 卡片最近一次真实执行失败
   const failed = buildPlanSidebarSubtitle(
-    { ongoing_state: "active" },
+    { ongoing_state: "active", latest_attempt_status: "failed" },
+    [
+      makeSchedule({
+        hour: 13,
+        minute: 17,
+        next_trigger_at: localISO(2026, 11, 22, 13, 17),
+      }),
+    ],
+    { now },
+  );
+  assert.equal(failed.hasFailedAttempt, true);
+  assert.equal(failed.failedLabel, "上次执行失败");
+  assert.equal(failed.text, "下次 今天 13:17 · 每天 13:17");
+
+  // 排程行自己上次触发失败，但卡片其后已经成功执行过：不再显示失败提示
+  const recovered = buildPlanSidebarSubtitle(
+    { ongoing_state: "active", latest_attempt_status: "completed" },
     [
       makeSchedule({
         hour: 13,
@@ -382,9 +398,8 @@ test("排程副标题复用 schedule-summary 正确输出下次时间、空规�
     ],
     { now },
   );
-  assert.equal(failed.hasFailedAttempt, true);
-  assert.equal(failed.failedLabel, "上次执行失败");
-  assert.equal(failed.text, "下次 今天 13:17 · 每天 13:17");
+  assert.equal(recovered.hasFailedAttempt, false);
+  assert.equal(recovered.failedLabel, null);
 });
 
 test("PlanSidebar SSR 渲染：顶栏搜索与总览可见、运行中胶囊降噪、已暂停默认折叠且激活时展开", () => {
@@ -405,6 +420,7 @@ test("PlanSidebar SSR 渲染：顶栏搜索与总览可见、运行中胶囊降�
       title: "线上节点告警巡检",
       health: "critical",
       ongoing_state: "active",
+      latest_attempt_status: "failed",
     }),
     makeCard({
       id: "card-ok",
@@ -433,7 +449,6 @@ test("PlanSidebar SSR 渲染：顶栏搜索与总览可见、运行中胶囊降�
       hour: 23,
       minute: 17,
       next_trigger_at: laterToday,
-      last_attempt_status: "failed",
     }),
     makeSchedule({
       id: "s-ok",
