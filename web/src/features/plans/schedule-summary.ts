@@ -20,11 +20,11 @@ export type PlanScheduleSummary = {
   rulesText: string;
   /** 最早且合法的唯一一次「下次」触发文案（如 "下次 今天 13:17"）；不展示时为 null */
   nextTriggerText: string | null;
-  /** 卡片已暂停/已归档，或全部规则均已停用时的简短状态提示 */
+  /** 卡片已暂停/已归档时的简短状态提示 */
   statusHint: string | null;
   /** 任意已启用规则最近一次执行失败 */
   hasFailedAttempt: boolean;
-  /** 卡片是否尚未配置任何排程规则 */
+  /** 卡片是否没有启用的排程规则 */
   isEmpty: boolean;
 };
 
@@ -215,12 +215,7 @@ export type SummarizePlanSchedulesOptions = {
   t?: TranslateFn;
 };
 
-/**
- * 汇总单张定时卡片的排程摘要：
- * - 有启用规则时仅汇总启用规则，忽略已停用的历史规则；
- * - 全部规则停用时仍保留合并后的周期文本，并标明“已停用”；
- * - 卡片运行中时仅展示所有启用规则里最早且合法的 1 个“下次”时间。
- */
+/** 与详情一致：只汇总启用规则，全停用等同未设置，整卡暂停保留周期。 */
 export function summarizePlanSchedules(
   schedules: readonly ScheduleSummaryInput[],
   options: SummarizePlanSchedulesOptions = {},
@@ -230,7 +225,8 @@ export function summarizePlanSchedules(
     now = new Date(),
     t = identityTranslate,
   } = options;
-  if (schedules.length === 0) {
+  const enabledSchedules = schedules.filter((item) => item.enabled);
+  if (enabledSchedules.length === 0) {
     return {
       rulesText: "",
       nextTriggerText: null,
@@ -240,10 +236,7 @@ export function summarizePlanSchedules(
     };
   }
 
-  const enabledSchedules = schedules.filter((item) => item.enabled);
-  const displayRules =
-    enabledSchedules.length > 0 ? enabledSchedules : schedules;
-  const rulesText = mergeScheduleRules(displayRules);
+  const rulesText = mergeScheduleRules(enabledSchedules);
   const hasFailedAttempt = enabledSchedules.some(
     (item) => item.last_attempt_status === "failed",
   );
@@ -268,16 +261,6 @@ export function summarizePlanSchedules(
     };
   }
 
-  if (enabledSchedules.length === 0) {
-    return {
-      rulesText,
-      nextTriggerText: null,
-      statusHint: t("已停用"),
-      hasFailedAttempt: false,
-      isEmpty: false,
-    };
-  }
-
   let earliestISO: string | undefined;
   let earliestMs = Number.POSITIVE_INFINITY;
   for (const item of enabledSchedules) {
@@ -285,7 +268,7 @@ export function summarizePlanSchedules(
       continue;
     }
     const ms = new Date(item.next_trigger_at).getTime();
-    if (!Number.isNaN(ms) && ms < earliestMs) {
+    if (ms > now.getTime() && ms < earliestMs) {
       earliestMs = ms;
       earliestISO = item.next_trigger_at;
     }

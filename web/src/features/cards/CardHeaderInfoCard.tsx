@@ -815,7 +815,16 @@ export function CardHeaderInfoCard({
             <ScheduleEditor
               cardID={card.id}
               schedules={detail.schedules || []}
-              onChange={onSync}
+              ongoingState={detail.card.ongoing_state ?? card.ongoing_state}
+              onChange={async () => {
+                // 详情与计划侧栏使用不同缓存，增删改后一起刷新。
+                await Promise.all([
+                  onSync(),
+                  queryClient.invalidateQueries({
+                    queryKey: keys.schedules(card.project_id),
+                  }),
+                ]);
+              }}
             />
           </Suspense>
         </div>

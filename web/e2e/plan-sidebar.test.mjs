@@ -311,7 +311,7 @@ test("搜索按标题与描述过滤，且默认展开规则正确处理激活�
   );
 });
 
-test("排程副标题复用 schedule-summary 正确输出下次时间、空规则、已停用、已暂停/已归档和失败提示", () => {
+test("排程副标题复用 schedule-summary 正确输出下次时间、空规则、全停用、已暂停/已归档和失败提示", () => {
   const now = new Date(2026, 10, 22, 10, 0, 0);
 
   // 运行中多条每日规则
@@ -355,8 +355,7 @@ test("排程副标题复用 schedule-summary 正确输出下次时间、空规�
     [makeSchedule({ enabled: false, hour: 9, minute: 0 })],
     { now },
   );
-  assert.equal(disabled.text, "已停用 · 每天 09:00");
-  assert.equal(disabled.hasFailedAttempt, false);
+  assert.deepEqual(disabled, empty);
 
   // 已暂停与已归档
   const paused = buildPlanSidebarSubtitle({ ongoing_state: "paused" }, [], {
