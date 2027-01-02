@@ -887,24 +887,29 @@ class CycleDockSmoke(unittest.TestCase):
             details.get_by_role("button", name="保存", exact=True).click()
         self.assertNotIn("day_of_month", sent.value.post_data_json)
         self.assertNotIn("day_of_week", sent.value.post_data_json)
-        details.get_by_text("每天 09:00", exact=True).first.wait_for()
+        # 新增日程提交后详情面板会再拉一次项目日程，列表刷新比表单关闭晚一步：
+        # 先轮询等新增行真正出现，再取删除前的基准，否则会读到刷新过程中的旧行数。
+        schedule_rows = details.locator('[data-testid="schedule-row"]')
+        expect(schedule_rows).to_have_count(2)
         # 单条日程只保留编辑和删除：行内不再有暂停/启用
-        self.assertEqual(details.get_by_role("button", name="暂停", exact=True).count(), 0)
-        self.assertEqual(details.get_by_role("button", name="启用", exact=True).count(), 0)
-        rows_before = details.get_by_role("button", name="删除日程").count()
-        # 删除先弹确认框，取消后不发请求也不影响其他日程
+        expect(details.get_by_role("button", name="暂停", exact=True)).to_have_count(0)
+        expect(details.get_by_role("button", name="启用", exact=True)).to_have_count(0)
+        rows_before = schedule_rows.count()
+        # 删除先弹确认框，取消后不发请求也不能少行：同样轮询等行数落回基准
         details.get_by_role("button", name="删除日程").first.click()
         confirm = self.page.get_by_role("alertdialog")
         confirm.wait_for()
         confirm.get_by_role("button", name="取消").click()
         confirm.wait_for(state="hidden")
-        self.assertEqual(details.get_by_role("button", name="删除日程").count(), rows_before)
+        expect(schedule_rows).to_have_count(rows_before)
         details.get_by_role("button", name="删除日程").first.click()
         confirm = self.page.get_by_role("alertdialog")
         confirm.wait_for()
         with self.page.expect_request(lambda request: request.method == "DELETE" and "/schedules/" in request.url):
             confirm.get_by_role("button", name="确认删除").click()
         self.page.get_by_text("日程已移除，历史执行记录保留在时间线中").wait_for()
+        # 确认删除后只剩未删除的那一行，避免列表还没刷新就结束用例。
+        expect(schedule_rows).to_have_count(rows_before - 1)
 
     def test_mcp_validation_token_retention_and_delete_cancel(self):
         self.page.goto(BASE + "/settings/mcp")
