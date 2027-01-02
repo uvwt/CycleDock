@@ -71,7 +71,7 @@ import {
   type PlanSidebarGroupKey,
 } from "../../features/plans/plan-sidebar-model";
 import { CheckinDisabledTag } from "./CheckinDisabledTag";
-import { PlanRunningBadge } from "../../features/plans/PlanRunningBadge";
+import { formatPlanRunningLabel } from "../../features/plans/plan-running-label";
 import { OngoingHealthBadge } from "./OngoingHealthBadge";
 import {
   isAllReviewSelected,
@@ -1459,6 +1459,12 @@ export function QuickCardSwitcherModal({
                               muted={isMuted}
                               className="size-2.5"
                               claim={card}
+                              label={
+                                planActiveRunning
+                                  ? formatPlanRunningLabel(card, t)
+                                  : undefined
+                              }
+                              runningDot={planActiveRunning}
                             />
                           ) : card.kind === "discussion" ? (
                             <MessageSquare className="size-3.5 text-indigo-500" />
@@ -1545,8 +1551,6 @@ export function QuickCardSwitcherModal({
                             <span>{t("完成")}</span>
                           </button>
                         )}
-                        {/* 定时卡：运行标识主显（与上次巡检提示并存时也不被覆盖），关闭巡检照常提示 */}
-                        {planActiveRunning && <PlanRunningBadge card={card} size="xs" />}
                         {isPlanCard && (
                           <CheckinDisabledTag
                             disabled={card.checkin_disabled}
@@ -1571,7 +1575,7 @@ export function QuickCardSwitcherModal({
                             hideWhenUnknown={card.checkin_disabled}
                           />
                         )}
-                        {/* 定时卡的运行标识统一由上面的 PlanRunningBadge 展示，避免重复 */}
+                        {/* 定时卡的运行标识只由行首状态点承载，这里只给普通卡保留「运行中」药丸 */}
                         {focusReason === "answering" && !isPlanCard && (
                           <span
                             title={

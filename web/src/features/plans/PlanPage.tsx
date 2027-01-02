@@ -26,7 +26,7 @@ import { ErrorView } from "../../shared/ui/components";
 import { CardStatusDot } from "../../shared/ui/CardStatusDot";
 import { CheckinDisabledTag } from "../../shared/ui/CheckinDisabledTag";
 import { OngoingHealthBadge } from "../../shared/ui/OngoingHealthBadge";
-import { PlanRunningBadge } from "./PlanRunningBadge";
+import { formatPlanRunningLabel } from "./plan-running-label";
 import {
   buildPlanSidebarGroups,
   getPlanCardVisualStatus,
@@ -173,7 +173,17 @@ export default function PlanPage() {
           )}
           {visualStatus !== "idle" && (
             <span className="absolute -top-0.5 -right-0.5 rounded-full bg-surface p-0.5">
-              <CardStatusDot status={visualStatus} muted={isMuted} claim={card} />
+              <CardStatusDot
+                status={visualStatus}
+                muted={isMuted}
+                claim={card}
+                label={
+                  activelyRunning
+                    ? formatPlanRunningLabel(card, t)
+                    : undefined
+                }
+                runningDot={activelyRunning}
+              />
             </span>
           )}
         </span>
@@ -208,8 +218,6 @@ export default function PlanPage() {
               )}
             </span>
             <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
-              {/* 运行标识主显：与上次巡检告警并存时也排在最前，不被警告覆盖 */}
-              {activelyRunning && <PlanRunningBadge card={card} />}
               {visualStatus === "unread" &&
                 (isMuted ? (
                   <span

@@ -16,6 +16,8 @@ export function CardStatusDot({
   className = "",
   animateAnswering = true,
   claim,
+  label,
+  runningDot = false,
 }: {
   status: CardVisualStatus;
   muted?: boolean;
@@ -23,6 +25,10 @@ export function CardStatusDot({
   animateAnswering?: boolean;
   /** 传入卡片摘要后，回答中的状态点会按认领来源换色并在悬停提示认领时间。 */
   claim?: CardClaimFields;
+  /** 覆盖回答中状态点的 title/aria-label（定时卡运行中复用「正在执行 · 认领摘要」）。 */
+  label?: string;
+  /** 作为定时卡唯一可见的运行标识时附带稳定的测试钩子。 */
+  runningDot?: boolean;
 }) {
   const { t } = useTranslation();
 
@@ -32,9 +38,14 @@ export function CardStatusDot({
     const external = cardClaim?.external ?? false;
     return (
       <span
+        data-testid={runningDot ? "plan-running-badge" : undefined}
+        data-running={runningDot ? "true" : undefined}
         className={`relative flex size-2.5 shrink-0 items-center justify-center ${className}`}
-        title={cardClaim ? formatClaimSummary(cardClaim, t) : t("Agent 正在回答…")}
-        aria-label="Agent 正在回答…"
+        title={
+          label ??
+          (cardClaim ? formatClaimSummary(cardClaim, t) : t("Agent 正在回答…"))
+        }
+        aria-label={label ?? "Agent 正在回答…"}
       >
         {animateAnswering ? (
           <span

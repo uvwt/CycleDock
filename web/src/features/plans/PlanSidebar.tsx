@@ -48,7 +48,7 @@ import { OngoingHealthBadge } from "../../shared/ui/OngoingHealthBadge";
 import { CardActions } from "../cards/CardActions";
 import { CardRowActionSheet } from "../cards/CardRowActionSheet";
 import { buildCardSwipeActions } from "../cards/card-swipe-actions";
-import { PlanRunningBadge } from "./PlanRunningBadge";
+import { formatPlanRunningLabel } from "./plan-running-label";
 import {
   buildPlanSidebarGroups,
   buildPlanSidebarSubtitle,
@@ -457,7 +457,7 @@ export function PlanSidebar({
                       // 胶囊降噪：仅「需关注」展示醒目健康徽章，「已暂停/已归档」展示轻量状态标签；
                       // 「运行中」正常卡片不放健康胶囊，把横向空间还给标题。
                       // 「巡检已关闭」是独立的巡检开关状态，与计划启停无关，卡在哪个分组都要标出来。
-                      // 正在执行只在最左边放一个绿点（PlanRunningBadge），「需留意」保持与其他卡一致的琥珀药丸。
+                      // 正在执行只在最左边放一个绿点（行首状态点），「需留意」保持与其他卡一致的琥珀药丸。
                       const statusBadge =
                         group.key === "attention" ? (
                           <OngoingHealthBadge
@@ -474,11 +474,8 @@ export function PlanSidebar({
                         ) : null;
                       const checkinDisabled = card.checkin_disabled === true;
                       const itemMeta =
-                        activelyRunning || statusBadge || checkinDisabled ? (
+                        statusBadge || checkinDisabled ? (
                           <span className="inline-flex items-center gap-1">
-                            {activelyRunning && (
-                              <PlanRunningBadge card={card} size="xs" />
-                            )}
                             <CheckinDisabledTag
                               disabled={checkinDisabled}
                               size="xs"
@@ -489,7 +486,16 @@ export function PlanSidebar({
 
                       const itemIcon = isInactive ? (
                         visualStatus === "answering" ? (
-                          <CardStatusDot status="answering" claim={card} />
+                          <CardStatusDot
+                            status="answering"
+                            claim={card}
+                            label={
+                              activelyRunning
+                                ? formatPlanRunningLabel(card, t)
+                                : undefined
+                            }
+                            runningDot={activelyRunning}
+                          />
                         ) : (
                           <CirclePause className="size-4 text-faint" />
                         )
@@ -498,6 +504,12 @@ export function PlanSidebar({
                           status={visualStatus}
                           muted={isMuted}
                           claim={card}
+                          label={
+                            activelyRunning
+                              ? formatPlanRunningLabel(card, t)
+                              : undefined
+                          }
+                          runningDot={activelyRunning}
                         />
                       ) : (
                         <CalendarClock className="size-4 text-faint" />
