@@ -123,9 +123,9 @@ const WARNING_INLINE =
   /<span data-health-status="warning" class="inline-flex items-center gap-1 leading-none/;
 const WARNING_PILL =
   /<span data-health-status="warning" class="inline-flex items-center rounded-full border/;
-// 运行标识现在是纯圆点：没有文字，识别靠 data-testid 与绿/青底色。
+// 运行标识已收敛为行首状态点：没有文字，识别靠 data-testid 与绿/青底色。
 const RUNNING_DOT =
-  /<span data-testid="plan-running-badge"[^>]*class="[^"]*bg-emerald-500/;
+  /<span data-testid="plan-running-badge"[^>]*aria-label="正在执行"/;
 
 // 列表行与侧边栏条目都是 <button>，按标题定位到具体一行，避免读到其他卡片或分组标题。
 function rowHTML(html, title) {
@@ -222,11 +222,21 @@ test("列表行：执行中是绿点主显，「需留意」恢复与其他卡�
   const html = renderPlanPage(cards, schedules);
   const row = rowHTML(html, "磁盘空间巡检");
 
-  // 运行标识只剩一个绿点，不再占文字位置
+  // 运行标识只剩行首一个绿点，不再占文字位置，也不再额外渲染右侧徽标
   assert.match(row, RUNNING_DOT);
   assert.match(row, /data-testid="plan-running-badge"/);
   assert.match(row, /aria-label="正在执行"/);
   assert.doesNotMatch(row, />正在执行</);
+  assert.equal(
+    (row.match(/data-testid="plan-running-badge"/g) ?? []).length,
+    1,
+    "同一行只应有一个运行标识圆点",
+  );
+  assert.equal(
+    (row.match(/bg-emerald-500/g) ?? []).length,
+    1,
+    "同一行只应有一个运行绿点",
+  );
   // 警告没有被清除，也不再降级成无底色小字
   assert.match(row, /需留意/);
   assert.match(row, WARNING_PILL);
@@ -322,7 +332,10 @@ test("运行标识：内置认领是绿点，外部认领用青点区分且说�
     [externalCard, builtinCard],
     [makeSchedule(externalCard), makeSchedule(builtinCard)],
   );
-  const dots = html.match(/<span data-testid="plan-running-badge"[^>]*>/g) ?? [];
+  const dots =
+    html.match(
+      /<span data-testid="plan-running-badge"[^>]*>[\s\S]*?<\/span><\/span>/g,
+    ) ?? [];
 
   assert.equal(dots.length, 2, "两张运行中的卡各有一个圆点");
   assert.equal(

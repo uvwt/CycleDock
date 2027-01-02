@@ -401,8 +401,11 @@ test("定时任务总览页的「正在执行」是绿点：外部认领青点�
     builtinOngoing,
   ]);
   // 运行标识已收成纯圆点：颜色区分照旧，文字说明只在 title/aria-label 里
+  // 运行标识收敛为行首状态点，每张卡只有一个圆点
   const runningDots =
-    html.match(/<span data-testid="plan-running-badge"[^>]*>/g) ?? [];
+    html.match(
+      /<span data-testid="plan-running-badge"[^>]*>[\s\S]*?<\/span><\/span>/g,
+    ) ?? [];
   assert.equal(runningDots.length, 2, "两张运行中的卡各有一个圆点");
   assert.equal(
     runningDots.filter((tag) => tag.includes("bg-cyan-500")).length,

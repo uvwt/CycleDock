@@ -404,11 +404,13 @@ class PlanCheckinDisabledProof(unittest.TestCase):
             12,
             f"{label}：运行标识应是小圆点",
         )
+        # 运行标识收敛为行首状态点：外层承载说明，内层彩色圆点是真正的实心点。
+        dot = badge.locator("span").last
         dot_radius = float(
-            self.style_of(badge, "borderTopLeftRadius").replace("px", "")
+            self.style_of(dot, "borderTopLeftRadius").replace("px", "")
         )
         self.assertGreaterEqual(dot_radius, 1000, f"{label}：运行标识应为圆点")
-        dot_bg = self.style_of(badge, "backgroundColor")
+        dot_bg = self.style_of(dot, "backgroundColor")
         dot_channels = [int(value) for value in re.findall(r"\d+", dot_bg)][:3]
         self.assertEqual(len(dot_channels), 3, f"{label}：运行标识应有实心底色")
         self.assertGreater(dot_channels[1], dot_channels[0], f"{label}：运行标识应是绿点")
@@ -568,6 +570,15 @@ class PlanCheckinDisabledProof(unittest.TestCase):
             "",
             "快速切换器里的运行标识同样只剩圆点",
         )
+        # 行首绿点是唯一可见标识，悬停/读屏说明仍要能读到「正在执行」
+        self.assertIn(
+            RUNNING_TEXT,
+            run_warn.locator(RUNNING_BADGE).get_attribute("aria-label") or "",
+        )
+        self.assertIn(
+            RUNNING_TEXT,
+            run_warn.locator(RUNNING_BADGE).get_attribute("title") or "",
+        )
         warning = run_warn.locator('[data-health-status="warning"]')
         self.assertEqual(warning.count(), 1)
         self.assertIn("需留意", warning.inner_text())
@@ -604,6 +615,10 @@ class PlanCheckinDisabledProof(unittest.TestCase):
 
         tab_run_warn = self._switcher_row(dialog, RUN_WARN_TITLE)
         self.assertEqual(tab_run_warn.locator(RUNNING_BADGE).count(), 1)
+        self.assertIn(
+            RUNNING_TEXT,
+            tab_run_warn.locator(RUNNING_BADGE).get_attribute("aria-label") or "",
+        )
         self.assertEqual(
             tab_run_warn.locator('[data-health-status="warning"]').count(), 1
         )
